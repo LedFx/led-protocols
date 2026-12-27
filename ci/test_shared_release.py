@@ -345,6 +345,26 @@ def test_the_installed_wheel_tests_cover_every_host(tmp_path: Path) -> None:
     assert set(tests) == targets - {"linux-armv7l"}
 
 
+@pytest.mark.parametrize(
+    ("job", "limit", "pythons"),
+    [
+        ("native-wheel-runtime", r'time_limit\.py" (\d+) ', 7),
+        ("native-wheel-runtime", r"\$limit (\d+) ", 7),
+        ("native-wheel-runtime-armv7l", r"--kill-after=30 (\d+) ", 4),
+    ],
+)
+def test_a_job_has_time_for_every_python_to_hang(
+    job: str, limit: str, pythons: int
+) -> None:
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+    text = workflow.split(f"\n  {job}:\n", 1)[1]
+    seconds = re.search(limit, text)
+    minutes = re.search(r"(?m)^    timeout-minutes: (\d+)$", text)
+    assert seconds is not None and minutes is not None
+    # Five minutes for the setup before the first Python.
+    assert pythons * (int(seconds[1]) + 30) + 300 <= int(minutes[1]) * 60
+
+
 def _built_pythons() -> list[str]:
     """The Pythons that cibuildwheel builds a wheel for."""
     config = tomllib.loads((ROOT / "pyproject.toml").read_text())

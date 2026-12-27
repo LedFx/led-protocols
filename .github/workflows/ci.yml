@@ -296,7 +296,8 @@ jobs:
     needs: [plan, native-wheels]
     runs-on: ${{ matrix.runner }}
     # Each Python has 5 minutes of its own (ci/time_limit.py); they take 1 to 2.
-    timeout-minutes: 30
+    # Seven that all hang take 35, so that each one still gets to run.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.runtime-matrix) }}
@@ -442,7 +443,8 @@ jobs:
     # 32-bit process sees an aarch64 kernel, as on 32-bit Raspberry Pi OS with
     # its default 64-bit kernel.
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    # Four Pythons of 10 minutes each, the slowest seen under QEMU took under 4.
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -481,10 +483,10 @@ jobs:
             # The limit is inside the container, where it ends every process.
             docker run --rm --init --platform linux/arm/v7 -v "$GITHUB_WORKSPACE:/src:ro" \
               debian:trixie-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad \
-              timeout --kill-after=30 1200 bash /src/ci/armv7l_wheel_runtime.sh "$python" /src || status=$?
+              timeout --kill-after=30 600 bash /src/ci/armv7l_wheel_runtime.sh "$python" /src || status=$?
             if [ "$status" = 124 ]; then
               echo # a stopped test run leaves its last line unfinished
-              echo "::error title=Python $python::Python $python on linux-armv7l hung: stopped after 1200 s"
+              echo "::error title=Python $python::Python $python on linux-armv7l hung: stopped after 600 s"
             fi
             if [ "$status" != 0 ]; then
               failed="$failed $python"
