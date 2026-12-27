@@ -432,6 +432,7 @@ def test_a_pull_request_without_native_or_packaging_code_leaves_intel_macos_out(
         "src/ledfx_senders/kernel.c",
         ".github/workflows/new.yml",
         "a-new-file",
+        "ci/audit_native_wheels.py",
         "tools/new.py",
     ],
 )
