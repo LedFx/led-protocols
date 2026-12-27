@@ -176,7 +176,12 @@ tools, not installed public APIs; their measurements are not release gates.
 
 The independent CI builds 42 portable wheel combinations: seven CPython variants
 (3.11–3.15, 3.14t and 3.15t) across Linux x86_64/ARM64/ARMv7, Windows AMD64, and
-macOS Intel/ARM64. ARMv7 wheels build and run natively in 32-bit containers on
+macOS Intel/ARM64. A pull request builds and tests the Intel macOS wheel
+only when native or packaging code changes, not for documentation, settings,
+workflows, Python code or tests; `main`, tags and manual runs always build all,
+so an Intel-only fault can show after a merge but not after a release. Start a
+manual run of CI on a branch that changes how the Intel jobs run.
+ARMv7 wheels build and run natively in 32-bit containers on
 the ARM64 runner. PyPI has no ARMv7 NumPy wheels, so every ARMv7 variant is
 installed with pip and loads its extension module, and Debian's Python 3.13 with
 its NumPy runs the native smoke checks and the installed test suite. Installed tests require the native engine, block LedFx imports and

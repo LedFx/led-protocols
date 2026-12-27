@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import textwrap
 import tomllib
 from pathlib import Path
@@ -276,3 +277,184 @@ def test_plan_source_matches_actual_checkout_and_audit(
         assert supplied_sha != event_sha, (
             "synthetic PR merge must not label head wheels"
         )
+
+
+WORKFLOW_ONLY = ".github/workflows/pr-title.yml"
+INTEL = "macos-x86_64"
+
+
+def _hosts(
+    tmp_path: Path,
+    files: list[tuple[str, str | None]],
+    *,
+    event: str = "pull_request",
+    base: str = "main",
+    changed: int | None = None,
+    api_fails: bool = False,
+) -> tuple[set[str], list[str]]:
+    """Run the plan job's choice of hosts, with a stand-in for gh."""
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+    job = workflow.split("\n  plan:\n", 1)[1].split("\n  lint:\n", 1)[0]
+    step = job.split("      - id: hosts\n", 1)[1]
+    script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+    listed = "\n".join(
+        json.dumps({"filename": name, "previous_filename": old}) for name, old in files
+    )
+    (tmp_path / "files").write_text(listed)
+    gh = tmp_path / "gh"
+    gh.write_text('#!/bin/sh\ncat "$FILES"\nexit "$GH_STATUS"\n')
+    gh.chmod(0o755)
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    output = tmp_path / "output"
+    pull_request = event == "pull_request"
+    done = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", script],
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "FILES": str(tmp_path / "files"),
+            "GH_STATUS": "1" if api_fails else "0",
+            "REPO": "LedFx/ledfx-senders",
+            "PR": "1" if pull_request else "",
+            "BASE_REF": base if pull_request else "",
+            "CHANGED_FILES": str(len(files) if changed is None else changed)
+            if pull_request
+            else "",
+            "MATRIX": json.dumps({"include": config["tool"]["release-ci"]["targets"]}),
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    wheels = {row["target"] for row in json.loads(outputs["matrix"])["include"]}
+    tests = [row["target"] for row in json.loads(outputs["runtime-matrix"])["include"]]
+    return wheels, tests
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux")
+def test_the_installed_wheel_tests_cover_every_host(tmp_path: Path) -> None:
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    targets = {row["target"] for row in config["tool"]["release-ci"]["targets"]}
+    wheels, tests = _hosts(tmp_path, [], event="push")
+    assert wheels == targets
+    # armv7l has a job of its own.
+    assert set(tests) == targets - {"linux-armv7l"}
+
+
+@pytest.mark.parametrize(
+    ("job", "limit", "pythons"),
+    [
+        ("native-wheel-runtime", r'time_limit\.py" (\d+) ', 7),
+        ("native-wheel-runtime", r"\$limit (\d+) ", 7),
+        ("native-wheel-runtime-armv7l", r"--kill-after=30 (\d+) ", 4),
+    ],
+)
+def test_a_job_has_time_for_every_python_to_hang(
+    job: str, limit: str, pythons: int
+) -> None:
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+    text = workflow.split(f"\n  {job}:\n", 1)[1]
+    seconds = re.search(limit, text)
+    minutes = re.search(r"(?m)^    timeout-minutes: (\d+)$", text)
+    assert seconds is not None and minutes is not None
+    # Five minutes for the setup before the first Python.
+    assert pythons * (int(seconds[1]) + 30) + 300 <= int(minutes[1]) * 60
+
+
+def _built_pythons() -> list[str]:
+    """The Pythons that cibuildwheel builds a wheel for."""
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    pythons: list[str] = []
+    for selector in config["tool"]["cibuildwheel"]["build"].split():
+        match = re.fullmatch(r"cp3\{([0-9,]+)\}(t?)-\*", selector)
+        assert match is not None, f"unknown build selector: {selector}"
+        pythons += [f"3.{minor}{match[2]}" for minor in match[1].split(",")]
+    return sorted(pythons)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux")
+def test_every_built_wheel_is_tested_on_its_python(tmp_path: Path) -> None:
+    _hosts(tmp_path, [], event="push")
+    outputs = (tmp_path / "output").read_text().splitlines()
+    matrix = dict(line.split("=", 1) for line in outputs)["runtime-matrix"]
+    tested: dict[str, list[str]] = {}
+    for row in json.loads(matrix)["include"]:
+        tested.setdefault(row["target"], []).extend(row["pythons"].split())
+    for target, pythons in tested.items():
+        assert sorted(pythons) == _built_pythons(), target
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+    job = workflow.split("\n  native-wheel-runtime-armv7l:\n", 1)[1]
+    shards = re.search(r"(?m)^        pythons: (\[.*\])$", job)
+    assert shards is not None
+    armv7l = [python for shard in json.loads(shards[1]) for python in shard.split()]
+    # "system" is Debian's own Python, with its NumPy.
+    assert sorted(armv7l) == sorted([*_built_pythons(), "system"])
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux")
+@pytest.mark.parametrize(
+    "files",
+    [
+        [("README.md", None)],
+        [(WORKFLOW_ONLY, None), ("renovate.json", None)],
+        [("validation/a/evidence.tar.gz", None), ("hk.pkl", None)],
+        [("src/ledfx_senders/ddp.py", None), ("src/ledfx_senders/_native.pyi", None)],
+        [("tests/test_artnet.py", None), ("ci/native_wheel_smoke.py", None)],
+        [("tests/fixtures/e131/data.bin", None), ("ci/install-native-rust.sh", None)],
+        [(".github/workflows/ci.yml", None)],
+        [("mise.toml", None), ("mise.lock", None)],
+    ],
+)
+def test_a_pull_request_without_native_or_packaging_code_leaves_intel_macos_out(
+    tmp_path: Path, files: list[tuple[str, str | None]]
+) -> None:
+    wheels, tests = _hosts(tmp_path, files)
+    assert INTEL not in wheels and "macos-arm64" in wheels
+    assert INTEL not in tests and "macos-arm64" in tests
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux")
+@pytest.mark.parametrize(
+    "path",
+    [
+        "pyproject.toml",
+        "uv.lock",
+        "rust-toolchain.toml",
+        "pdm_build.py",
+        "native/src/lib.rs",
+        "native/README.md",
+        "native/bench/receiver/test_receiver.py",
+        "src/ledfx_senders/py.typed",
+        "src/ledfx_senders/kernel.c",
+        ".github/workflows/new.yml",
+        "a-new-file",
+        "ci/audit_native_wheels.py",
+        "tools/new.py",
+    ],
+)
+def test_intel_macos_runs_when_native_or_packaging_code_may_change(
+    tmp_path: Path, path: str
+) -> None:
+    wheels, tests = _hosts(tmp_path, [("README.md", None), (path, None)])
+    assert INTEL in wheels and tests.count(INTEL) == 2
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux")
+def test_intel_macos_runs_when_the_files_are_not_known(tmp_path: Path) -> None:
+    prose: list[tuple[str, str | None]] = [("README.md", None)]
+    cases = [
+        _hosts(tmp_path, prose, event="push"),
+        _hosts(tmp_path, prose, event="workflow_dispatch"),
+        _hosts(tmp_path, prose, base="feat/lower-layer"),
+        _hosts(tmp_path, prose, api_fails=True),
+        _hosts(tmp_path, prose, changed=2),
+        _hosts(tmp_path, []),
+        # Renamed out of the native code.
+        _hosts(tmp_path, [("notes.md", "native/notes.rs")]),
+    ]
+    for wheels, tests in cases:
+        assert INTEL in wheels and INTEL in tests

@@ -22,11 +22,15 @@ jobs:
     name: Validate versions and release event
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read # lists the pull request's changed files
     outputs:
       release: ${{ steps.plan.outputs.release }}
       version: ${{ steps.plan.outputs.version }}
       version_only: ${{ steps.version_scope.outputs.version-only }}
-      matrix: ${{ steps.wheels.outputs.matrix }}
+      matrix: ${{ steps.hosts.outputs.matrix }}
+      runtime-matrix: ${{ steps.hosts.outputs.runtime-matrix }}
       wheel-plan: ${{ steps.wheels.outputs.wheel-plan }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -56,6 +60,57 @@ jobs:
             uv.lock
             native/Cargo.toml
             native/Cargo.lock
+      # GitHub has few Intel Macs. A pull request runs their jobs only for
+      # native or packaging code. The list is of what does NOT count, so that a
+      # new path runs everything: documentation, release and bot settings, the
+      # workflows that exist today, this one included, the mise tools, Python
+      # in src/, and everything in tests/ and ci/ but the wheel audit. An
+      # Intel-only fault in one of those shows after the merge, before any
+      # release. (ci/install-native-rust.sh only runs in the Linux builds.)
+      # Everything also runs when the files aren't known: a push, a tag, a
+      # manual run, a pull request onto another branch (the list lacks the
+      # layers below), a failed or a partial answer. The wheel plan still names
+      # every target, so a release checks that all were built.
+      - id: hosts
+        name: Choose the hosts to build and test on
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.base_ref }}
+          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+          MATRIX: ${{ steps.wheels.outputs.matrix }}
+        run: |
+          intel=true
+          if [[ -n "$PR" && "$BASE_REF" == main ]] &&
+             files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | {filename, previous_filename}') &&
+             [[ "$(jq -s length <<< "$files")" == "$CHANGED_FILES" ]]; then
+            # previous_filename: a rename out of a path still changes that path
+            names=$(jq -r '.filename, (.previous_filename // empty)' <<< "$files")
+            cannot='^([^/]+\.md|LICENSE\.txt|\.gitignore|\.release-please-manifest\.json|release-please-config\.json|renovate\.json|hk\.pkl|validation/.*|mise\.toml|mise\.lock|src/.*\.pyi?|tests/.*|ci/.*|\.github/(actionlint\.yml|zizmor\.yml|scripts/.*|workflows/(ci|pr-title|release-please|runner-retry|simd-benchmark)\.yml))$'
+            # The audit of the built wheels has a macOS part: it is packaging.
+            if ! grep -qvE "$cannot" <<< "$names" &&
+               ! grep -qx 'ci/audit_native_wheels\.py' <<< "$names"; then
+              intel=false
+            fi
+          fi
+          # The installed-wheel tests, one runner per entry.
+          # Changed an Intel entry? Start a manual run: a pull request skips it.
+          runtime='[
+              {"target": "linux-x86_64", "runner": "ubuntu-latest", "pythons": "3.11 3.12 3.13 3.14 3.15 3.14t 3.15t"},
+              {"target": "linux-aarch64", "runner": "ubuntu-24.04-arm", "pythons": "3.11 3.12 3.13 3.14 3.15 3.14t 3.15t"},
+              {"target": "windows-amd64", "runner": "windows-latest", "pythons": "3.11 3.12 3.13 3.14 3.15 3.14t 3.15t"},
+              {"target": "macos-x86_64", "runner": "macos-15-intel", "pythons": "3.11 3.12 3.13 3.14"},
+              {"target": "macos-x86_64", "runner": "macos-15-intel", "pythons": "3.15 3.14t 3.15t"},
+              {"target": "macos-arm64", "runner": "macos-latest", "pythons": "3.11 3.12 3.13 3.14 3.15 3.14t 3.15t"}
+          ]'
+          if [[ "$intel" == false ]]; then
+            runtime=$(jq '[.[] | select(.target != "macos-x86_64")]' <<< "$runtime")
+            MATRIX=$(jq '.include |= map(select(.target != "macos-x86_64"))' <<< "$MATRIX")
+          fi
+          echo "matrix=$(jq -c . <<< "$MATRIX")" >> "$GITHUB_OUTPUT"
+          echo "runtime-matrix=$(jq -c '{include: .}' <<< "$runtime")" >> "$GITHUB_OUTPUT"
+          echo "Intel macOS jobs: $intel" | tee -a "$GITHUB_STEP_SUMMARY"
 
   lint:
     name: Lint and workflow security
@@ -161,7 +216,8 @@ jobs:
 
   native-wheels:
     name: Sender library wheels (${{ matrix.target }})
-    needs: [plan, lint, native-kernel]
+    needs: [plan, lint]
+    if: needs.plan.outputs.version_only != 'true'
     runs-on: ${{ matrix.runner }}
     # armv7l compiles under QEMU emulation on runners without AArch32, several
     # times slower than native.
@@ -237,32 +293,25 @@ jobs:
           path: wheelhouse/native-wheel-audit.json
           if-no-files-found: error
 
+  # One runner per target, its Pythons one after another: a Python takes under
+  # two minutes, waiting for a runner (macOS above all) takes longer. Intel
+  # macOS is the slowest and is split in two.
   native-wheel-runtime:
-    name: Installed native wheel (${{ matrix.target }}, Python ${{ matrix.python }})
-    needs: [native-wheels]
+    name: Installed native wheel (${{ matrix.target }}, Python ${{ matrix.pythons }})
+    needs: [plan, native-wheels]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
+    # Each Python has 5 minutes of its own (ci/time_limit.py); they take 1 to 2.
+    # Seven that all hang take 35, so that each one still gets to run.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix:
-        python: ["3.11", "3.12", "3.13", "3.14", "3.15", "3.14t", "3.15t"]
-        include:
-          - target: linux-x86_64
-            runner: ubuntu-latest
-          - target: linux-aarch64
-            runner: ubuntu-24.04-arm
-          - target: windows-amd64
-            runner: windows-latest
-          - target: macos-x86_64
-            runner: macos-15-intel
-          - target: macos-arm64
-            runner: macos-latest
-        target: [linux-x86_64, linux-aarch64, windows-amd64, macos-x86_64, macos-arm64]
+      matrix: ${{ fromJSON(needs.plan.outputs.runtime-matrix) }}
     defaults:
       run:
         shell: bash
     env:
-      PYTHON_VERSION: ${{ matrix.python }}
+      PYTHONS: ${{ matrix.pythons }}
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -297,71 +346,114 @@ jobs:
         shell: bash
         run: uv run --no-project --python 3.12 python ci/build_hue_oracle.py --output "$RUNNER_TEMP/hue-oracle" --github-env "$GITHUB_ENV"
       # No Rust installation or project sync: test the shipped binary itself.
-      - name: Install selected sender wheel and its dependencies
-        working-directory: ${{ runner.temp }}
-        run: |
-          uv venv --python "$PYTHON_VERSION" "$RUNNER_TEMP/sender-wheel-venv"
-          uv pip install --python "$RUNNER_TEMP/sender-wheel-venv" pytest hypothesis numpy
-          uv pip install --python "$RUNNER_TEMP/sender-wheel-venv" --no-index --find-links "$GITHUB_WORKSPACE/wheelhouse" ledfx-senders
-      - name: Strict typing against installed wheel only
-        if: matrix.target == 'linux-x86_64' && matrix.python == '3.12'
-        working-directory: ${{ runner.temp }}
-        run: |
-          mkdir hue-installed-types
-          cp "$GITHUB_WORKSPACE/ci/hue_typing_probe.py" hue-installed-types/
-          printf 'preset = "strict"\nproject-includes = ["hue_typing_probe.py"]\nsearch-path = []\n' > hue-installed-types/pyrefly.toml
-          uv run --project "$GITHUB_WORKSPACE" --frozen --only-group dev pyrefly check --config "$RUNNER_TEMP/hue-installed-types/pyrefly.toml" --python-interpreter-path "$RUNNER_TEMP/sender-wheel-venv/bin/python"
-      - name: Native socket, buffer, control and cleanup smoke
+      # A failing Python doesn't stop the others; its annotation names it.
+      - name: Install, type and smoke test the wheel on each Python
         if: runner.os != 'Windows'
-        working-directory: ${{ runner.temp }}
         run: |
-          if [[ "$PYTHON_VERSION" == *t ]]; then
+          cat > "$RUNNER_TEMP/runtime.sh" <<'RUNTIME'
+          python=$1
+          venv="$RUNNER_TEMP/sender-wheel-venv-$python"
+          cd "$RUNNER_TEMP"
+          uv venv --python "$python" "$venv"
+          uv pip install --python "$venv" pytest hypothesis numpy
+          uv pip install --python "$venv" --no-index --find-links "$GITHUB_WORKSPACE/wheelhouse" ledfx-senders
+          if [[ "$TARGET" == linux-x86_64 && "$python" == 3.12 ]]; then
+            mkdir hue-installed-types
+            cp "$GITHUB_WORKSPACE/ci/hue_typing_probe.py" hue-installed-types/
+            printf 'preset = "strict"\nproject-includes = ["hue_typing_probe.py"]\nsearch-path = []\n' > hue-installed-types/pyrefly.toml
+            uv run --project "$GITHUB_WORKSPACE" --frozen --only-group dev pyrefly check --config "$RUNNER_TEMP/hue-installed-types/pyrefly.toml" --python-interpreter-path "$venv/bin/python"
+          fi
+          if [[ "$python" == *t ]]; then
             export LEDFX_REQUIRE_FREE_THREADING=1
           fi
-          "$RUNNER_TEMP/sender-wheel-venv/bin/python" -I "$GITHUB_WORKSPACE/ci/native_wheel_smoke.py"
-          "$RUNNER_TEMP/sender-wheel-venv/bin/python" -I "$GITHUB_WORKSPACE/ci/hue_wheel_smoke.py"
-          "$RUNNER_TEMP/sender-wheel-venv/bin/python" -I -m pytest --noconftest "$GITHUB_WORKSPACE/tests" -m "not native_probe" -q -rs
-          if [[ "$PYTHON_VERSION" == *t ]]; then
-            PYTHON_GIL=0 "$RUNNER_TEMP/sender-wheel-venv/bin/python" -I -X gil=0 "$GITHUB_WORKSPACE/ci/native_wheel_smoke.py"
-            PYTHON_GIL=0 "$RUNNER_TEMP/sender-wheel-venv/bin/python" -I -X gil=0 "$GITHUB_WORKSPACE/ci/hue_wheel_smoke.py"
+          "$venv/bin/python" -I "$GITHUB_WORKSPACE/ci/native_wheel_smoke.py"
+          "$venv/bin/python" -I "$GITHUB_WORKSPACE/ci/hue_wheel_smoke.py"
+          "$venv/bin/python" -I -m pytest --noconftest "$GITHUB_WORKSPACE/tests" -m "not native_probe" -q -rs
+          if [[ "$python" == *t ]]; then
+            PYTHON_GIL=0 "$venv/bin/python" -I -X gil=0 "$GITHUB_WORKSPACE/ci/native_wheel_smoke.py"
+            PYTHON_GIL=0 "$venv/bin/python" -I -X gil=0 "$GITHUB_WORKSPACE/ci/hue_wheel_smoke.py"
           fi
-      - name: Native socket, buffer, control and cleanup smoke (PowerShell)
+          RUNTIME
+          failed=''
+          for python in $PYTHONS; do
+            echo "::group::Python $python"
+            status=0
+            uv run --no-project --python 3.12 python "$GITHUB_WORKSPACE/ci/time_limit.py" 300 "Python $python on $TARGET" \
+              bash -eo pipefail "$RUNNER_TEMP/runtime.sh" "$python" || status=$?
+            if [ "$status" != 0 ]; then
+              failed="$failed $python"
+              echo "::error title=Python $python::Installed wheel failed on $TARGET, Python $python (exit $status)"
+            fi
+            echo '::endgroup::'
+          done
+          if [ -n "$failed" ]; then
+            echo "Failed on Python:$failed"
+            exit 1
+          fi
+      - name: Install and smoke test the wheel on each Python (PowerShell)
         if: runner.os == 'Windows'
         shell: pwsh
         working-directory: ${{ runner.temp }}
         run: |
-          $python = Join-Path $env:RUNNER_TEMP 'sender-wheel-venv/Scripts/python.exe'
+          $runtime = @'
+          param([string]$version)
+          $ErrorActionPreference = 'Stop'
           $smoke = Join-Path $env:GITHUB_WORKSPACE 'ci/native_wheel_smoke.py'
           $hueSmoke = Join-Path $env:GITHUB_WORKSPACE 'ci/hue_wheel_smoke.py'
           $tests = Join-Path $env:GITHUB_WORKSPACE 'tests'
-          if ($env:PYTHON_VERSION.EndsWith('t')) { $env:LEDFX_REQUIRE_FREE_THREADING = '1' }
-          & $python -I $smoke
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $python -I $hueSmoke
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $python -I -m pytest --noconftest $tests -m 'not native_probe' -q -rs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($env:PYTHON_VERSION.EndsWith('t')) {
+          $wheels = Join-Path $env:GITHUB_WORKSPACE 'wheelhouse'
+          function Invoke-Checked([string]$command) {
+            $rest = $args
+            & $command @rest
+            if ($LASTEXITCODE -ne 0) { throw "$command $rest exited with $LASTEXITCODE" }
+          }
+          $venv = Join-Path $env:RUNNER_TEMP "sender-wheel-venv-$version"
+          $python = Join-Path $venv 'Scripts/python.exe'
+          Invoke-Checked uv venv --python $version $venv
+          Invoke-Checked uv pip install --python $venv pytest hypothesis numpy
+          Invoke-Checked uv pip install --python $venv --no-index --find-links $wheels ledfx-senders
+          if ($version.EndsWith('t')) { $env:LEDFX_REQUIRE_FREE_THREADING = '1' }
+          Invoke-Checked $python -I $smoke
+          Invoke-Checked $python -I $hueSmoke
+          Invoke-Checked $python -I -m pytest --noconftest $tests -m 'not native_probe' -q -rs
+          if ($version.EndsWith('t')) {
             $env:PYTHON_GIL = '0'
-            & $python -I -X gil=0 $smoke
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & $python -I -X gil=0 $hueSmoke
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Invoke-Checked $python -I -X gil=0 $smoke
+            Invoke-Checked $python -I -X gil=0 $hueSmoke
+          }
+          '@
+          Set-Content -Path (Join-Path $env:RUNNER_TEMP 'runtime.ps1') -Value $runtime
+          $limit = Join-Path $env:GITHUB_WORKSPACE 'ci/time_limit.py'
+          $failed = @()
+          foreach ($version in -split $env:PYTHONS) {
+            Write-Output "::group::Python $version"
+            uv run --no-project --python 3.12 python $limit 300 "Python $version on $env:TARGET" `
+              pwsh -NoProfile -NonInteractive -File (Join-Path $env:RUNNER_TEMP 'runtime.ps1') $version
+            if ($LASTEXITCODE -ne 0) {
+              $failed += $version
+              Write-Output "::error title=Python $version::Installed wheel failed on $($env:TARGET), Python $version (exit $LASTEXITCODE)"
+            }
+            Write-Output '::endgroup::'
+          }
+          if ($failed) {
+            Write-Output "Failed on Python: $failed"
+            exit 1
           }
 
   native-wheel-runtime-armv7l:
-    name: Installed native wheel (linux-armv7l, Python ${{ matrix.python }})
+    name: Installed native wheel (linux-armv7l, Python ${{ matrix.pythons }})
     needs: [native-wheels]
     # Some arm64 runners execute AArch32 natively and some do not; QEMU user
     # emulation is registered below only on those that do not. A native
     # 32-bit process sees an aarch64 kernel, as on 32-bit Raspberry Pi OS with
     # its default 64-bit kernel.
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    # Four Pythons of 10 minutes each, the slowest seen under QEMU took under 4.
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
-        python: [system, "3.11", "3.12", "3.13", "3.14", "3.15", "3.14t", "3.15t"]
+        pythons: ["system 3.11 3.12 3.13", "3.14 3.15 3.14t 3.15t"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -387,11 +479,33 @@ jobs:
       # "system" is Debian's Python 3.13 with its NumPy and the full test suite.
       - name: Install and exercise the armv7l wheel in 32-bit Debian
         env:
-          PYTHON_VERSION: ${{ matrix.python }}
-        run: >-
-          docker run --rm --platform linux/arm/v7 -v "$GITHUB_WORKSPACE:/src:ro"
-          debian:trixie-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad
-          bash /src/ci/armv7l_wheel_runtime.sh "$PYTHON_VERSION" /src
+          PYTHONS: ${{ matrix.pythons }}
+        run: |
+          failed=''
+          for python in $PYTHONS; do
+            echo "::group::Python $python"
+            status=0
+            start=$SECONDS
+            # The limit is inside the container, where it ends every process.
+            docker run --rm --init --platform linux/arm/v7 -v "$GITHUB_WORKSPACE:/src:ro" \
+              debian:trixie-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad \
+              timeout --kill-after=30 600 bash /src/ci/armv7l_wheel_runtime.sh "$python" /src || status=$?
+            # 137: it ignored the first signal. Sooner than the limit, something
+            # else killed it, as when memory runs out.
+            if [ "$status" = 124 ] || { [ "$status" = 137 ] && (( SECONDS - start >= 600 )); }; then
+              echo # a stopped test run leaves its last line unfinished
+              echo "::error title=Python $python::Python $python on linux-armv7l hung: stopped after 600 s"
+            fi
+            if [ "$status" != 0 ]; then
+              failed="$failed $python"
+              echo "::error title=Python $python::Installed armv7l wheel failed on Python $python (exit $status)"
+            fi
+            echo '::endgroup::'
+          done
+          if [ -n "$failed" ]; then
+            echo "Failed on Python:$failed"
+            exit 1
+          fi
 
   sender-package:
     name: Assemble sender library distributions
@@ -468,7 +582,8 @@ jobs:
   # It compares each job with the plan, not only with "failure", "cancelled" and
   # "skipped". When no hosted runner takes a job, needs holds "abandoned", which
   # GitHub doesn't document, also for a matrix in which another job failed. This
-  # check was green on such runs, with macOS wheels untested.
+  # check was green on such runs, with macOS wheels untested. A host that the
+  # plan leaves out has no matrix entry, so its matrix jobs still must succeed.
   ci-passed:
     name: CI passed
     if: always()
