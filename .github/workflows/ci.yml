@@ -62,10 +62,10 @@ jobs:
             native/Cargo.lock
       # GitHub has few Intel Macs. A pull request runs their jobs only for
       # native or packaging code. The list is of what does NOT count, so that a
-      # new path runs everything: documentation, release and bot settings,
-      # other workflows, the mise tools, and Python in src/, tests/ and ci/,
-      # which every pull request runs on an Apple silicon Mac. An Intel-only
-      # fault in one of those shows after the merge, before any release.
+      # new path runs everything: documentation, release and bot settings, the
+      # workflows that exist today, this one included, the mise tools, Python
+      # in src/, and everything in tests/ and ci/. An Intel-only fault in one
+      # of those shows after the merge, before any release.
       # Everything also runs when the files aren't known: a push, a tag, a
       # manual run, a pull request onto another branch (the list lacks the
       # layers below), a failed or a partial answer. The wheel plan still names
@@ -86,10 +86,11 @@ jobs:
              [[ "$(jq -s length <<< "$files")" == "$CHANGED_FILES" ]]; then
             # previous_filename: a rename out of a path still changes that path
             names=$(jq -r '.filename, (.previous_filename // empty)' <<< "$files")
-            cannot='^([^/]+\.md|LICENSE\.txt|\.gitignore|\.release-please-manifest\.json|release-please-config\.json|renovate\.json|hk\.pkl|validation/.*|mise\.toml|mise\.lock|(src|tests|ci)/.*\.pyi?|\.github/(actionlint\.yml|zizmor\.yml|scripts/.*|workflows/(pr-title|release-please|runner-retry|simd-benchmark)\.yml))$'
+            cannot='^([^/]+\.md|LICENSE\.txt|\.gitignore|\.release-please-manifest\.json|release-please-config\.json|renovate\.json|hk\.pkl|validation/.*|mise\.toml|mise\.lock|src/.*\.pyi?|tests/.*|ci/.*|\.github/(actionlint\.yml|zizmor\.yml|scripts/.*|workflows/(ci|pr-title|release-please|runner-retry|simd-benchmark)\.yml))$'
             grep -qvE "$cannot" <<< "$names" || intel=false
           fi
           # The installed-wheel tests, one runner per entry.
+          # Changed an Intel entry? Start a manual run: a pull request skips it.
           runtime='[
               {"target": "linux-x86_64", "runner": "ubuntu-latest", "pythons": "3.11 3.12 3.13 3.14 3.15 3.14t 3.15t"},
               {"target": "linux-aarch64", "runner": "ubuntu-24.04-arm", "pythons": "3.11 3.12 3.13 3.14 3.15 3.14t 3.15t"},

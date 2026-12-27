@@ -354,6 +354,8 @@ def test_the_installed_wheel_tests_cover_every_host(tmp_path: Path) -> None:
         [("validation/a/evidence.tar.gz", None), ("hk.pkl", None)],
         [("src/ledfx_senders/ddp.py", None), ("src/ledfx_senders/_native.pyi", None)],
         [("tests/test_artnet.py", None), ("ci/native_wheel_smoke.py", None)],
+        [("tests/fixtures/e131/data.bin", None), ("ci/install-native-rust.sh", None)],
+        [(".github/workflows/ci.yml", None)],
         [("mise.toml", None), ("mise.lock", None)],
     ],
 )
@@ -378,9 +380,6 @@ def test_a_pull_request_without_native_or_packaging_code_leaves_intel_macos_out(
         "native/bench/receiver/test_receiver.py",
         "src/ledfx_senders/py.typed",
         "src/ledfx_senders/kernel.c",
-        "ci/install-native-rust.sh",
-        "tests/fixtures/e131/data.bin",
-        ".github/workflows/ci.yml",
         ".github/workflows/new.yml",
         "a-new-file",
         "tools/new.py",
@@ -398,6 +397,7 @@ def test_intel_macos_runs_when_the_files_are_not_known(tmp_path: Path) -> None:
     prose: list[tuple[str, str | None]] = [("README.md", None)]
     cases = [
         _hosts(tmp_path, prose, event="push"),
+        _hosts(tmp_path, prose, event="workflow_dispatch"),
         _hosts(tmp_path, prose, base="feat/lower-layer"),
         _hosts(tmp_path, prose, api_fails=True),
         _hosts(tmp_path, prose, changed=2),
