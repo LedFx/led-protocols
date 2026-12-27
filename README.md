@@ -148,7 +148,7 @@ CI runs the other checks (actionlint, zizmor, ...) and the tests left out here:
 those in `ci/`, one that needs an installed wheel, and the Hue tests that need
 the headers of OpenSSL 3.
 
-To run all of them yourself, install [mise](https://mise.jdx.dev). It provides
+To run all the checks yourself, install [mise](https://mise.jdx.dev). It provides
 uv and the other tools, in the versions that CI uses, but not Rust:
 
 ```sh
