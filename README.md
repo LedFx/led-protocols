@@ -144,6 +144,10 @@ uv run --frozen --only-group dev ruff format --check .
 uv build
 ```
 
+Release builds hold no debug information: a panic still names its source line,
+but a native backtrace has function names only. For its lines, build with
+`CARGO_PROFILE_RELEASE_DEBUG=1`.
+
 CI runs the other checks (actionlint, zizmor, ...) and the tests left out here:
 those in `ci/`, one that needs an installed wheel, and the Hue tests that need
 the headers of OpenSSL 3.
