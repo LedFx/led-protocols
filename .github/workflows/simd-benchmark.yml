@@ -38,6 +38,9 @@ jobs:
       - name: Native platform and runtime
         shell: bash
         run: |
+          # For the control: its commit pins 1.94.0. The candidate is built with
+          # this checkout's rust-toolchain.toml, so the whole-call comparison is
+          # of two compilers as well as two sources.
           rustup toolchain install 1.94.0 --profile minimal
           uv python install 3.12
           uv python find 3.12

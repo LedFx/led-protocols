@@ -8,10 +8,12 @@ case "$(uname -m)" in
   armv7l | armv8l) host=armv7-unknown-linux-gnueabihf digest=3b8daab6cc3135f2cd4b12919559e6adaee73a2fbefb830fadf0405c20231d61 ;;
   *) exit 1 ;;
 esac
+# The version cargo uses in this project: any other would be a second download.
+channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$(dirname "$0")/../rust-toolchain.toml")
 mkdir -p /tmp/ledfx-native-rust
 curl --fail --silent --show-error --location \
   "https://static.rust-lang.org/rustup/archive/1.28.2/$host/rustup-init" \
   --output /tmp/ledfx-native-rust/rustup-init
 echo "$digest  /tmp/ledfx-native-rust/rustup-init" | sha256sum --check
 chmod +x /tmp/ledfx-native-rust/rustup-init
-/tmp/ledfx-native-rust/rustup-init -y --no-modify-path --profile minimal --default-toolchain 1.94.0 --default-host "$host"
+/tmp/ledfx-native-rust/rustup-init -y --no-modify-path --profile minimal --default-toolchain "$channel" --default-host "$host"
