@@ -60,13 +60,16 @@ jobs:
             uv.lock
             native/Cargo.toml
             native/Cargo.lock
-      # GitHub has few Intel Macs. A pull request leaves their jobs out when
-      # none of its files can matter to them. The list is of what can NOT, so
-      # that a new path runs everything, and so does every case in which the
-      # files aren't known: a push, a tag, a manual run, a pull request onto
-      # another branch (the list lacks the layers below), a failed or a
-      # partial answer. The wheel plan still names every target, so a release,
-      # which builds them all, checks them all.
+      # GitHub has few Intel Macs. A pull request runs their jobs only for
+      # native or packaging code. The list is of what does NOT count, so that a
+      # new path runs everything: documentation, release and bot settings,
+      # other workflows, the mise tools, and Python in src/, tests/ and ci/,
+      # which every pull request runs on an Apple silicon Mac. An Intel-only
+      # fault in one of those shows after the merge, before any release.
+      # Everything also runs when the files aren't known: a push, a tag, a
+      # manual run, a pull request onto another branch (the list lacks the
+      # layers below), a failed or a partial answer. The wheel plan still names
+      # every target, so a release checks that all were built.
       - id: hosts
         name: Choose the hosts to build and test on
         env:
@@ -83,7 +86,7 @@ jobs:
              [[ "$(jq -s length <<< "$files")" == "$CHANGED_FILES" ]]; then
             # previous_filename: a rename out of a path still changes that path
             names=$(jq -r '.filename, (.previous_filename // empty)' <<< "$files")
-            cannot='^([^/]+\.md|LICENSE\.txt|\.gitignore|\.release-please-manifest\.json|release-please-config\.json|renovate\.json|hk\.pkl|validation/.*|\.github/(actionlint\.yml|zizmor\.yml|scripts/.*|workflows/(pr-title|release-please|runner-retry|simd-benchmark)\.yml))$'
+            cannot='^([^/]+\.md|LICENSE\.txt|\.gitignore|\.release-please-manifest\.json|release-please-config\.json|renovate\.json|hk\.pkl|validation/.*|mise\.toml|mise\.lock|(src|tests|ci)/.*\.pyi?|\.github/(actionlint\.yml|zizmor\.yml|scripts/.*|workflows/(pr-title|release-please|runner-retry|simd-benchmark)\.yml))$'
             grep -qvE "$cannot" <<< "$names" || intel=false
           fi
           # The installed-wheel tests, one runner per entry.
@@ -566,10 +569,10 @@ jobs:
   # needs; its name must never change.
   #
   # It compares each job with the plan, not only with "failure", "cancelled" and
-  # "skipped". A host that the plan leaves out has no entry in the matrices, so
-  # their jobs still have to succeed: an entry that no runner took fails them. When no hosted runner takes a job, needs holds "abandoned", which
+  # "skipped". When no hosted runner takes a job, needs holds "abandoned", which
   # GitHub doesn't document, also for a matrix in which another job failed. This
-  # check was green on such runs, with macOS wheels untested.
+  # check was green on such runs, with macOS wheels untested. A host that the
+  # plan leaves out has no matrix entry, so its matrix jobs still must succeed.
   ci-passed:
     name: CI passed
     if: always()

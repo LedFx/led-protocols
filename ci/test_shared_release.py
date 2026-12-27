@@ -352,9 +352,12 @@ def test_the_installed_wheel_tests_cover_every_host(tmp_path: Path) -> None:
         [("README.md", None)],
         [(WORKFLOW_ONLY, None), ("renovate.json", None)],
         [("validation/a/evidence.tar.gz", None), ("hk.pkl", None)],
+        [("src/ledfx_senders/ddp.py", None), ("src/ledfx_senders/_native.pyi", None)],
+        [("tests/test_artnet.py", None), ("ci/native_wheel_smoke.py", None)],
+        [("mise.toml", None), ("mise.lock", None)],
     ],
 )
-def test_a_pull_request_that_cannot_matter_leaves_intel_macos_out(
+def test_a_pull_request_without_native_or_packaging_code_leaves_intel_macos_out(
     tmp_path: Path, files: list[tuple[str, str | None]]
 ) -> None:
     wheels, tests = _hosts(tmp_path, files)
@@ -368,21 +371,24 @@ def test_a_pull_request_that_cannot_matter_leaves_intel_macos_out(
     [
         "pyproject.toml",
         "uv.lock",
-        "mise.toml",
-        "mise.lock",
         "rust-toolchain.toml",
         "pdm_build.py",
         "native/src/lib.rs",
         "native/README.md",
-        "src/ledfx_senders/ddp.py",
-        "ci/native_wheel_smoke.py",
-        "tests/test_artnet.py",
+        "native/bench/receiver/test_receiver.py",
+        "src/ledfx_senders/py.typed",
+        "src/ledfx_senders/kernel.c",
+        "ci/install-native-rust.sh",
+        "tests/fixtures/e131/data.bin",
         ".github/workflows/ci.yml",
         ".github/workflows/new.yml",
         "a-new-file",
+        "tools/new.py",
     ],
 )
-def test_intel_macos_runs_when_a_file_can_matter(tmp_path: Path, path: str) -> None:
+def test_intel_macos_runs_when_native_or_packaging_code_may_change(
+    tmp_path: Path, path: str
+) -> None:
     wheels, tests = _hosts(tmp_path, [("README.md", None), (path, None)])
     assert INTEL in wheels and tests.count(INTEL) == 2
 
@@ -396,8 +402,8 @@ def test_intel_macos_runs_when_the_files_are_not_known(tmp_path: Path) -> None:
         _hosts(tmp_path, prose, api_fails=True),
         _hosts(tmp_path, prose, changed=2),
         _hosts(tmp_path, []),
-        # Renamed out of the sources.
-        _hosts(tmp_path, [("notes.md", "src/ledfx_senders/notes.py")]),
+        # Renamed out of the native code.
+        _hosts(tmp_path, [("notes.md", "native/notes.rs")]),
     ]
     for wheels, tests in cases:
         assert INTEL in wheels and INTEL in tests
