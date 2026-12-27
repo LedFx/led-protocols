@@ -161,7 +161,8 @@ jobs:
 
   native-wheels:
     name: Sender library wheels (${{ matrix.target }})
-    needs: [plan, lint, native-kernel]
+    needs: [plan, lint]
+    if: needs.plan.outputs.version_only != 'true'
     runs-on: ${{ matrix.runner }}
     # armv7l compiles under QEMU emulation on runners without AArch32, several
     # times slower than native.
