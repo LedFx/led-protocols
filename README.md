@@ -152,6 +152,11 @@ CI runs the other checks (actionlint, zizmor, ...) and the tests left out here:
 those in `ci/`, one that needs an installed wheel, and the Hue tests that need
 the headers of OpenSSL 3.
 
+Some tests make a network namespace, to have a network of their own. They need
+Linux and Python 3.12 or newer, and are skipped where the system forbids it, as
+Ubuntu does since 24.04. To run them there, allow it until the next restart:
+`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.
+
 To run all the checks yourself, install [mise](https://mise.jdx.dev). It provides
 uv and the other tools, in the versions that CI uses, but not Rust:
 
@@ -189,7 +194,9 @@ ARMv7 wheels build and run natively in 32-bit containers on
 the ARM64 runner. PyPI has no ARMv7 NumPy wheels, so every ARMv7 variant is
 installed with pip and loads its extension module, and Debian's Python 3.13 with
 its NumPy runs the native smoke checks and the installed test suite. Installed tests require the native engine, block LedFx imports and
-restrict network traffic to loopback. Free-threaded variants assert that NumPy
+restrict network traffic to loopback or a network namespace of their own. The
+tests that need such a namespace must run on x86_64 and ARM64 Linux from Python
+3.12, and are skipped everywhere else. Free-threaded variants assert that NumPy
 and the binding leave the GIL disabled, including concurrent sender operations.
 The source distribution is rebuilt and tested outside a source checkout.
 The [CI run for the release-workflow checkpoint](https://github.com/LedFx/ledfx-senders/actions/runs/37240196477)

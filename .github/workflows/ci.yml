@@ -333,6 +333,13 @@ jobs:
           sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com {} \; -print -delete
           sudo apt-get update
           sudo apt-get install -y libssl-dev openssl
+      # Ubuntu's AppArmor blocks unprivileged namespaces by default, and the tests
+      # that need one were skipped. With the variable they fail and say why.
+      - name: Allow the tests their own network namespaces
+        if: runner.os == 'Linux'
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          echo "LEDFX_REQUIRE_NETWORK_NAMESPACE=1" >> "$GITHUB_ENV"
       - name: Supply macOS OpenSSL 3 test tooling
         if: runner.os == 'macOS'
         # The images already ship openssl@3. Homebrew has no Intel bottles since
