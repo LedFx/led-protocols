@@ -345,6 +345,36 @@ def test_the_installed_wheel_tests_cover_every_host(tmp_path: Path) -> None:
     assert set(tests) == targets - {"linux-armv7l"}
 
 
+def _built_pythons() -> list[str]:
+    """The Pythons that cibuildwheel builds a wheel for."""
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    pythons: list[str] = []
+    for selector in config["tool"]["cibuildwheel"]["build"].split():
+        match = re.fullmatch(r"cp3\{([0-9,]+)\}(t?)-\*", selector)
+        assert match is not None, f"unknown build selector: {selector}"
+        pythons += [f"3.{minor}{match[2]}" for minor in match[1].split(",")]
+    return sorted(pythons)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux")
+def test_every_built_wheel_is_tested_on_its_python(tmp_path: Path) -> None:
+    _hosts(tmp_path, [], event="push")
+    outputs = (tmp_path / "output").read_text().splitlines()
+    matrix = dict(line.split("=", 1) for line in outputs)["runtime-matrix"]
+    tested: dict[str, list[str]] = {}
+    for row in json.loads(matrix)["include"]:
+        tested.setdefault(row["target"], []).extend(row["pythons"].split())
+    for target, pythons in tested.items():
+        assert sorted(pythons) == _built_pythons(), target
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+    job = workflow.split("\n  native-wheel-runtime-armv7l:\n", 1)[1]
+    shards = re.search(r"(?m)^        pythons: (\[.*\])$", job)
+    assert shards is not None
+    armv7l = [python for shard in json.loads(shards[1]) for python in shard.split()]
+    # "system" is Debian's own Python, with its NumPy.
+    assert sorted(armv7l) == sorted([*_built_pythons(), "system"])
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux")
 @pytest.mark.parametrize(
     "files",
