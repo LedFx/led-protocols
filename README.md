@@ -681,9 +681,11 @@ Hue release gates keep test OpenSSL tooling separate from production wheels.
 The Linux native gate runs Cargo probes against a strict independent fixture;
 all 35 host installed interpreter/platform cells run public interoperability,
 including decrypted vectors, strict identity, wrong keys and unsupported suites.
-Cibuildwheel's container checks and the ARMv7 container cells select
-`not native_probe and not hue_oracle`;
-the required host runtime and source-install gates select `not native_probe`
+Cibuildwheel only runs the two smoke scripts, and none on ARMv7; the installed
+cells run the test suite, once for each wheel. Of the ARMv7 wheels only the one
+for Debian's Python 3.13 gets the suite, selected with
+`not native_probe and not hue_oracle`; the other six are only loaded. The
+required host runtime and source-install gates select `not native_probe`
 and supply the oracle. Missing required tooling fails. Developers can explicitly
 opt out locally with `pytest -m 'not native_probe and not hue_oracle'`.
 
