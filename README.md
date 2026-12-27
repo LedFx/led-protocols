@@ -135,7 +135,7 @@ hook with setuptools-rust and locked Cargo dependencies, not a workspace in the
 LedFx application. From the repository, with [uv](https://docs.astral.sh/uv/) alone:
 
 ```sh
-rustup toolchain install
+rustup toolchain install                 # needs rustup 1.28 or newer
 uv sync --locked --group dev --python 3.12
 uv run --locked --group dev python -m pytest tests -m "not native_probe and not hue_oracle" --deselect tests/test_distribution.py::test_installed_hue_api_and_typing_probe
 uv run --frozen --only-group dev --python 3.12 python ci/check_types.py
