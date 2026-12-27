@@ -480,11 +480,14 @@ jobs:
           for python in $PYTHONS; do
             echo "::group::Python $python"
             status=0
+            start=$SECONDS
             # The limit is inside the container, where it ends every process.
             docker run --rm --init --platform linux/arm/v7 -v "$GITHUB_WORKSPACE:/src:ro" \
               debian:trixie-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad \
               timeout --kill-after=30 600 bash /src/ci/armv7l_wheel_runtime.sh "$python" /src || status=$?
-            if [ "$status" = 124 ]; then
+            # 137: it ignored the first signal. Sooner than the limit, something
+            # else killed it, as when memory runs out.
+            if [ "$status" = 124 ] || { [ "$status" = 137 ] && (( SECONDS - start >= 600 )); }; then
               echo # a stopped test run leaves its last line unfinished
               echo "::error title=Python $python::Python $python on linux-armv7l hung: stopped after 600 s"
             fi
