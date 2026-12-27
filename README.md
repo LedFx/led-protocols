@@ -129,13 +129,13 @@ system Python; otherwise it builds the sdist, which needs Rust. A wheel must mat
 Python uses its separate `t` ABI. Wheels include `py.typed` and `_native.pyi` for
 type checkers, and installed-wheel tests check that both files are distributed.
 
-Contributors building this repository need Rust (the version is pinned in
-`rust-toolchain.toml`) and a host C linker/toolchain. Builds use PDM's setuptools
+Contributors building this repository need rustup 1.28 or newer (the version of
+Rust is pinned in `rust-toolchain.toml`) and a host C linker/toolchain. Builds use PDM's setuptools
 hook with setuptools-rust and locked Cargo dependencies, not a workspace in the
 LedFx application. From the repository, with [uv](https://docs.astral.sh/uv/) alone:
 
 ```sh
-rustup toolchain install                 # needs rustup 1.28 or newer
+rustup toolchain install
 uv sync --locked --group dev --python 3.12
 uv run --locked --group dev python -m pytest tests -m "not native_probe and not hue_oracle" --deselect tests/test_distribution.py::test_installed_hue_api_and_typing_probe
 uv run --frozen --only-group dev --python 3.12 python ci/check_types.py
