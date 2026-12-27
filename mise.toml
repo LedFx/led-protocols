@@ -26,5 +26,5 @@ description = "Repair what can be repaired"
 run = "hk fix --all"
 
 [tasks.test]
-description = "Run the tests"
-run = "uv run --locked --group dev python -m pytest tests ci"
+description = "Run the tests that need nothing but setup"
+run = 'uv run --locked --group dev python -m pytest tests -m "not native_probe and not hue_oracle" --deselect tests/test_distribution.py::test_installed_hue_api_and_typing_probe'

@@ -137,14 +137,16 @@ LedFx application. From the repository, with [uv](https://docs.astral.sh/uv/) al
 ```sh
 rustup toolchain install
 uv sync --locked --group dev --python 3.12
-uv run --locked --group dev python -m pytest tests ci
+uv run --locked --group dev python -m pytest tests -m "not native_probe and not hue_oracle" --deselect tests/test_distribution.py::test_installed_hue_api_and_typing_probe
 uv run --frozen --only-group dev --python 3.12 python ci/check_types.py
 uv run --frozen --only-group dev ruff check .
 uv run --frozen --only-group dev ruff format --check .
 uv build
 ```
 
-CI runs the other checks (actionlint, zizmor, ...).
+CI runs the other checks (actionlint, zizmor, ...) and the tests left out here:
+those in `ci/`, one that needs an installed wheel, and the Hue tests that need
+the headers of OpenSSL 3.
 
 To run all of them yourself, install [mise](https://mise.jdx.dev). It provides
 uv and the other tools, in the versions that CI uses, but not Rust:
