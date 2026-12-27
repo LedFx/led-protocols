@@ -129,21 +129,42 @@ system Python; otherwise it builds the sdist, which needs Rust. A wheel must mat
 Python uses its separate `t` ABI. Wheels include `py.typed` and `_native.pyi` for
 type checkers, and installed-wheel tests check that both files are distributed.
 
-Contributors building this repository need Rust 1.94.0 (pinned in
-`rust-toolchain.toml`) and a host C linker/toolchain. Builds use PDM's setuptools
+Contributors building this repository need rustup 1.28 or newer (the version of
+Rust is pinned in `rust-toolchain.toml`) and a host C linker/toolchain. Builds use PDM's setuptools
 hook with setuptools-rust and locked Cargo dependencies, not a workspace in the
-LedFx application. From the repository:
+LedFx application. From the repository, with [uv](https://docs.astral.sh/uv/) alone:
 
 ```sh
-rustup toolchain install 1.94.0 --profile minimal
-uv sync --locked --group dev
-uv run --locked --group dev python -m pytest tests ci
+rustup toolchain install
+uv sync --locked --group dev --python 3.12
+uv run --locked --group dev python -m pytest tests -m "not native_probe and not hue_oracle" --deselect tests/test_distribution.py::test_installed_hue_api_and_typing_probe
 uv run --frozen --only-group dev --python 3.12 python ci/check_types.py
 uv run --frozen --only-group dev ruff check .
 uv run --frozen --only-group dev ruff format --check .
-uv run --frozen --only-group dev prek run --all-files
 uv build
 ```
+
+CI runs the other checks (actionlint, zizmor, ...) and the tests left out here:
+those in `ci/`, one that needs an installed wheel, and the Hue tests that need
+the headers of OpenSSL 3.
+
+To run all the checks yourself, install [mise](https://mise.jdx.dev). It provides
+uv and the other tools, in the versions that CI uses, but not Rust:
+
+```sh
+mise install
+mise run setup                           # the same uv sync as above
+mise run check                           # ruff, Pyrefly, actionlint, zizmor, ...
+mise run fix                             # repairs what can be repaired
+mise run test                            # the same pytest as above
+mise exec -- hk install --mise           # optional: git checks each commit
+```
+
+The checks run in [hk](https://hk.jdx.dev), which has no build for Intel Macs.
+There, `check` and `fix` don't work: use the uv commands, and leave the other
+checks to CI. Most of the checks come from
+[LedFx/.github](https://github.com/LedFx/.github#checks); `hk.pkl` names its
+commit and adds what only this repository needs.
 
 The sdist contains the Rust sources, locked Cargo dependencies, build hook,
 independent protocol fixtures, tests and CI scripts. It builds outside a LedFx

@@ -36,9 +36,11 @@ jobs:
           # version-scope diffs against origin/main (PRs) or HEAD^:
           # merge refs carry no parents without full history.
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          enable-cache: false
+          version: 2026.12.7
+          install_args: uv
+          cache: false
       - id: plan
         run: uv run --no-project --python 3.12 python ci/release_guard.py
       - id: wheels
@@ -65,10 +67,14 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          enable-cache: false
-      - run: uv run --frozen --only-group dev prek run --all-files
+          version: 2026.12.7
+          cache: false
+      # The jobs on other platforms install only uv, so nothing else reads the
+      # other tools' entries for them.
+      - run: mise lock --check --platform linux-x64,linux-arm64,macos-arm64,macos-x64,windows-x64
+      - run: mise run check
       - name: Release and Python quality guard regressions
         run: uv run --frozen --only-group dev python -m pytest ci -q
 
@@ -83,9 +89,11 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          enable-cache: false
+          version: 2026.12.7
+          install_args: uv
+          cache: false
       - name: Install native test toolchain
         run: |
           CHANNEL="$(sed -n 's/^channel *= *\"\([^\"]*\)\".*/\1/p' rust-toolchain.toml)"
@@ -125,9 +133,11 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          enable-cache: false
+          version: 2026.12.7
+          install_args: uv
+          cache: false
       - name: Supply independent test toolchain
         run: |
           # packages.microsoft.com answers 403 at times, failing apt-get update; nothing here installs from it.
@@ -167,9 +177,11 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          enable-cache: false
+          version: 2026.12.7
+          install_args: uv
+          cache: false
       - name: Install host native toolchain
         if: runner.os != 'Linux'
         run: |
@@ -256,9 +268,11 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          enable-cache: false
+          version: 2026.12.7
+          install_args: uv
+          cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sender-wheel-${{ matrix.target }}
@@ -389,9 +403,11 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          enable-cache: false
+          version: 2026.12.7
+          install_args: uv
+          cache: false
       - name: Build one self-contained sender source distribution
         run: |
           uv build --sdist --out-dir sender-dist
@@ -421,9 +437,11 @@ jobs:
         with:
           name: sender-dist
           path: dist
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          enable-cache: false
+          version: 2026.12.7
+          install_args: uv
+          cache: false
       - name: Build and test outside any source checkout
         run: |
           # packages.microsoft.com answers 403 at times, failing apt-get update; nothing here installs from it.
