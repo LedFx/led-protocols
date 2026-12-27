@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import textwrap
 import tomllib
 from pathlib import Path
@@ -276,3 +277,127 @@ def test_plan_source_matches_actual_checkout_and_audit(
         assert supplied_sha != event_sha, (
             "synthetic PR merge must not label head wheels"
         )
+
+
+WORKFLOW_ONLY = ".github/workflows/pr-title.yml"
+INTEL = "macos-x86_64"
+
+
+def _hosts(
+    tmp_path: Path,
+    files: list[tuple[str, str | None]],
+    *,
+    event: str = "pull_request",
+    base: str = "main",
+    changed: int | None = None,
+    api_fails: bool = False,
+) -> tuple[set[str], list[str]]:
+    """Run the plan job's choice of hosts, with a stand-in for gh."""
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+    job = workflow.split("\n  plan:\n", 1)[1].split("\n  lint:\n", 1)[0]
+    step = job.split("      - id: hosts\n", 1)[1]
+    script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+    listed = "\n".join(
+        json.dumps({"filename": name, "previous_filename": old}) for name, old in files
+    )
+    (tmp_path / "files").write_text(listed)
+    gh = tmp_path / "gh"
+    gh.write_text('#!/bin/sh\ncat "$FILES"\nexit "$GH_STATUS"\n')
+    gh.chmod(0o755)
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    output = tmp_path / "output"
+    pull_request = event == "pull_request"
+    done = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", script],
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "FILES": str(tmp_path / "files"),
+            "GH_STATUS": "1" if api_fails else "0",
+            "REPO": "LedFx/ledfx-senders",
+            "PR": "1" if pull_request else "",
+            "BASE_REF": base if pull_request else "",
+            "CHANGED_FILES": str(len(files) if changed is None else changed)
+            if pull_request
+            else "",
+            "MATRIX": json.dumps({"include": config["tool"]["release-ci"]["targets"]}),
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    wheels = {row["target"] for row in json.loads(outputs["matrix"])["include"]}
+    tests = [row["target"] for row in json.loads(outputs["runtime-matrix"])["include"]]
+    return wheels, tests
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux")
+def test_the_installed_wheel_tests_cover_every_host(tmp_path: Path) -> None:
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    targets = {row["target"] for row in config["tool"]["release-ci"]["targets"]}
+    wheels, tests = _hosts(tmp_path, [], event="push")
+    assert wheels == targets
+    # armv7l has a job of its own.
+    assert set(tests) == targets - {"linux-armv7l"}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux")
+@pytest.mark.parametrize(
+    "files",
+    [
+        [("README.md", None)],
+        [(WORKFLOW_ONLY, None), ("renovate.json", None)],
+        [("validation/a/evidence.tar.gz", None), ("hk.pkl", None)],
+    ],
+)
+def test_a_pull_request_that_cannot_matter_leaves_intel_macos_out(
+    tmp_path: Path, files: list[tuple[str, str | None]]
+) -> None:
+    wheels, tests = _hosts(tmp_path, files)
+    assert INTEL not in wheels and "macos-arm64" in wheels
+    assert INTEL not in tests and "macos-arm64" in tests
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux")
+@pytest.mark.parametrize(
+    "path",
+    [
+        "pyproject.toml",
+        "uv.lock",
+        "mise.toml",
+        "mise.lock",
+        "rust-toolchain.toml",
+        "pdm_build.py",
+        "native/src/lib.rs",
+        "native/README.md",
+        "src/ledfx_senders/ddp.py",
+        "ci/native_wheel_smoke.py",
+        "tests/test_artnet.py",
+        ".github/workflows/ci.yml",
+        ".github/workflows/new.yml",
+        "a-new-file",
+    ],
+)
+def test_intel_macos_runs_when_a_file_can_matter(tmp_path: Path, path: str) -> None:
+    wheels, tests = _hosts(tmp_path, [("README.md", None), (path, None)])
+    assert INTEL in wheels and tests.count(INTEL) == 2
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux")
+def test_intel_macos_runs_when_the_files_are_not_known(tmp_path: Path) -> None:
+    prose: list[tuple[str, str | None]] = [("README.md", None)]
+    cases = [
+        _hosts(tmp_path, prose, event="push"),
+        _hosts(tmp_path, prose, base="feat/lower-layer"),
+        _hosts(tmp_path, prose, api_fails=True),
+        _hosts(tmp_path, prose, changed=2),
+        _hosts(tmp_path, []),
+        # Renamed out of the sources.
+        _hosts(tmp_path, [("notes.md", "src/ledfx_senders/notes.py")]),
+    ]
+    for wheels, tests in cases:
+        assert INTEL in wheels and INTEL in tests

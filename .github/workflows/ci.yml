@@ -22,11 +22,15 @@ jobs:
     name: Validate versions and release event
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read # lists the pull request's changed files
     outputs:
       release: ${{ steps.plan.outputs.release }}
       version: ${{ steps.plan.outputs.version }}
       version_only: ${{ steps.version_scope.outputs.version-only }}
-      matrix: ${{ steps.wheels.outputs.matrix }}
+      matrix: ${{ steps.hosts.outputs.matrix }}
+      runtime-matrix: ${{ steps.hosts.outputs.runtime-matrix }}
       wheel-plan: ${{ steps.wheels.outputs.wheel-plan }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -56,6 +60,48 @@ jobs:
             uv.lock
             native/Cargo.toml
             native/Cargo.lock
+      # GitHub has few Intel Macs. A pull request leaves their jobs out when
+      # none of its files can matter to them. The list is of what can NOT, so
+      # that a new path runs everything, and so does every case in which the
+      # files aren't known: a push, a tag, a manual run, a pull request onto
+      # another branch (the list lacks the layers below), a failed or a
+      # partial answer. The wheel plan still names every target, so a release,
+      # which builds them all, checks them all.
+      - id: hosts
+        name: Choose the hosts to build and test on
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.base_ref }}
+          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+          MATRIX: ${{ steps.wheels.outputs.matrix }}
+        run: |
+          intel=true
+          if [[ -n "$PR" && "$BASE_REF" == main ]] &&
+             files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | {filename, previous_filename}') &&
+             [[ "$(jq -s length <<< "$files")" == "$CHANGED_FILES" ]]; then
+            # previous_filename: a rename out of a path still changes that path
+            names=$(jq -r '.filename, (.previous_filename // empty)' <<< "$files")
+            cannot='^([^/]+\.md|LICENSE\.txt|\.gitignore|\.release-please-manifest\.json|release-please-config\.json|renovate\.json|hk\.pkl|validation/.*|\.github/(actionlint\.yml|zizmor\.yml|scripts/.*|workflows/(pr-title|release-please|runner-retry|simd-benchmark)\.yml))$'
+            grep -qvE "$cannot" <<< "$names" || intel=false
+          fi
+          # The installed-wheel tests, one runner per entry.
+          runtime='[
+              {"target": "linux-x86_64", "runner": "ubuntu-latest", "pythons": "3.11 3.12 3.13 3.14 3.15 3.14t 3.15t"},
+              {"target": "linux-aarch64", "runner": "ubuntu-24.04-arm", "pythons": "3.11 3.12 3.13 3.14 3.15 3.14t 3.15t"},
+              {"target": "windows-amd64", "runner": "windows-latest", "pythons": "3.11 3.12 3.13 3.14 3.15 3.14t 3.15t"},
+              {"target": "macos-x86_64", "runner": "macos-15-intel", "pythons": "3.11 3.12 3.13 3.14"},
+              {"target": "macos-x86_64", "runner": "macos-15-intel", "pythons": "3.15 3.14t 3.15t"},
+              {"target": "macos-arm64", "runner": "macos-latest", "pythons": "3.11 3.12 3.13 3.14 3.15 3.14t 3.15t"}
+          ]'
+          if [[ "$intel" == false ]]; then
+            runtime=$(jq '[.[] | select(.target != "macos-x86_64")]' <<< "$runtime")
+            MATRIX=$(jq '.include |= map(select(.target != "macos-x86_64"))' <<< "$MATRIX")
+          fi
+          echo "matrix=$(jq -c . <<< "$MATRIX")" >> "$GITHUB_OUTPUT"
+          echo "runtime-matrix=$(jq -c '{include: .}' <<< "$runtime")" >> "$GITHUB_OUTPUT"
+          echo "Intel macOS jobs: $intel" | tee -a "$GITHUB_STEP_SUMMARY"
 
   lint:
     name: Lint and workflow security
@@ -243,20 +289,13 @@ jobs:
   # macOS is the slowest and is split in two.
   native-wheel-runtime:
     name: Installed native wheel (${{ matrix.target }}, Python ${{ matrix.pythons }})
-    needs: [native-wheels]
+    needs: [plan, native-wheels]
     runs-on: ${{ matrix.runner }}
     # Each Python has 5 minutes of its own (ci/time_limit.py); they take 1 to 2.
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { target: linux-x86_64, runner: ubuntu-latest, pythons: '3.11 3.12 3.13 3.14 3.15 3.14t 3.15t' }
-          - { target: linux-aarch64, runner: ubuntu-24.04-arm, pythons: '3.11 3.12 3.13 3.14 3.15 3.14t 3.15t' }
-          - { target: windows-amd64, runner: windows-latest, pythons: '3.11 3.12 3.13 3.14 3.15 3.14t 3.15t' }
-          - { target: macos-x86_64, runner: macos-15-intel, pythons: '3.11 3.12 3.13 3.14' }
-          - { target: macos-x86_64, runner: macos-15-intel, pythons: '3.15 3.14t 3.15t' }
-          - { target: macos-arm64, runner: macos-latest, pythons: '3.11 3.12 3.13 3.14 3.15 3.14t 3.15t' }
+      matrix: ${{ fromJSON(needs.plan.outputs.runtime-matrix) }}
     defaults:
       run:
         shell: bash
@@ -527,7 +566,8 @@ jobs:
   # needs; its name must never change.
   #
   # It compares each job with the plan, not only with "failure", "cancelled" and
-  # "skipped". When no hosted runner takes a job, needs holds "abandoned", which
+  # "skipped". A host that the plan leaves out has no entry in the matrices, so
+  # their jobs still have to succeed: an entry that no runner took fails them. When no hosted runner takes a job, needs holds "abandoned", which
   # GitHub doesn't document, also for a matrix in which another job failed. This
   # check was green on such runs, with macOS wheels untested.
   ci-passed:
