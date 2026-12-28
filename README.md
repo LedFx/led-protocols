@@ -189,9 +189,12 @@ The independent CI builds 42 portable wheel combinations: seven CPython variants
 (3.11–3.15, 3.14t and 3.15t) across Linux x86_64/ARM64/ARMv7, Windows AMD64, and
 macOS Intel/ARM64. A pull request builds and tests the Intel macOS wheel
 only when native or packaging code changes, not for documentation, settings,
-workflows, Python code or tests; `main`, tags and manual runs always build all,
+workflows, Python code or tests; `main`, tags, the weekly run and manual runs build all,
 so an Intel-only fault can show after a merge but not after a release. Start a
 manual run of CI on a branch that changes how the Intel jobs run.
+A release's version bump, or a change to the changelog alone, is the exception:
+it builds no wheel on a pull request, in the merge queue or on `main`. The
+release's tag builds and tests everything before publishing.
 ARMv7 wheels build and run natively in 32-bit containers on
 the ARM64 runner. PyPI has no ARMv7 NumPy wheels, so every ARMv7 variant is
 installed with pip and loads its extension module, and Debian's Python 3.13 with
@@ -221,11 +224,12 @@ directory, while referring to scripts and fixtures by absolute checkout paths.
 
 With a [merge queue](https://github.com/LedFx/.github/blob/main/docs/merge-queue.md)
 on `main`, a green pull request is added to it (**Merge when ready**) and merges
-once both required checks pass there too. A pull request's own checks stay the
-full test. The queue runs less: lint, the Rust contracts, and the Linux x86_64
-and Windows wheels tested on Python 3.11 and 3.15, with no macOS job. The push
-to `main` afterwards runs everything, so a failure in the rest shows there, after
-the merge.
+once both required checks pass there too. A pull request's own checks are the
+full test, except for a release's version bump (above). The queue runs less:
+lint, the Rust contracts, and the Linux x86_64 and Windows wheels tested on
+Python 3.11 and 3.15, with no macOS job. The push to `main` afterwards runs
+everything (for a release's version bump, lint alone), so a failure in the rest
+shows there, after the merge.
 
 Renovate inherits `LedFx/renovate-config`; versions are locked for development.
 Release Please maintains Python, Rust and lockfile versions together on canonical
@@ -242,8 +246,8 @@ One queued publication job calls the SHA-pinned
 generated native wheel plan and existing `pyproject.toml` metadata. It validates archive
 metadata, tag/source identity and matching remote hashes before upload, verifies
 GitHub provenance against this repository's `ci.yml`, then finalizes the existing
-draft by immutable ID last. Publication never rebuilds packages. PR, branch and
-manual validation cannot publish, even when manually validating a tag.
+draft by immutable ID last. Publication never rebuilds packages. PR, branch, weekly
+and manual validation cannot publish, even when manually validating a tag.
 
 PyPI trusted publisher identity remains owner `LedFx`, repository `ledfx-senders`,
 workflow `ci.yml`, environment `pypi`. OIDC `id-token: write` is scoped to that
