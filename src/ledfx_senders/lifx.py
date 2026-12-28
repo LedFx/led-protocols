@@ -127,10 +127,9 @@ class LifxSender:
 
         Raises ConnectionRefusedError when the receiver's port is closed, and
         OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
-        cannot be reached. The OS reports these on a later send than the one that
-        found the receiver gone, and once each. That send drops its frame. A report
-        can wait while nothing is sent: then the first send after the receiver is
-        back still raises it, and the next one succeeds.
+        cannot be reached. The frame is then not, or not completely, sent. The OS
+        may notice only on a later send, so one that succeeds does not prove that the
+        receiver is there, and the first after it is back can still raise.
         """
         normalized, kind, count = _rgb(frame, self._pixel_count, "clip")
         if count != self._pixel_count:

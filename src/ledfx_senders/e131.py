@@ -285,10 +285,9 @@ class E131Sender:
 
         Raises ConnectionRefusedError when the receiver's port is closed, and
         OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
-        cannot be reached. The OS reports these on a later send than the one that
-        found the receiver gone, and once each. That send drops its frame. A report
-        can wait while nothing is sent: then the first send after the receiver is
-        back still raises it, and the next one succeeds. A broadcast or
+        cannot be reached. The frame is then not, or not completely, sent. The OS
+        may notice only on a later send, so one that succeeds does not prove that the
+        receiver is there, and the first after it is back can still raise. A broadcast or
         multicast sender does not notice a receiver that is gone. It raises OSError
         when its own host cannot send the data, except that a multicast sync that
         cannot go out is skipped.
