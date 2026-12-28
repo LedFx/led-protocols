@@ -128,49 +128,51 @@ def send(name, value):
     else:
         sender.send(frame)
 
-errors = {name: [] for name in senders}
-start = time.monotonic()
-while time.monotonic() - start < 8:
-    for name in senders:
-        try:
-            send(name, 1)
-        except OSError as error:
-            errors[name].append(error.errno)
-    time.sleep(0.02)
-
 def tell_host():
     host.stdin.write("\\n")
     host.stdin.flush()
 
 def send_for(seconds):
-    seen = []
+    errors = {name: [] for name in senders}
     start = time.monotonic()
     while time.monotonic() - start < seconds:
         for name in senders:
             try:
-                send(name, 2)
+                send(name, 1)
             except OSError as error:
-                seen.append(error.errno)
+                errors[name].append(error.errno)
         time.sleep(0.02)
-    return seen
+    return errors
 
+def wait_until_arp_gives_up():
+    # It takes 3 s. Linux then reports each waiting datagram in turn. A frame sent
+    # meanwhile splits that into two reports, or makes Linux drop the rest unsaid.
+    deadline = time.monotonic() + 15
+    while "INCOMPLETE" in subprocess.check_output(["ip", "neigh"], text=True):
+        assert time.monotonic() < deadline, "ARP does not give up"
+        time.sleep(0.05)
+    time.sleep(0.1)
+
+errors = []
+for _ in range(3):
+    errors.append(send_for(1))
+    wait_until_arp_gives_up()
 tell_host()
 assert host.stdout.readline() == "up\\n"
-# A datagram that gave up on the host before it came back is still reported.
-send_for(1)
+# The datagrams that gave up on the host before it came back are still reported.
+errors.append(send_for(1))
 received = host.stdout.readline()
-late = send_for(4)
+errors.append(send_for(4))
 tell_host()
-print(json.dumps({"errors": errors, "received": received, "late": late}))
+print(json.dumps({"errors": errors, "received": received}))
 """
     )
-    errors = result["errors"]
-    assert isinstance(errors, dict)
-    for name, seen in errors.items():
-        # ARP gives up after 3 s, then starts over: one report each time.
-        assert seen == [errno.EHOSTUNREACH] * 2, name
+    names = ["ddp", "ddp, seven datagrams", "e131", "realtime"]
+    silent: dict[str, list[int]] = {name: [] for name in names}
+    # However many datagrams waited, a sender reports each give-up once.
+    once = {name: [errno.EHOSTUNREACH] for name in names}
+    assert result["errors"] == [silent, once, once, once, silent]
     assert result["received"] == "received\n"
-    assert result["late"] == []
 
 
 @pytest.mark.parametrize("backend", ["portable", "batched"])

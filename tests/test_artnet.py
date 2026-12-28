@@ -5,6 +5,7 @@ from ipaddress import IPv4Address
 
 import numpy as np
 import pytest
+from busy_engine import SECONDS, assert_waits_without_the_gil
 from numpy.typing import NDArray
 
 from ledfx_senders import ArtNetSender
@@ -154,47 +155,17 @@ def test_sequence_wrap_and_full_blackout() -> None:
 
 @pytest.mark.parametrize("operation", ["send", "close"])
 def test_contended_calls_release_gil(operation: str) -> None:
-    import faulthandler
-    import sys
-    import threading
-    from concurrent.futures import ThreadPoolExecutor
-
-    from ledfx_senders import _native
-
     s = sender(1)
-    gate = _native._TestLockGate()
-    attempted, completed = threading.Event(), threading.Event()
-
-    def contend() -> None:
-        attempted.set()
-        if operation == "send":
-            s.send(bytes(3))
-        else:
-            s.close()
-        completed.set()
-
-    interval = sys.getswitchinterval()
-    faulthandler.dump_traceback_later(15, exit=True)
+    # The first send imports a module, which lets the GIL go for a moment.
+    s.send(bytes(3))
     try:
-        sys.setswitchinterval(30)
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            holder = pool.submit(s._engine._test_hold_lock, gate)
-            gate.wait_entered()
-            waiter = pool.submit(contend)
-            try:
-                assert attempted.wait(2)
-                assert not gate.timed_out and not completed.is_set()
-            finally:
-                gate.release()
-            holder.result(timeout=7)
-            waiter.result(timeout=7)
-        assert completed.is_set() and not gate.timed_out
+        assert_waits_without_the_gil(
+            s._engine._test_hold_lock,
+            lambda: s.send(bytes(3)) if operation == "send" else s.close(),
+        )
         assert s.closed == (operation == "close")
     finally:
-        sys.setswitchinterval(interval)
-        gate.release()
         s.close()
-        faulthandler.cancel_dump_traceback_later()
 
 
 @pytest.mark.parametrize("failure", ["size", "numeric", "closed"])
@@ -361,12 +332,12 @@ def test_concurrent_send_close_orders_blackout_after_any_accepted_frame() -> Non
         gate.wait_entered()
         sending, closing = pool.submit(send), pool.submit(close)
         try:
-            assert attempted_send.wait(2) and attempted_close.wait(2)
+            assert attempted_send.wait(SECONDS) and attempted_close.wait(SECONDS)
         finally:
             gate.release()
-        holder.result(timeout=7)
-        sending.result(timeout=7)
-        closing.result(timeout=7)
+        holder.result(timeout=SECONDS)
+        sending.result(timeout=SECONDS)
+        closing.result(timeout=SECONDS)
     assert s.closed and not gate.timed_out
     payloads = [decode(p)[2] for p, _ in s._engine.captures()]
     assert len(payloads) in (6, 12)
