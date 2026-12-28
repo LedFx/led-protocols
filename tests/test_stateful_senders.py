@@ -6,6 +6,7 @@ from typing import cast
 
 import numpy as np
 import pytest
+from busy_engine import assert_waits_without_the_gil
 from numpy.typing import NDArray
 
 from ledfx_senders import OSCSender, UDPRealtimeSender
@@ -245,47 +246,17 @@ def test_osc_i64_boundaries() -> None:
 @pytest.mark.parametrize("protocol", ["osc", "realtime"])
 @pytest.mark.parametrize("operation", ["send", "close"])
 def test_contended_calls_release_gil(protocol: str, operation: str) -> None:
-    import faulthandler
-    import sys
-    import threading
-    from concurrent.futures import ThreadPoolExecutor
-
-    from ledfx_senders import _native
-
     sender = osc(pixels=1) if protocol == "osc" else realtime(pixels=1)
-    gate = _native._TestLockGate()
-    attempted, completed = threading.Event(), threading.Event()
-
-    def contend() -> None:
-        attempted.set()
-        if operation == "send":
-            sender.send(bytes(3), now=0)
-        else:
-            sender.close()
-        completed.set()
-
-    interval = sys.getswitchinterval()
-    faulthandler.dump_traceback_later(15, exit=True)
     try:
-        sys.setswitchinterval(30)
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            holder = pool.submit(sender._engine._test_hold_lock, gate)
-            gate.wait_entered()
-            waiter = pool.submit(contend)
-            try:
-                assert attempted.wait(2)
-                assert not gate.timed_out and not completed.is_set()
-            finally:
-                gate.release()
-            holder.result(timeout=7)
-            waiter.result(timeout=7)
-        assert completed.is_set() and not gate.timed_out
+        assert_waits_without_the_gil(
+            sender._engine._test_hold_lock,
+            lambda: (
+                sender.send(bytes(3), now=0) if operation == "send" else sender.close()
+            ),
+        )
         assert sender.closed == (operation == "close")
     finally:
-        sys.setswitchinterval(interval)
-        gate.release()
         sender.close()
-        faulthandler.cancel_dump_traceback_later()
 
 
 @pytest.mark.parametrize("protocol", ["osc", "realtime"])

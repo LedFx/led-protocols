@@ -1,20 +1,17 @@
 """LIFX's datagrams, its colours, the pacing by acknowledgements and UDP ownership."""
 
-import faulthandler
 import socket
 import struct
-import sys
-import threading
 import time
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
 import pytest
+from busy_engine import assert_waits_without_the_gil
 from numpy.typing import NDArray
 
-from ledfx_senders import LifxSender, _native
+from ledfx_senders import LifxSender
 
 FIXTURES = Path(__file__).parent / "fixtures" / "lifx"
 SERIAL = bytes.fromhex("d073d5010203")
@@ -233,35 +230,10 @@ def test_a_light_that_answers_gets_every_frame(light: socket.socket) -> None:
 @pytest.mark.parametrize("operation", ["send", "close"])
 def test_contended_calls_release_the_gil(operation: str) -> None:
     sender = lamp(1)
-    gate = _native._TestLockGate()
-    attempted, completed = threading.Event(), threading.Event()
-
-    def contend() -> None:
-        attempted.set()
-        if operation == "send":
-            sender.send(bytes(3))
-        else:
-            sender.close()
-        completed.set()
-
-    interval = sys.getswitchinterval()
-    faulthandler.dump_traceback_later(15, exit=True)
     try:
-        sys.setswitchinterval(30)
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            holder = pool.submit(sender._engine._test_hold_lock, gate)
-            gate.wait_entered()
-            waiter = pool.submit(contend)
-            try:
-                assert attempted.wait(2)
-                assert not gate.timed_out and not completed.is_set()
-            finally:
-                gate.release()
-            holder.result(timeout=7)
-            waiter.result(timeout=7)
-        assert completed.is_set() and not gate.timed_out
+        assert_waits_without_the_gil(
+            sender._engine._test_hold_lock,
+            lambda: sender.send(bytes(3)) if operation == "send" else sender.close(),
+        )
     finally:
-        sys.setswitchinterval(interval)
-        gate.release()
         sender.close()
-        faulthandler.cancel_dump_traceback_later()

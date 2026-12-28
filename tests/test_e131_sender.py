@@ -31,6 +31,7 @@ from concurrent.futures import ThreadPoolExecutor
 from ipaddress import IPv4Address, IPv6Address
 
 import pytest
+from busy_engine import assert_waits_without_the_gil
 
 
 def make_sender(count: int = 3) -> E131Sender:
@@ -398,59 +399,24 @@ def test_service_before_first_complete_frame_is_idle() -> None:
 
 @pytest.mark.parametrize("operation", ["send", "service", "close"])
 def test_contended_native_calls_allow_python_progress(operation: str) -> None:
-    import faulthandler
-
-    from ledfx_senders import _native
-
     sender = make_sender()
     engine = sender._engine
     frame = bytes([4, 5, 6])
     engine.send(frame, 0.0)
     before = engine.counters()
-    gate = _native._TestLockGate()
-    attempted = threading.Event()
-    completed = threading.Event()
-
-    def contend() -> None:
-        attempted.set()
-        if operation == "send":
-            engine.send(frame, 0.1)
-        elif operation == "service":
-            engine.service(1.0)
-        else:
-            engine.close(False, 1.0)
-        completed.set()
-
-    # Prevent a periodic interpreter switch between attempted.set() and the
-    # actual native call. The controller must regain Python execution from the
-    # contended production mutex acquisition, not a test-side sleep or wait.
-    interval = sys.getswitchinterval()
-    faulthandler.dump_traceback_later(15, exit=True)
+    calls = {
+        "send": lambda: engine.send(frame, 0.1),
+        "service": lambda: engine.service(1.0),
+        "close": lambda: engine.close(False, 1.0),
+    }
     try:
-        sys.setswitchinterval(30)
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            holder = pool.submit(engine._test_hold_lock, gate)
-            gate.wait_entered()
-            waiter = pool.submit(contend)
-            try:
-                assert attempted.wait(2)
-                assert not gate.timed_out
-                assert not completed.is_set()
-            finally:
-                gate.release()
-            holder.result(timeout=7)
-            waiter.result(timeout=7)
-        assert completed.is_set()
-        assert not gate.timed_out
+        assert_waits_without_the_gil(engine._test_hold_lock, calls[operation])
         assert engine.counters()[0] > before[0]
         assert engine.closed == (operation == "close")
         if operation != "close":
             assert [p[126] for p in engine.committed_copy()] == [4, 5, 6]
     finally:
-        sys.setswitchinterval(interval)
-        gate.release()
         sender.close(False)
-        faulthandler.cancel_dump_traceback_later()
 
 
 @pytest.mark.parametrize("destination", ["127.0.0.1", IPv4Address("127.0.0.1")])
