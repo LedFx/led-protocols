@@ -247,6 +247,8 @@ def test_osc_i64_boundaries() -> None:
 @pytest.mark.parametrize("operation", ["send", "close"])
 def test_contended_calls_release_gil(protocol: str, operation: str) -> None:
     sender = osc(pixels=1) if protocol == "osc" else realtime(pixels=1)
+    # The first send imports a module, which lets the GIL go for a moment.
+    sender.send(bytes(3), now=0)
     try:
         assert_waits_without_the_gil(
             sender._engine._test_hold_lock,

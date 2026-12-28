@@ -1,6 +1,5 @@
 """Call a sender while another thread holds its engine's lock."""
 
-import faulthandler
 import sys
 import threading
 from collections.abc import Callable
@@ -32,7 +31,6 @@ def assert_waits_without_the_gil(
     # Without a periodic switch between attempted.set() and the native call, this
     # thread only runs again once that call has let the GIL go.
     interval = sys.getswitchinterval()
-    faulthandler.dump_traceback_later(2 * SECONDS, exit=True)
     try:
         sys.setswitchinterval(2 * SECONDS)
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -51,4 +49,3 @@ def assert_waits_without_the_gil(
     finally:
         sys.setswitchinterval(interval)
         gate.release()
-        faulthandler.cancel_dump_traceback_later()

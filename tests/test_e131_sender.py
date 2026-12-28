@@ -138,9 +138,6 @@ def test_concurrent_direct_native_send_service_close() -> None:
         source_name="test",
         mode="discard",
     )
-    import faulthandler
-
-    faulthandler.dump_traceback_later(10, exit=True)
     started = threading.Event()
     barrier = threading.Barrier(2)
 
@@ -163,13 +160,10 @@ def test_concurrent_direct_native_send_service_close() -> None:
         assert started.wait(5)
         sender.close()
 
-    try:
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            futures = [pool.submit(send), pool.submit(service), pool.submit(close)]
-            for future in futures:
-                future.result(timeout=10)
-    finally:
-        faulthandler.cancel_dump_traceback_later()
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = [pool.submit(send), pool.submit(service), pool.submit(close)]
+        for future in futures:
+            future.result(timeout=10)
     assert sender.closed
 
 

@@ -156,6 +156,8 @@ def test_sequence_wrap_and_full_blackout() -> None:
 @pytest.mark.parametrize("operation", ["send", "close"])
 def test_contended_calls_release_gil(operation: str) -> None:
     s = sender(1)
+    # The first send imports a module, which lets the GIL go for a moment.
+    s.send(bytes(3))
     try:
         assert_waits_without_the_gil(
             s._engine._test_hold_lock,
