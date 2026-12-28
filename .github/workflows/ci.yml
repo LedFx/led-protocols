@@ -28,11 +28,13 @@ env:
   UV_PYTHON: "3.12"
 
 jobs:
-  # A pull request runs every job; it can leave out Intel macOS. The merge queue
-  # runs less: lint, the Rust contracts, and the Linux x86_64 and Windows wheels
-  # tested on Python 3.11 and 3.15. A change that version-scope calls version-only
-  # runs lint alone, on main too. Any other push to main runs everything, also for
-  # a commit the queue has tested: its later jobs take the earlier ones'
+  # A pull request runs every job, but for a version-only change (below); it can
+  # leave out Intel macOS. The merge queue runs less: lint, the Rust contracts,
+  # and the Linux x86_64 and Windows wheels tested on Python 3.11 and 3.15. A
+  # change that version-scope calls version-only (a release's version bump, or
+  # the changelog alone) runs lint alone instead, on a pull request, in the queue
+  # and on main; a tag runs everything. Any other push to main runs everything,
+  # also for a commit the queue has tested: its later jobs take the earlier ones'
   # artifacts, so leaving out what the queue ran would save two short jobs and
   # complicate every condition.
   plan:
@@ -60,8 +62,8 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          # version-scope diffs against origin/main (PRs) or HEAD^:
-          # merge refs carry no parents without full history.
+          # version-scope diffs against origin/main (PRs and the queue) or the
+          # commit before a push; that needs the full history.
           fetch-depth: 0
       - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
@@ -71,11 +73,11 @@ jobs:
       - id: plan
         run: uv run --no-project --python 3.12 python ci/release_guard.py
       - id: wheels
-        uses: LedFx/release-ci/actions/plan@f95668c5d2394bf64c8084575a1596527c96ac23 # v0.4.4
+        uses: LedFx/release-ci/actions/plan@1bed663727b7594455291a8c983126d02c821aa5 # v0.6.0
         with:
           source-sha: ${{ github.event.pull_request.head.sha || github.sha }}
       - id: version_scope
-        uses: LedFx/release-ci/actions/version-scope@f95668c5d2394bf64c8084575a1596527c96ac23 # v0.4.4
+        uses: LedFx/release-ci/actions/version-scope@1bed663727b7594455291a8c983126d02c821aa5 # v0.6.0
         with:
           package-name: ledfx-senders
           versioned-manifests: |
@@ -83,6 +85,8 @@ jobs:
             uv.lock
             native/Cargo.toml
             native/Cargo.lock
+          simple-version-files: |
+            src/ledfx_senders/__init__.py
       # GitHub has few Intel Macs. A pull request runs their jobs only for
       # native or packaging code. The list is of what does NOT count, so that a
       # new path runs everything: documentation, release and bot settings, the
@@ -90,7 +94,7 @@ jobs:
       # in src/, and everything in tests/ and ci/ but the wheel audit. An
       # Intel-only fault in one of those shows after the merge, before any
       # release. (ci/install-native-rust.sh only runs in the Linux builds.)
-      # Everything also runs when the files aren't known: a push, a tag, the
+      # Intel macOS is also kept when the files aren't known: a push, a tag, the
       # weekly run, a manual run, a pull request onto another branch (the list lacks the
       # layers below), a failed or a partial answer. The wheel plan still names
       # every target, so a release checks that all were built.
@@ -709,7 +713,7 @@ jobs:
         id: prepare
         env:
           GH_TOKEN: ${{ steps.release-token.outputs.token }}
-        uses: LedFx/release-ci/actions/release@f95668c5d2394bf64c8084575a1596527c96ac23 # v0.4.4
+        uses: LedFx/release-ci/actions/release@1bed663727b7594455291a8c983126d02c821aa5 # v0.6.0
         with:
           phase: prepare
           project: release-tools
@@ -728,7 +732,7 @@ jobs:
         id: upload
         env:
           GH_TOKEN: ${{ steps.release-token.outputs.token }}
-        uses: LedFx/release-ci/actions/release@f95668c5d2394bf64c8084575a1596527c96ac23 # v0.4.4
+        uses: LedFx/release-ci/actions/release@1bed663727b7594455291a8c983126d02c821aa5 # v0.6.0
         with:
           phase: check-upload
           project: release-tools
@@ -750,7 +754,7 @@ jobs:
       - name: Verify provenance and finalize existing GitHub draft
         env:
           GH_TOKEN: ${{ steps.release-token.outputs.token }}
-        uses: LedFx/release-ci/actions/release@f95668c5d2394bf64c8084575a1596527c96ac23 # v0.4.4
+        uses: LedFx/release-ci/actions/release@1bed663727b7594455291a8c983126d02c821aa5 # v0.6.0
         with:
           phase: finalize
           project: release-tools
