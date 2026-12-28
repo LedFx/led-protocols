@@ -336,6 +336,82 @@ finally:
     assert result["outcomes"] == [None, errno.ECONNREFUSED] * 250
 
 
+@pytest.mark.parametrize(
+    "kind,code,failure",
+    [
+        pytest.param(3, 3, errno.ECONNREFUSED, id="port-unreachable"),
+        pytest.param(11, 0, None, id="time-exceeded"),
+    ],
+)
+def test_a_batch_that_an_error_stops_goes_on_from_there(
+    kind: int, code: int, failure: int | None
+) -> None:
+    # Where each datagram is answered, a batch always stops after one of them. Here
+    # the receiver is there, and forged errors stop batches after any number.
+    result = run_in_network_namespace(
+        _FORGED
+        + f"""
+import itertools, re, signal, time
+
+sender = open_sender(40, "batched")
+sender.send(bytes(sender.channel_count))
+source_port = receiver.recvfrom(2048)[1][1]
+arrived()
+# This sees datagrams and errors in the order in which they arrive.
+order = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM)
+order.bind(("lo", 0x0800))
+order.setblocking(False)
+# Another process sends the errors: a thread would wait for the GIL during most
+# batches. The pause is far longer than the time between two frames, so a frame
+# can start without an error waiting, which would fail it.
+parent = os.getpid()
+flood = os.fork()
+if flood == 0:
+    error = icmp(source_port, {kind}, {code})
+    while os.getppid() == parent:
+        raw.sendto(error, ("127.0.0.1", 0))
+        pause = time.perf_counter() + 0.001
+        while time.perf_counter() < pause:
+            pass
+    os._exit(0)
+
+def protocols():
+    seen = bytearray()
+    while len(seen) < 5000:
+        try:
+            seen.append(order.recv(20)[9])
+        except BlockingIOError:
+            break
+    return bytes(seen)
+
+# Two datagrams or more (17), errors (1), and then the rest of the same frame.
+stopped_after_several = re.compile(rb"\\x11\\x11\\x01+\\x11")
+stopped = 0
+wrong = []
+deadline = time.monotonic() + 40
+try:
+    for i in itertools.count():
+        if stopped == 50 or time.monotonic() > deadline:
+            break
+        value = i % 251
+        protocols()
+        error = outcome(sender, value)
+        stopped += stopped_after_several.search(protocols()) is not None
+        frame = arrived()
+        whole = [(j, value) for j in range(40)]
+        if error not in (None, {failure}) or frame != (whole if error is None else []):
+            wrong.append([i, error, len(frame)])
+finally:
+    os.kill(flood, signal.SIGKILL)
+    os.waitpid(flood, 0)
+print(json.dumps({{"wrong": wrong[:20], "stopped": stopped, "frames": i}}))
+"""
+    )
+    assert result["wrong"] == []
+    # Without this the test may have seen no error within a batch at all.
+    assert result["stopped"] == 50, result
+
+
 def test_a_chatty_receiver_does_not_hide_its_absence() -> None:
     # Nothing reads a receiver's replies, and once they fill the sender's buffer
     # Linux has no room to queue the reason a send failed.
