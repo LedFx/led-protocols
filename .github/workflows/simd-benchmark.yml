@@ -27,7 +27,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
@@ -48,7 +48,7 @@ jobs:
           rustc --version --verbose
           if command -v lscpu >/dev/null; then lscpu; fi
           if command -v sysctl >/dev/null; then sysctl -a 2>/dev/null | grep -E 'machdep.cpu|hw.model|hw.ncpu' || true; fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: 12d9030a181a828b0738b04134e4dc5608f6d7a8
@@ -105,7 +105,7 @@ jobs:
           "$MEASURE_PYTHON" ci/benchmark_vendor_gather.py | tee native/vendor-gather-results.log
           "$MEASURE_PYTHON" ci/benchmark_whole_call.py --control control-package --candidate candidate-package | tee native/whole-call-results.log
           "$MEASURE_PYTHON" ci/archive_measurement.py --verify
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: simd-${{ matrix.runner }}

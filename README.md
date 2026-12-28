@@ -187,7 +187,7 @@ The independent CI builds 42 portable wheel combinations: seven CPython variants
 (3.11–3.15, 3.14t and 3.15t) across Linux x86_64/ARM64/ARMv7, Windows AMD64, and
 macOS Intel/ARM64. A pull request builds and tests the Intel macOS wheel
 only when native or packaging code changes, not for documentation, settings,
-workflows, Python code or tests; `main`, tags and manual runs always build all,
+workflows, Python code or tests; `main`, tags, the weekly run and manual runs always build all,
 so an Intel-only fault can show after a merge but not after a release. Start a
 manual run of CI on a branch that changes how the Intel jobs run.
 ARMv7 wheels build and run natively in 32-bit containers on
@@ -230,8 +230,8 @@ One queued publication job calls the SHA-pinned
 generated native wheel plan and existing `pyproject.toml` metadata. It validates archive
 metadata, tag/source identity and matching remote hashes before upload, verifies
 GitHub provenance against this repository's `ci.yml`, then finalizes the existing
-draft by immutable ID last. Publication never rebuilds packages. PR, branch and
-manual validation cannot publish, even when manually validating a tag.
+draft by immutable ID last. Publication never rebuilds packages. PR, branch, weekly
+and manual validation cannot publish, even when manually validating a tag.
 
 PyPI trusted publisher identity remains owner `LedFx`, repository `ledfx-senders`,
 workflow `ci.yml`, environment `pypi`. OIDC `id-token: write` is scoped to that

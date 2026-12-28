@@ -449,6 +449,7 @@ def test_intel_macos_runs_when_the_files_are_not_known(tmp_path: Path) -> None:
     cases = [
         _hosts(tmp_path, prose, event="push"),
         _hosts(tmp_path, prose, event="workflow_dispatch"),
+        _hosts(tmp_path, prose, event="schedule"),
         _hosts(tmp_path, prose, base="feat/lower-layer"),
         _hosts(tmp_path, prose, api_fails=True),
         _hosts(tmp_path, prose, changed=2),

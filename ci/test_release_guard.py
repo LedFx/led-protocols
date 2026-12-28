@@ -34,6 +34,7 @@ def repository(tmp_path: Path) -> Path:
         ("push", "someone/ledfx-senders", "refs/tags/v0.1.0", False),
         ("push", "LedFx/ledfx-senders", "refs/heads/main", False),
         ("workflow_dispatch", "LedFx/ledfx-senders", "refs/heads/feature", False),
+        ("schedule", "LedFx/ledfx-senders", "refs/heads/main", False),
     ],
 )
 def test_only_canonical_matching_tag_push_can_publish(

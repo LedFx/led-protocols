@@ -1,6 +1,6 @@
+# Any finding fails the check (`mise run check`). An exception is one rule for one
+# file, with its reason.
 rules:
-  superfluous-actions:
-    disable: true
   dangerous-triggers:
     # runner-retry.yml: workflow_run that checks out nothing and sends only run
     # and job ids to the API; it re-runs CI jobs no hosted runner picked up.
