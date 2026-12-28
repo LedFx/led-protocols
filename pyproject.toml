@@ -14,7 +14,7 @@ Repository = "https://github.com/LedFx/ledfx-senders"
 Issues = "https://github.com/LedFx/ledfx-senders/issues"
 
 [dependency-groups]
-wheel-build = ["cibuildwheel==4.3.5"]
+wheel-build = ["cibuildwheel==4.4.0"]
 dev = ["pytest>=8,<10", "hypothesis", "ruff==0.16.8", "pyrefly==1.5.3", "setuptools-rust>=1.12", "numpy>=2.0.0,<3.0.0"]
 
 [tool.uv]
@@ -35,6 +35,11 @@ excludes = ["native/target/**", "**/__pycache__/**", "**/.pytest_cache/**"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 norecursedirs = [".*", "dist", "build", "native"]
+# A hang ends the run and names its line. Longer than any wait within a test: a
+# network namespace's scenario has 60 seconds, the lock gate 30. Before pytest 9
+# it only names the line.
+faulthandler_timeout = 90
+faulthandler_exit_on_timeout = true
 markers = [
     "native_probe: Cargo-only development probe (excluded from installed-wheel tests)",
     "hue_oracle: mandatory independent OpenSSL interoperability (local opt-out must be explicit)",

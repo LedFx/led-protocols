@@ -5,6 +5,7 @@ from ipaddress import IPv4Address
 
 import numpy as np
 import pytest
+from busy_engine import assert_waits_without_the_gil
 
 from ledfx_senders import NanoleafSender
 
@@ -117,47 +118,15 @@ def test_rare_clamp_truncates_in_original_precision(dtype: type[np.floating]) ->
 
 @pytest.mark.parametrize("operation", ["send", "close"])
 def test_contended_calls_release_gil(operation: str) -> None:
-    import faulthandler
-    import sys
-    import threading
-    from concurrent.futures import ThreadPoolExecutor
-
-    from ledfx_senders import _native
-
     s = sender(1, (7,))
-    gate = _native._TestLockGate()
-    attempted, completed = threading.Event(), threading.Event()
-
-    def contend() -> None:
-        attempted.set()
-        if operation == "send":
-            s.send(bytes(3))
-        else:
-            s.close()
-        completed.set()
-
-    interval = sys.getswitchinterval()
-    faulthandler.dump_traceback_later(15, exit=True)
     try:
-        sys.setswitchinterval(30)
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            holder = pool.submit(s._engine._test_hold_lock, gate)
-            gate.wait_entered()
-            waiter = pool.submit(contend)
-            try:
-                assert attempted.wait(2)
-                assert not gate.timed_out and not completed.is_set()
-            finally:
-                gate.release()
-            holder.result(timeout=7)
-            waiter.result(timeout=7)
-        assert completed.is_set() and not gate.timed_out
+        assert_waits_without_the_gil(
+            s._engine._test_hold_lock,
+            lambda: s.send(bytes(3)) if operation == "send" else s.close(),
+        )
         assert s.closed == (operation == "close")
     finally:
-        sys.setswitchinterval(interval)
-        gate.release()
         s.close()
-        faulthandler.cancel_dump_traceback_later()
 
 
 @pytest.mark.parametrize("failure", ["size", "numeric", "closed"])

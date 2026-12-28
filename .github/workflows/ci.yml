@@ -2,22 +2,41 @@ name: CI
 
 on:
   pull_request:
+  merge_group: # an entry of main's merge queue
   push:
     branches: [main]
     tags: ["v*"]
+  # Weekly on main: a fault in an action becomes known without a commit here, and
+  # the runners change.
+  schedule:
+    - cron: "47 4 * * 1"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Each push to main has a group of its own. In a shared one a newer run replaces
+  # a waiting one, and a version-only push, which runs lint alone, would take away
+  # the code merge's macOS, ARM, Hue and source install jobs.
+  group: >-
+    ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'push' &&
+    github.ref == 'refs/heads/main' && github.sha || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   UV_PYTHON: "3.12"
 
 jobs:
+  # A pull request runs every job, but for a version-only change (below); it can
+  # leave out Intel macOS. The merge queue runs less: lint, the Rust contracts,
+  # and the Linux x86_64 and Windows wheels tested on Python 3.11 and 3.15. A
+  # change that version-scope calls version-only (a release's version bump, or
+  # the changelog alone) runs lint alone instead, on a pull request, in the queue
+  # and on main; a tag runs everything. Any other push to main runs everything,
+  # also for a commit the queue has tested: its later jobs take the earlier ones'
+  # artifacts, so leaving out what the queue ran would save two short jobs and
+  # complicate every condition.
   plan:
     name: Validate versions and release event
     runs-on: ubuntu-latest
@@ -28,17 +47,23 @@ jobs:
     outputs:
       release: ${{ steps.plan.outputs.release }}
       version: ${{ steps.plan.outputs.version }}
-      version_only: ${{ steps.version_scope.outputs.version-only }}
+      native-kernel: ${{ steps.hosts.outputs.native-kernel }}
+      native-hue-interop: ${{ steps.hosts.outputs.native-hue-interop }}
+      native-wheels: ${{ steps.hosts.outputs.native-wheels }}
+      native-wheel-runtime: ${{ steps.hosts.outputs.native-wheel-runtime }}
+      native-wheel-runtime-armv7l: ${{ steps.hosts.outputs.native-wheel-runtime-armv7l }}
+      sender-package: ${{ steps.hosts.outputs.sender-package }}
+      source-install: ${{ steps.hosts.outputs.source-install }}
       matrix: ${{ steps.hosts.outputs.matrix }}
       runtime-matrix: ${{ steps.hosts.outputs.runtime-matrix }}
       wheel-plan: ${{ steps.wheels.outputs.wheel-plan }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          # version-scope diffs against origin/main (PRs) or HEAD^:
-          # merge refs carry no parents without full history.
+          # version-scope diffs against origin/main (PRs and the queue) or the
+          # commit before a push; that needs the full history.
           fetch-depth: 0
       - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
@@ -48,11 +73,11 @@ jobs:
       - id: plan
         run: uv run --no-project --python 3.12 python ci/release_guard.py
       - id: wheels
-        uses: LedFx/release-ci/actions/plan@f95668c5d2394bf64c8084575a1596527c96ac23 # v0.4.4
+        uses: LedFx/release-ci/actions/plan@1bed663727b7594455291a8c983126d02c821aa5 # v0.6.0
         with:
           source-sha: ${{ github.event.pull_request.head.sha || github.sha }}
       - id: version_scope
-        uses: LedFx/release-ci/actions/version-scope@f95668c5d2394bf64c8084575a1596527c96ac23 # v0.4.4
+        uses: LedFx/release-ci/actions/version-scope@1bed663727b7594455291a8c983126d02c821aa5 # v0.6.0
         with:
           package-name: ledfx-senders
           versioned-manifests: |
@@ -60,6 +85,8 @@ jobs:
             uv.lock
             native/Cargo.toml
             native/Cargo.lock
+          simple-version-files: |
+            src/ledfx_senders/__init__.py
       # GitHub has few Intel Macs. A pull request runs their jobs only for
       # native or packaging code. The list is of what does NOT count, so that a
       # new path runs everything: documentation, release and bot settings, the
@@ -67,13 +94,16 @@ jobs:
       # in src/, and everything in tests/ and ci/ but the wheel audit. An
       # Intel-only fault in one of those shows after the merge, before any
       # release. (ci/install-native-rust.sh only runs in the Linux builds.)
-      # Everything also runs when the files aren't known: a push, a tag, a
-      # manual run, a pull request onto another branch (the list lacks the
+      # Intel macOS is also kept when the files aren't known: a push, a tag, the
+      # weekly run, a manual run, a pull request onto another branch (the list lacks the
       # layers below), a failed or a partial answer. The wheel plan still names
       # every target, so a release checks that all were built.
+      # The merge queue takes Linux x86_64 and Windows, whatever the files.
       - id: hosts
-        name: Choose the hosts to build and test on
+        name: Choose the jobs, and the hosts to build and test on
         env:
+          EVENT: ${{ github.event_name }}
+          VERSION_ONLY: ${{ steps.version_scope.outputs.version-only }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
@@ -108,6 +138,22 @@ jobs:
             runtime=$(jq '[.[] | select(.target != "macos-x86_64")]' <<< "$runtime")
             MATRIX=$(jq '.include |= map(select(.target != "macos-x86_64"))' <<< "$MATRIX")
           fi
+          # One answer for each job but lint, which always runs.
+          native=true
+          [[ "$VERSION_ONLY" != true ]] || native=false # no answer means no
+          full=$native
+          if [[ "$EVENT" == merge_group ]]; then
+            full=false intel=false
+            queued='["linux-x86_64", "windows-amd64"]'
+            runtime=$(jq --argjson queued "$queued" \
+              '[.[] | select(.target | IN($queued[])) | .pythons = "3.11 3.15"]' <<< "$runtime")
+            MATRIX=$(jq --argjson queued "$queued" '.include |= map(select(.target | IN($queued[])))' <<< "$MATRIX")
+          fi
+          jobs=("native-kernel=$native" "native-hue-interop=$full" "native-wheels=$native"
+            "native-wheel-runtime=$native" "native-wheel-runtime-armv7l=$full"
+            "sender-package=$full" "source-install=$full")
+          printf '%s\n' "${jobs[@]}" >> "$GITHUB_OUTPUT"
+          echo "### Plan: ${jobs[*]}" >> "$GITHUB_STEP_SUMMARY"
           echo "matrix=$(jq -c . <<< "$MATRIX")" >> "$GITHUB_OUTPUT"
           echo "runtime-matrix=$(jq -c '{include: .}' <<< "$runtime")" >> "$GITHUB_OUTPUT"
           echo "Intel macOS jobs: $intel" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -118,7 +164,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -130,17 +176,19 @@ jobs:
       # other tools' entries for them.
       - run: mise lock --check --platform linux-x64,linux-arm64,macos-arm64,macos-x64,windows-x64
       - run: mise run check
+        env:
+          ZIZMOR_GITHUB_TOKEN: ${{ github.token }} # it may only read
       - name: Release and Python quality guard regressions
         run: uv run --frozen --only-group dev python -m pytest ci -q
 
   native-kernel:
     name: Native Rust contracts
     needs: [plan, lint]
-    if: needs.plan.outputs.version_only != 'true'
+    if: needs.plan.outputs.native-kernel == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -180,11 +228,12 @@ jobs:
 
   native-hue-interop:
     name: Mandatory native Hue and strict OpenSSL oracle
-    needs: [lint, native-kernel]
+    needs: [plan, lint, native-kernel]
+    if: needs.plan.outputs.native-hue-interop == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -217,7 +266,7 @@ jobs:
   native-wheels:
     name: Sender library wheels (${{ matrix.target }})
     needs: [plan, lint]
-    if: needs.plan.outputs.version_only != 'true'
+    if: needs.plan.outputs.native-wheels == 'true'
     runs-on: ${{ matrix.runner }}
     # armv7l compiles under QEMU emulation on runners without AArch32, several
     # times slower than native.
@@ -229,7 +278,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -299,6 +348,7 @@ jobs:
   native-wheel-runtime:
     name: Installed native wheel (${{ matrix.target }}, Python ${{ matrix.pythons }})
     needs: [plan, native-wheels]
+    if: needs.plan.outputs.native-wheel-runtime == 'true'
     runs-on: ${{ matrix.runner }}
     # Each Python has 5 minutes of its own (ci/time_limit.py); they take 1 to 2.
     # Seven that all hang take 35, so that each one still gets to run.
@@ -313,7 +363,7 @@ jobs:
       PYTHONS: ${{ matrix.pythons }}
       TARGET: ${{ matrix.target }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -449,7 +499,8 @@ jobs:
 
   native-wheel-runtime-armv7l:
     name: Installed native wheel (linux-armv7l, Python ${{ matrix.pythons }})
-    needs: [native-wheels]
+    needs: [plan, native-wheels]
+    if: needs.plan.outputs.native-wheel-runtime-armv7l == 'true'
     # Some arm64 runners execute AArch32 natively and some do not; QEMU user
     # emulation is registered below only on those that do not. A native
     # 32-bit process sees an aarch64 kernel, as on 32-bit Raspberry Pi OS with
@@ -462,7 +513,7 @@ jobs:
       matrix:
         pythons: ["system 3.11 3.12 3.13", "3.14 3.15 3.14t 3.15t"]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -516,11 +567,12 @@ jobs:
 
   sender-package:
     name: Assemble sender library distributions
-    needs: [lint, native-kernel, native-wheels]
+    needs: [plan, lint, native-kernel, native-wheels]
+    if: needs.plan.outputs.sender-package == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -546,11 +598,12 @@ jobs:
 
   source-install:
     name: Standalone source distribution
-    needs: [sender-package]
+    needs: [plan, sender-package]
+    if: needs.plan.outputs.source-install == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -584,7 +637,8 @@ jobs:
           source-venv/bin/python -I -m pytest --noconftest source-tests/tests -m "not native_probe" -q -rs
 
   # The one check branch protection requires. Every gating job belongs in
-  # needs; its name must never change.
+  # needs and, unless it always runs, has a plan output of its own name; this
+  # check's name must never change.
   #
   # It compares each job with the plan, not only with "failure", "cancelled" and
   # "skipped". When no hosted runner takes a job, needs holds "abandoned", which
@@ -599,16 +653,15 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     steps:
-      # Version-only changes legitimately skip the whole native matrix; their
-      # diff cannot alter built artifacts. Anything else must actually run.
+      # A job is excused only when the plan says "false" for it.
       - name: Fail unless every planned job succeeded
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           report=$(jq -r '
-            (.plan.outputs.version_only == "true") as $version_only
+            .plan.outputs as $plan
             | to_entries[]
-            | (if $version_only and (.key | IN("plan", "lint") | not) then "skipped" else "success" end) as $want
+            | (if $plan[.key] == "false" then "skipped" else "success" end) as $want
             | "\(if .value.result == $want then "ok" else "BAD" end) \(.key): \(.value.result), expected \($want)"
           ' <<< "$NEEDS")
           echo "$report"
@@ -637,7 +690,7 @@ jobs:
         with:
           name: sender-dist
           path: dist/
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -660,7 +713,7 @@ jobs:
         id: prepare
         env:
           GH_TOKEN: ${{ steps.release-token.outputs.token }}
-        uses: LedFx/release-ci/actions/release@f95668c5d2394bf64c8084575a1596527c96ac23 # v0.4.4
+        uses: LedFx/release-ci/actions/release@1bed663727b7594455291a8c983126d02c821aa5 # v0.6.0
         with:
           phase: prepare
           project: release-tools
@@ -679,7 +732,7 @@ jobs:
         id: upload
         env:
           GH_TOKEN: ${{ steps.release-token.outputs.token }}
-        uses: LedFx/release-ci/actions/release@f95668c5d2394bf64c8084575a1596527c96ac23 # v0.4.4
+        uses: LedFx/release-ci/actions/release@1bed663727b7594455291a8c983126d02c821aa5 # v0.6.0
         with:
           phase: check-upload
           project: release-tools
@@ -701,7 +754,7 @@ jobs:
       - name: Verify provenance and finalize existing GitHub draft
         env:
           GH_TOKEN: ${{ steps.release-token.outputs.token }}
-        uses: LedFx/release-ci/actions/release@f95668c5d2394bf64c8084575a1596527c96ac23 # v0.4.4
+        uses: LedFx/release-ci/actions/release@1bed663727b7594455291a8c983126d02c821aa5 # v0.6.0
         with:
           phase: finalize
           project: release-tools

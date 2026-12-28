@@ -48,17 +48,19 @@ sender = DDPSender(300, destination=IPv4Address("192.0.2.10"))
 A unicast UDP sender connects its socket to its receiver, so `send` reports a
 receiver that is gone: `ConnectionRefusedError` when the receiver's port is
 closed, and `OSError` with `errno` `EHOSTUNREACH` or `ENETUNREACH` when its
-host or network cannot be reached. The OS reports each on a later send than the
-one that found the receiver gone, and once: the first send after the receiver
-is back succeeds. Windows reports a closed port as `WSAECONNRESET` on a
-receive, not a send, so the senders receive what is waiting before each send and
-raise it as `ConnectionRefusedError` too. Multicast E1.31, and broadcast E1.31
-and Art-Net, have no one receiver and report neither; unicast E1.31 sends its
-universes and sync over the connected socket, and discovery to its group over a
-second, unconnected one.
+host or network cannot be reached. The frame of a `send` that raises is not, or
+not completely, sent. The OS often learns that a receiver is gone only from a
+datagram that is already out, and a later `send` raises the error. So a `send`
+that succeeds does not prove that the receiver is there, and the first one after
+it is back can still raise. Windows reports a closed port as `WSAECONNRESET` on
+a receive, not a send, so the senders receive what is waiting before each send
+and raise it as `ConnectionRefusedError` too. Multicast E1.31, and broadcast
+E1.31 and Art-Net, have no one receiver and report neither; unicast E1.31 sends
+its universes and sync over the connected socket, and discovery to its group over
+a second, unconnected one.
 
-On Linux an absent host is reported about every 3 seconds, each time ARP gives
-up on it, and the sends in between succeed: treat one `EHOSTUNREACH` as the host
+On Linux an absent host is reported every few seconds, each time ARP gives up
+on it, and the sends in between succeed: treat one `EHOSTUNREACH` as the host
 being gone, not the next success as its return. A host that goes away while it
 is being streamed to takes longer to report the first time, up to about 50
 seconds with the kernel's default settings, because Linux trusts the address it
@@ -187,9 +189,12 @@ The independent CI builds 42 portable wheel combinations: seven CPython variants
 (3.11–3.15, 3.14t and 3.15t) across Linux x86_64/ARM64/ARMv7, Windows AMD64, and
 macOS Intel/ARM64. A pull request builds and tests the Intel macOS wheel
 only when native or packaging code changes, not for documentation, settings,
-workflows, Python code or tests; `main`, tags and manual runs always build all,
+workflows, Python code or tests; `main`, tags, the weekly run and manual runs build all,
 so an Intel-only fault can show after a merge but not after a release. Start a
 manual run of CI on a branch that changes how the Intel jobs run.
+A release's version bump, or a change to the changelog alone, is the exception:
+it builds no wheel on a pull request, in the merge queue or on `main`. The
+release's tag builds and tests everything before publishing.
 ARMv7 wheels build and run natively in 32-bit containers on
 the ARM64 runner. PyPI has no ARMv7 NumPy wheels, so every ARMv7 variant is
 installed with pip and loads its extension module, and Debian's Python 3.13 with
@@ -217,11 +222,22 @@ the native library.
 Installed runtime jobs create their environments and run under the runner temp
 directory, while referring to scripts and fixtures by absolute checkout paths.
 
+With a [merge queue](https://github.com/LedFx/.github/blob/main/docs/merge-queue.md)
+on `main`, a green pull request is added to it (**Merge when ready**) and merges
+once both required checks pass there too. A pull request's own checks are the
+full test, except for a release's version bump (above). The queue runs less:
+lint, the Rust contracts, and the Linux x86_64 and Windows wheels tested on
+Python 3.11 and 3.15, with no macOS job. The push to `main` afterwards runs
+everything (for a release's version bump, lint alone), so a failure in the rest
+shows there, after the merge.
+
 Renovate inherits `LedFx/renovate-config`; versions are locked for development.
 Release Please maintains Python, Rust and lockfile versions together on canonical
 `main`, using the existing automation App to create the release PR, version tag
 and draft release. Merging its release PR is the release action: the tag push
-runs `.github/workflows/ci.yml`. An early guard requires the tag, project,
+runs `.github/workflows/ci.yml`. With the merge queue, add the release PR when
+the queue is empty: what is queued ahead of it would be in the release but not in
+its notes. An early guard requires the tag, project,
 Python package, Rust package, lockfiles and release manifest versions to agree.
 All six platform builds, 43 installed-wheel cells and source/native checks
 must pass before publishing the same run's `sender-dist` artifact to PyPI.
@@ -230,8 +246,8 @@ One queued publication job calls the SHA-pinned
 generated native wheel plan and existing `pyproject.toml` metadata. It validates archive
 metadata, tag/source identity and matching remote hashes before upload, verifies
 GitHub provenance against this repository's `ci.yml`, then finalizes the existing
-draft by immutable ID last. Publication never rebuilds packages. PR, branch and
-manual validation cannot publish, even when manually validating a tag.
+draft by immutable ID last. Publication never rebuilds packages. PR, branch, weekly
+and manual validation cannot publish, even when manually validating a tag.
 
 PyPI trusted publisher identity remains owner `LedFx`, repository `ledfx-senders`,
 workflow `ci.yml`, environment `pypi`. OIDC `id-token: write` is scoped to that
@@ -260,7 +276,7 @@ NumPy version runs on every older OS. Cibuildwheel repair and installed tests
 must pass before a platform is considered validated.
 
 The private `_TestLockGate` and `Engine._test_hold_lock` diagnostics let tests
-hold the real engine mutex with a five-second native deadline. Python controls
+hold the real engine mutex with a 30-second native deadline. Python controls
 a separate release signal; send/service/close still use their normal lock
 acquisition paths. This verifies GIL cooperation under mutex contention, not a
 throughput claim or a scheduler-dependent number of heartbeat ticks. Production
