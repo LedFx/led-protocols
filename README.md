@@ -59,8 +59,8 @@ E1.31 and Art-Net, have no one receiver and report neither; unicast E1.31 sends
 its universes and sync over the connected socket, and discovery to its group over
 a second, unconnected one.
 
-On Linux an absent host is reported about every 3 seconds, each time ARP gives
-up on it, and the sends in between succeed: treat one `EHOSTUNREACH` as the host
+On Linux an absent host is reported every few seconds, each time ARP gives up
+on it, and the sends in between succeed: treat one `EHOSTUNREACH` as the host
 being gone, not the next success as its return. A host that goes away while it
 is being streamed to takes longer to report the first time, up to about 50
 seconds with the kernel's default settings, because Linux trusts the address it
@@ -262,7 +262,7 @@ NumPy version runs on every older OS. Cibuildwheel repair and installed tests
 must pass before a platform is considered validated.
 
 The private `_TestLockGate` and `Engine._test_hold_lock` diagnostics let tests
-hold the real engine mutex with a five-second native deadline. Python controls
+hold the real engine mutex with a 30-second native deadline. Python controls
 a separate release signal; send/service/close still use their normal lock
 acquisition paths. This verifies GIL cooperation under mutex contention, not a
 throughput claim or a scheduler-dependent number of heartbeat ticks. Production
