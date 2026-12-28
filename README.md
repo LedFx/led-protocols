@@ -217,11 +217,21 @@ the native library.
 Installed runtime jobs create their environments and run under the runner temp
 directory, while referring to scripts and fixtures by absolute checkout paths.
 
+With a [merge queue](https://github.com/LedFx/.github/blob/main/docs/merge-queue.md)
+on `main`, a green pull request is added to it (**Merge when ready**) and merges
+once both required checks pass there too. A pull request's own checks stay the
+full test. The queue runs less: lint, the Rust contracts, and the Linux x86_64
+and Windows wheels tested on Python 3.11 and 3.15, with no macOS job. The push
+to `main` afterwards runs everything, so a failure in the rest shows there, after
+the merge.
+
 Renovate inherits `LedFx/renovate-config`; versions are locked for development.
 Release Please maintains Python, Rust and lockfile versions together on canonical
 `main`, using the existing automation App to create the release PR, version tag
 and draft release. Merging its release PR is the release action: the tag push
-runs `.github/workflows/ci.yml`. An early guard requires the tag, project,
+runs `.github/workflows/ci.yml`. With the merge queue, add the release PR when
+the queue is empty: what is queued ahead of it would be in the release but not in
+its notes. An early guard requires the tag, project,
 Python package, Rust package, lockfiles and release manifest versions to agree.
 All six platform builds, 43 installed-wheel cells and source/native checks
 must pass before publishing the same run's `sender-dist` artifact to PyPI.
