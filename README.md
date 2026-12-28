@@ -48,14 +48,16 @@ sender = DDPSender(300, destination=IPv4Address("192.0.2.10"))
 A unicast UDP sender connects its socket to its receiver, so `send` reports a
 receiver that is gone: `ConnectionRefusedError` when the receiver's port is
 closed, and `OSError` with `errno` `EHOSTUNREACH` or `ENETUNREACH` when its
-host or network cannot be reached. The OS reports each on a later send than the
-one that found the receiver gone, and once: the first send after the receiver
-is back succeeds. Windows reports a closed port as `WSAECONNRESET` on a
-receive, not a send, so the senders receive what is waiting before each send and
-raise it as `ConnectionRefusedError` too. Multicast E1.31, and broadcast E1.31
-and Art-Net, have no one receiver and report neither; unicast E1.31 sends its
-universes and sync over the connected socket, and discovery to its group over a
-second, unconnected one.
+host or network cannot be reached. The OS learns this from a datagram that is
+already out, so a later `send` raises it, once, and drops its own frame: on Linux
+and Windows none of that frame goes out, on macOS a part may. A report can wait
+while nothing is sent. The first `send` after the receiver is back then still
+raises it, and the next one succeeds. Windows reports a closed port as
+`WSAECONNRESET` on a receive, not a send, so the senders receive what is waiting
+before each send and raise it as `ConnectionRefusedError` too. Multicast E1.31,
+and broadcast E1.31 and Art-Net, have no one receiver and report neither; unicast
+E1.31 sends its universes and sync over the connected socket, and discovery to
+its group over a second, unconnected one.
 
 On Linux an absent host is reported about every 3 seconds, each time ARP gives
 up on it, and the sends in between succeed: treat one `EHOSTUNREACH` as the host
