@@ -129,8 +129,9 @@ class TwinklySender:
         Raises ConnectionRefusedError when the receiver's port is closed, and
         OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
         cannot be reached. The OS reports these on a later send than the one that
-        found the receiver gone, and once each: a send after the receiver is back
-        succeeds.
+        found the receiver gone, and once each. That send drops its frame. A report
+        can wait while nothing is sent: then the first send after the receiver is
+        back still raises it, and the next one succeeds.
         """
         normalized, kind, count = _pixels(
             frame, self._channels, self._pixel_count, "clip"
