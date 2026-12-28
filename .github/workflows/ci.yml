@@ -5,6 +5,10 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+  # Weekly on main: a fault in an action becomes known without a commit here, and
+  # the runners change.
+  schedule:
+    - cron: "47 4 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -33,7 +37,7 @@ jobs:
       runtime-matrix: ${{ steps.hosts.outputs.runtime-matrix }}
       wheel-plan: ${{ steps.wheels.outputs.wheel-plan }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -67,8 +71,8 @@ jobs:
       # in src/, and everything in tests/ and ci/ but the wheel audit. An
       # Intel-only fault in one of those shows after the merge, before any
       # release. (ci/install-native-rust.sh only runs in the Linux builds.)
-      # Everything also runs when the files aren't known: a push, a tag, a
-      # manual run, a pull request onto another branch (the list lacks the
+      # Everything also runs when the files aren't known: a push, a tag, the
+      # weekly run, a manual run, a pull request onto another branch (the list lacks the
       # layers below), a failed or a partial answer. The wheel plan still names
       # every target, so a release checks that all were built.
       - id: hosts
@@ -118,7 +122,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -130,6 +134,8 @@ jobs:
       # other tools' entries for them.
       - run: mise lock --check --platform linux-x64,linux-arm64,macos-arm64,macos-x64,windows-x64
       - run: mise run check
+        env:
+          ZIZMOR_GITHUB_TOKEN: ${{ github.token }} # it may only read
       - name: Release and Python quality guard regressions
         run: uv run --frozen --only-group dev python -m pytest ci -q
 
@@ -140,7 +146,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -184,7 +190,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -229,7 +235,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -313,7 +319,7 @@ jobs:
       PYTHONS: ${{ matrix.pythons }}
       TARGET: ${{ matrix.target }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -462,7 +468,7 @@ jobs:
       matrix:
         pythons: ["system 3.11 3.12 3.13", "3.14 3.15 3.14t 3.15t"]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -520,7 +526,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -550,7 +556,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -637,7 +643,7 @@ jobs:
         with:
           name: sender-dist
           path: dist/
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
