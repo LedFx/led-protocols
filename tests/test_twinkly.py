@@ -6,18 +6,15 @@ sizes and header are also those of a captured 750 LED tree, and the RGBW order
 that of a traced 250 LED string (https://github.com/scrool/xled/issues/51).
 """
 
-import faulthandler
 import socket
-import sys
-import threading
-from concurrent.futures import ThreadPoolExecutor
 from ipaddress import IPv4Address
 
 import numpy as np
 import pytest
+from busy_engine import assert_waits_without_the_gil
 from numpy.typing import NDArray
 
-from ledfx_senders import TwinklySender, _native
+from ledfx_senders import TwinklySender
 
 TOKEN = bytes.fromhex("a1a2a3a4a5a6a7a8")
 OTHER_TOKEN = bytes.fromhex("b1b2b3b4b5b6b7b8")
@@ -281,37 +278,12 @@ def test_loopback_delivery_token_change_and_close(
 @pytest.mark.parametrize("operation", ["send", "set_token", "close"])
 def test_contended_calls_release_the_gil(operation: str) -> None:
     sender = strip(3, 1)
-    gate = _native._TestLockGate()
-    attempted, completed = threading.Event(), threading.Event()
-
-    def contend() -> None:
-        attempted.set()
-        if operation == "send":
-            sender.send(bytes(3))
-        elif operation == "set_token":
-            sender.set_token(OTHER_TOKEN)
-        else:
-            sender.close()
-        completed.set()
-
-    interval = sys.getswitchinterval()
-    faulthandler.dump_traceback_later(15, exit=True)
+    calls = {
+        "send": lambda: sender.send(bytes(3)),
+        "set_token": lambda: sender.set_token(OTHER_TOKEN),
+        "close": sender.close,
+    }
     try:
-        sys.setswitchinterval(30)
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            holder = pool.submit(sender._engine._test_hold_lock, gate)
-            gate.wait_entered()
-            waiter = pool.submit(contend)
-            try:
-                assert attempted.wait(2)
-                assert not gate.timed_out and not completed.is_set()
-            finally:
-                gate.release()
-            holder.result(timeout=7)
-            waiter.result(timeout=7)
-        assert completed.is_set() and not gate.timed_out
+        assert_waits_without_the_gil(sender._engine._test_hold_lock, calls[operation])
     finally:
-        sys.setswitchinterval(interval)
-        gate.release()
         sender.close()
-        faulthandler.cancel_dump_traceback_later()

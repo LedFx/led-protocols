@@ -6,6 +6,11 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+/// Only ends a test whose call keeps the GIL while it waits for the engine: that
+/// also stops the thread that would release the gate. Long, because a slow machine
+/// can stop a thread for several seconds. tests/busy_engine.py waits as long.
+const LIMIT: Duration = Duration::from_secs(30);
+
 #[derive(Default)]
 struct State {
     entered: bool,
@@ -21,13 +26,13 @@ pub(crate) struct Shared {
 
 impl Shared {
     fn wait_for(&self, predicate: impl Fn(&State) -> bool) -> Result<(), &'static str> {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + LIMIT;
         let mut state = self.state.lock().map_err(|_| "test gate poisoned")?;
         while !predicate(&state) {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 self.timed_out.store(true, Ordering::SeqCst);
-                return Err("test gate exceeded its five-second deadline");
+                return Err("test gate exceeded its deadline");
             }
             state = self
                 .changed

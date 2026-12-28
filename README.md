@@ -48,19 +48,19 @@ sender = DDPSender(300, destination=IPv4Address("192.0.2.10"))
 A unicast UDP sender connects its socket to its receiver, so `send` reports a
 receiver that is gone: `ConnectionRefusedError` when the receiver's port is
 closed, and `OSError` with `errno` `EHOSTUNREACH` or `ENETUNREACH` when its
-host or network cannot be reached. The OS learns this from a datagram that is
-already out, so a later `send` raises it, once, and drops its own frame: on Linux
-and Windows none of that frame goes out, on macOS a part may. A report can wait
-while nothing is sent. The first `send` after the receiver is back then still
-raises it, and the next one succeeds. Windows reports a closed port as
-`WSAECONNRESET` on a receive, not a send, so the senders receive what is waiting
-before each send and raise it as `ConnectionRefusedError` too. Multicast E1.31,
-and broadcast E1.31 and Art-Net, have no one receiver and report neither; unicast
-E1.31 sends its universes and sync over the connected socket, and discovery to
-its group over a second, unconnected one.
+host or network cannot be reached. The frame of a `send` that raises is not, or
+not completely, sent. The OS often learns that a receiver is gone only from a
+datagram that is already out, and a later `send` raises the error. So a `send`
+that succeeds does not prove that the receiver is there, and the first one after
+it is back can still raise. Windows reports a closed port as `WSAECONNRESET` on
+a receive, not a send, so the senders receive what is waiting before each send
+and raise it as `ConnectionRefusedError` too. Multicast E1.31, and broadcast
+E1.31 and Art-Net, have no one receiver and report neither; unicast E1.31 sends
+its universes and sync over the connected socket, and discovery to its group over
+a second, unconnected one.
 
-On Linux an absent host is reported about every 3 seconds, each time ARP gives
-up on it, and the sends in between succeed: treat one `EHOSTUNREACH` as the host
+On Linux an absent host is reported every few seconds, each time ARP gives up
+on it, and the sends in between succeed: treat one `EHOSTUNREACH` as the host
 being gone, not the next success as its return. A host that goes away while it
 is being streamed to takes longer to report the first time, up to about 50
 seconds with the kernel's default settings, because Linux trusts the address it
@@ -189,7 +189,7 @@ The independent CI builds 42 portable wheel combinations: seven CPython variants
 (3.11–3.15, 3.14t and 3.15t) across Linux x86_64/ARM64/ARMv7, Windows AMD64, and
 macOS Intel/ARM64. A pull request builds and tests the Intel macOS wheel
 only when native or packaging code changes, not for documentation, settings,
-workflows, Python code or tests; `main`, tags, the weekly run and manual runs always build all,
+workflows, Python code or tests; `main`, tags and manual runs always build all,
 so an Intel-only fault can show after a merge but not after a release. Start a
 manual run of CI on a branch that changes how the Intel jobs run.
 ARMv7 wheels build and run natively in 32-bit containers on
@@ -242,8 +242,8 @@ One queued publication job calls the SHA-pinned
 generated native wheel plan and existing `pyproject.toml` metadata. It validates archive
 metadata, tag/source identity and matching remote hashes before upload, verifies
 GitHub provenance against this repository's `ci.yml`, then finalizes the existing
-draft by immutable ID last. Publication never rebuilds packages. PR, branch, weekly
-and manual validation cannot publish, even when manually validating a tag.
+draft by immutable ID last. Publication never rebuilds packages. PR, branch and
+manual validation cannot publish, even when manually validating a tag.
 
 PyPI trusted publisher identity remains owner `LedFx`, repository `ledfx-senders`,
 workflow `ci.yml`, environment `pypi`. OIDC `id-token: write` is scoped to that
@@ -272,7 +272,7 @@ NumPy version runs on every older OS. Cibuildwheel repair and installed tests
 must pass before a platform is considered validated.
 
 The private `_TestLockGate` and `Engine._test_hold_lock` diagnostics let tests
-hold the real engine mutex with a five-second native deadline. Python controls
+hold the real engine mutex with a 30-second native deadline. Python controls
 a separate release signal; send/service/close still use their normal lock
 acquisition paths. This verifies GIL cooperation under mutex contention, not a
 throughput claim or a scheduler-dependent number of heartbeat ticks. Production
