@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from typing import NoReturn
 
 import pytest
 
@@ -33,10 +34,22 @@ except OSError as error:
 """
 
 
+def _cannot_run(reason: str) -> NoReturn:
+    """Skip the test, or fail it where CI has made sure that it can run."""
+    if os.environ.get("LEDFX_REQUIRE_NETWORK_NAMESPACE") == "1":
+        pytest.fail(f"LEDFX_REQUIRE_NETWORK_NAMESPACE=1, but {reason}", pytrace=False)
+    pytest.skip(reason)
+
+
 def run_in_network_namespace(scenario: str) -> dict[str, object]:
-    """Return the JSON object the scenario prints; skip where it cannot run."""
+    """Return the JSON object the scenario prints; skip where it cannot run.
+
+    With LEDFX_REQUIRE_NETWORK_NAMESPACE=1 only Python 3.11 still skips.
+    """
+    if sys.version_info < (3, 12):
+        pytest.skip("os.unshare needs Python 3.12")
     if not hasattr(os, "unshare"):
-        pytest.skip("os.unshare needs Linux and Python 3.12")
+        _cannot_run("os.unshare needs Linux")
     child = subprocess.run(
         [sys.executable, "-I", "-c", _PRELUDE + scenario],
         capture_output=True,
@@ -45,7 +58,7 @@ def run_in_network_namespace(scenario: str) -> dict[str, object]:
         check=False,
     )
     if child.returncode == 77:
-        pytest.skip(child.stderr.strip())
+        _cannot_run(child.stderr.strip())
     assert child.returncode == 0, child.stderr
     result: dict[str, object] = json.loads(child.stdout)
     return result
