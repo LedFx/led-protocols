@@ -60,10 +60,10 @@ receiver.bind(("127.0.0.1", 0))
 receiver.settimeout(2)
 port = receiver.getsockname()[1]
 
-def open_sender(datagrams, backend):
+def open_sender(datagrams, backend, batch_size=64):
     return DDPSender._test_sender(
         1440 * datagrams, destination="127.0.0.1", port=port, mode="socket",
-        backend=backend,
+        backend=backend, batch_size=batch_size,
     )
 
 def checksum(data):
@@ -91,13 +91,13 @@ def outcome(sender, value):
     except OSError as error:
         return error.errno
 
-def arrived():
+def arrived(at=receiver, headers=0):
     # Loopback delivers before send returns, so whatever was sent is waiting.
     frames = []
-    receiver.setblocking(False)
+    at.setblocking(False)
     while True:
         try:
-            packet = receiver.recv(2048)
+            packet = at.recv(2048)[headers:]
         except BlockingIOError:
             return frames
         frames.append((int.from_bytes(packet[4:8], "big") // 1440, packet[10]))
@@ -260,49 +260,156 @@ print(json.dumps({{"outcomes": outcomes}}))
     )
 
 
-@pytest.mark.parametrize("backend", ["portable", "batched"])
-def test_errors_during_a_batch_never_split_or_repeat_a_frame(backend: str) -> None:
+# What a sender does while Linux answers each datagram with an ICMP error before
+# its send returns: every later datagram of the frame then meets that error.
+_ANSWERED = """
+def answered(sender, datagrams, undisturbed, wire, headers):
+    outcomes, wrong = [], []
+    for i in range(500):
+        value = i % 251
+        before = sender._engine.transport_info()[2]
+        error = outcome(sender, value)
+        submissions = sender._engine.transport_info()[2] - before
+        frame = arrived(wire, headers)
+        outcomes.append(error)
+        if error is None:
+            whole = frame == [(j, value) for j in range(datagrams)]
+            # Only an error within the frame makes the sender submit it in parts.
+            right = whole and submissions > undisturbed
+        else:
+            right = not frame
+        if not right:
+            wrong.append([i, error, submissions, len(frame)])
+    print(json.dumps({"outcomes": outcomes, "wrong": wrong[:20]}))
+"""
+
+# The backend, its batch size, and the submissions that 40 datagrams take without
+# an error. In a batch of 64 Linux stops at the error and says only how many went
+# out. After a whole batch, here of one, the next submission fails with it.
+_BACKENDS = pytest.mark.parametrize(
+    "backend,batch_size,undisturbed",
+    [
+        pytest.param("portable", 64, 40, id="portable"),
+        pytest.param("batched", 64, 1, id="batched"),
+        pytest.param("batched", 1, 40, id="batched-one-by-one"),
+    ],
+)
+
+
+@_BACKENDS
+def test_errors_during_a_batch_never_split_or_repeat_a_frame(
+    backend: str, batch_size: int, undisturbed: int
+) -> None:
     result = run_in_network_namespace(
         _FORGED
+        + _ANSWERED
         + f"""
 import threading
 
-sender = open_sender(40, {backend!r})
+sender = open_sender(40, {backend!r}, {batch_size})
 sender.send(bytes(sender.channel_count))
 source_port = receiver.recvfrom(2048)[1][1]
-arrived()
+# From here on Linux answers each datagram with port unreachable. A raw socket
+# still sees them all.
+receiver.close()
+wire = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_UDP)
 stop = threading.Event()
 
 def flood():
-    errors = [icmp(source_port, 3, 1), icmp(source_port, 11, 0)]
-    with socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP) as raw:
-        while not stop.is_set():
-            for error in errors:
-                raw.sendto(error, ("127.0.0.1", 0))
+    # At any moment too, but only errors that fail nothing: how many get in
+    # before a frame starts must not decide what becomes of it.
+    error = icmp(source_port, 11, 0)
+    while not stop.is_set():
+        raw.sendto(error, ("127.0.0.1", 0))
 
 thread = threading.Thread(target=flood)
 thread.start()
-sent = failed = 0
-wrong = []
-for i in range(1500):
-    value = i % 251
-    error = outcome(sender, value)
-    frame = arrived()
-    if error is None:
-        sent += 1
-        if frame != [(j, value) for j in range(40)]:
-            wrong.append([i, error, len(frame)])
-    else:
-        failed += 1
-        if frame or error != {errno.EHOSTUNREACH}:
-            wrong.append([i, error, len(frame)])
-stop.set()
-thread.join()
-print(json.dumps({{"sent": sent, "failed": failed, "wrong": wrong[:20]}}))
+try:
+    answered(sender, 40, {undisturbed}, wire, headers=28)
+finally:
+    stop.set()
+    thread.join()
 """
     )
     assert result["wrong"] == []
-    assert result["sent"] and result["failed"], result
+    # A frame that meets the errors goes out whole, and the next one reports them.
+    assert result["outcomes"] == [None, errno.ECONNREFUSED] * 250
+
+
+@pytest.mark.parametrize(
+    "kind,code,failure",
+    [
+        pytest.param(3, 3, errno.ECONNREFUSED, id="port-unreachable"),
+        pytest.param(11, 0, None, id="time-exceeded"),
+    ],
+)
+def test_a_batch_that_an_error_stops_goes_on_from_there(
+    kind: int, code: int, failure: int | None
+) -> None:
+    # Where each datagram is answered, a batch always stops after one of them. Here
+    # the receiver is there, and forged errors stop batches after any number.
+    result = run_in_network_namespace(
+        _FORGED
+        + f"""
+import itertools, re, signal, time
+
+sender = open_sender(40, "batched")
+sender.send(bytes(sender.channel_count))
+source_port = receiver.recvfrom(2048)[1][1]
+arrived()
+# This sees datagrams and errors in the order in which they arrive.
+order = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM)
+order.bind(("lo", 0x0800))
+order.setblocking(False)
+# Another process sends the errors: a thread would wait for the GIL during most
+# batches. The pause is far longer than the time between two frames, so a frame
+# can start without an error waiting, which would fail it.
+parent = os.getpid()
+flood = os.fork()
+if flood == 0:
+    error = icmp(source_port, {kind}, {code})
+    while os.getppid() == parent:
+        raw.sendto(error, ("127.0.0.1", 0))
+        pause = time.perf_counter() + 0.001
+        while time.perf_counter() < pause:
+            pass
+    os._exit(0)
+
+def protocols():
+    seen = bytearray()
+    while len(seen) < 5000:
+        try:
+            seen.append(order.recv(20)[9])
+        except BlockingIOError:
+            break
+    return bytes(seen)
+
+# Two datagrams or more (17), errors (1), and then the rest of the same frame.
+stopped_after_several = re.compile(rb"\\x11\\x11\\x01+\\x11")
+stopped = 0
+wrong = []
+deadline = time.monotonic() + 40
+try:
+    for i in itertools.count():
+        if stopped == 50 or time.monotonic() > deadline:
+            break
+        value = i % 251
+        protocols()
+        error = outcome(sender, value)
+        stopped += stopped_after_several.search(protocols()) is not None
+        frame = arrived()
+        whole = [(j, value) for j in range(40)]
+        if error not in (None, {failure}) or frame != (whole if error is None else []):
+            wrong.append([i, error, len(frame)])
+finally:
+    os.kill(flood, signal.SIGKILL)
+    os.waitpid(flood, 0)
+print(json.dumps({{"wrong": wrong[:20], "stopped": stopped, "frames": i}}))
+"""
+    )
+    assert result["wrong"] == []
+    # Without this the test may have seen no error within a batch at all.
+    assert result["stopped"] == 50, result
 
 
 def test_a_chatty_receiver_does_not_hide_its_absence() -> None:
