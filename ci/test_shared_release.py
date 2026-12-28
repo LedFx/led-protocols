@@ -143,7 +143,7 @@ def test_upload_sidecars_leave_frozen_inputs_unchanged(tmp_path: Path) -> None:
     assert {p.name: p.read_bytes() for p in original.iterdir()} == frozen
 
 
-def _ci_passed(version_only: str, results: dict[str, str]) -> tuple[bool, str]:
+def _ci_passed(plan: dict[str, str], results: dict[str, str]) -> tuple[bool, str]:
     """Run the CI passed step on the given job results."""
     workflow = (ROOT / ".github/workflows/ci.yml").read_text()
     job = workflow.split("\n  ci-passed:\n", 1)[1].split("\n  publish-release:\n", 1)[0]
@@ -153,10 +153,7 @@ def _ci_passed(version_only: str, results: dict[str, str]) -> tuple[bool, str]:
     assert listed is not None
     assert set(listed.group(1).split(", ")) == set(results)
     needs = {
-        name: {
-            "result": result,
-            "outputs": {"version_only": version_only if name == "plan" else ""},
-        }
+        name: {"result": result, "outputs": plan if name == "plan" else {}}
         for name, result in results.items()
     }
     done = subprocess.run(
@@ -169,34 +166,68 @@ def _ci_passed(version_only: str, results: dict[str, str]) -> tuple[bool, str]:
     return done.returncode == 0, done.stdout + done.stderr
 
 
-def test_ci_passed_needs_every_planned_job_to_succeed() -> None:
-    wheel_tests = ("native-wheel-runtime", "native-wheel-runtime-armv7l")
-    after_wheels = (*wheel_tests, "sender-package", "source-install")
-    native = ("native-kernel", "native-hue-interop", "native-wheels", *after_wheels)
-    full = dict.fromkeys(("plan", "lint", *native), "success")
-    version_only = {**full, **dict.fromkeys(native, "skipped")}
+# The jobs that the plan may leave out, and those that the merge queue runs.
+PLANNED = (
+    "native-kernel",
+    "native-hue-interop",
+    "native-wheels",
+    "native-wheel-runtime",
+    "native-wheel-runtime-armv7l",
+    "sender-package",
+    "source-install",
+)
+QUEUED = ("native-kernel", "native-wheels", "native-wheel-runtime")
 
-    for planned, results in (("false", full), ("true", version_only)):
-        passed, output = _ci_passed(planned, results)
+
+def _planned(*jobs: str) -> tuple[dict[str, str], dict[str, str]]:
+    """The plan's answers for these jobs, and the results of a green run."""
+    plan = {job: "true" if job in jobs else "false" for job in PLANNED}
+    results = {job: "success" if job in jobs else "skipped" for job in PLANNED}
+    return plan, {"plan": "success", "lint": "success", **results}
+
+
+def test_ci_passed_needs_every_planned_job_to_succeed() -> None:
+    everything, full = _planned(*PLANNED)
+    queue, queued = _planned(*QUEUED)
+    version, version_only = _planned()
+
+    for plan, results in ((everything, full), (queue, queued), (version, version_only)):
+        passed, output = _ci_passed(plan, results)
         assert passed, output
         for name in results:
             for result in ("failure", "cancelled", "abandoned", ""):
-                passed, output = _ci_passed(planned, {**results, name: result})
+                passed, output = _ci_passed(plan, {**results, name: result})
                 assert not passed, output
 
     # A job that should have run was skipped, and one that shouldn't have, ran.
-    passed, output = _ci_passed("false", version_only)
-    assert not passed, output
-    passed, output = _ci_passed("true", full)
-    assert not passed, output
+    for plan, results in (
+        (everything, version_only),
+        (version, full),
+        (queue, full),
+        (everything, queued),
+    ):
+        passed, output = _ci_passed(plan, results)
+        assert not passed, output
     # No runner took the macOS wheels, so what needs them was skipped.
+    after_wheels = PLANNED[PLANNED.index("native-wheels") + 1 :]
     no_wheels = {**full, **dict.fromkeys(after_wheels, "skipped")}
-    passed, output = _ci_passed("false", {**no_wheels, "native-wheels": "abandoned"})
+    passed, output = _ci_passed(everything, {**no_wheels, "native-wheels": "abandoned"})
     assert not passed, output
     # A failed plan has no outputs.
     failed_plan = {**dict.fromkeys(full, "skipped"), "plan": "failure"}
-    passed, output = _ci_passed("", failed_plan)
+    passed, output = _ci_passed({}, failed_plan)
     assert not passed, output
+
+
+@pytest.mark.parametrize("job", PLANNED)
+def test_a_job_and_ci_passed_read_the_same_plan_output(job: str) -> None:
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+    planning = workflow.split("\n  plan:\n", 1)[1].split("\n  lint:\n", 1)[0]
+    assert f"      {job}: ${{{{ steps.hosts.outputs.{job} }}}}\n" in planning
+    text = re.split(r"(?m)^  (?=\S)", workflow.split(f"\n  {job}:\n", 1)[1])[0]
+    assert f"\n    if: needs.plan.outputs.{job} == 'true'\n" in text
+    needs = re.search(r"(?m)^    needs: \[(.+)\]$", text)
+    assert needs is not None and "plan" in needs[1].split(", ")
 
 
 def _resolved_source(expression: str, context: dict[str, str]) -> str:
@@ -218,7 +249,7 @@ def _step_binding(step: str, key: str, default: str | None = None) -> str:
     return default
 
 
-@pytest.mark.parametrize("event", ["pull_request", "main", "tag"])
+@pytest.mark.parametrize("event", ["pull_request", "merge_group", "main", "tag"])
 def test_plan_source_matches_actual_checkout_and_audit(
     tmp_path: Path, event: str
 ) -> None:
@@ -283,7 +314,7 @@ WORKFLOW_ONLY = ".github/workflows/pr-title.yml"
 INTEL = "macos-x86_64"
 
 
-def _hosts(
+def _decide(
     tmp_path: Path,
     files: list[tuple[str, str | None]],
     *,
@@ -291,8 +322,9 @@ def _hosts(
     base: str = "main",
     changed: int | None = None,
     api_fails: bool = False,
-) -> tuple[set[str], list[str]]:
-    """Run the plan job's choice of hosts, with a stand-in for gh."""
+    version_only: str = "",
+) -> dict[str, str]:
+    """Run the plan job's choice of jobs and hosts, with a stand-in for gh."""
     workflow = (ROOT / ".github/workflows/ci.yml").read_text()
     job = workflow.split("\n  plan:\n", 1)[1].split("\n  lint:\n", 1)[0]
     step = job.split("      - id: hosts\n", 1)[1]
@@ -315,6 +347,8 @@ def _hosts(
             "FILES": str(tmp_path / "files"),
             "GH_STATUS": "1" if api_fails else "0",
             "REPO": "LedFx/ledfx-senders",
+            "EVENT": event,
+            "VERSION_ONLY": version_only,
             "PR": "1" if pull_request else "",
             "BASE_REF": base if pull_request else "",
             "CHANGED_FILES": str(len(files) if changed is None else changed)
@@ -329,10 +363,61 @@ def _hosts(
         check=False,
     )
     assert done.returncode == 0, done.stdout + done.stderr
-    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+
+def _hosts(
+    tmp_path: Path,
+    files: list[tuple[str, str | None]],
+    *,
+    event: str = "pull_request",
+    base: str = "main",
+    changed: int | None = None,
+    api_fails: bool = False,
+) -> tuple[set[str], list[str]]:
+    """The targets that are built, and those of the installed-wheel tests."""
+    outputs = _decide(
+        tmp_path,
+        files,
+        event=event,
+        base=base,
+        changed=changed,
+        api_fails=api_fails,
+    )
     wheels = {row["target"] for row in json.loads(outputs["matrix"])["include"]}
     tests = [row["target"] for row in json.loads(outputs["runtime-matrix"])["include"]]
     return wheels, tests
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux")
+def test_the_merge_queue_builds_and_tests_on_linux_and_windows(tmp_path: Path) -> None:
+    outputs = _decide(tmp_path, [], event="merge_group")
+    assert {job: outputs[job] for job in PLANNED} == _planned(*QUEUED)[0]
+    built = [row["target"] for row in json.loads(outputs["matrix"])["include"]]
+    assert sorted(built) == ["linux-x86_64", "windows-amd64"]
+    tested = json.loads(outputs["runtime-matrix"])["include"]
+    assert [(row["target"], row["pythons"]) for row in tested] == [
+        ("linux-x86_64", "3.11 3.15"),
+        ("windows-amd64", "3.11 3.15"),
+    ]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux")
+@pytest.mark.parametrize("event", ["pull_request", "merge_group", "push"])
+def test_a_version_only_change_runs_no_native_job(tmp_path: Path, event: str) -> None:
+    outputs = _decide(tmp_path, [], event=event, version_only="true")
+    assert {job: outputs[job] for job in PLANNED} == _planned()[0]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux")
+@pytest.mark.parametrize(
+    "event", ["pull_request", "push", "schedule", "workflow_dispatch"]
+)
+def test_every_job_runs_outside_the_merge_queue(tmp_path: Path, event: str) -> None:
+    # version-scope gives no answer for some events: that is not "version only".
+    for version_only in ("", "false"):
+        outputs = _decide(tmp_path, [], event=event, version_only=version_only)
+        assert {job: outputs[job] for job in PLANNED} == _planned(*PLANNED)[0]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux")
