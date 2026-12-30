@@ -1,5 +1,6 @@
 //! Cached logical ArtDmx layout; wire padding never changes the logical stride.
 use crate::{
+    color::{Color, White},
     destination::SocketDestination,
     original::Original,
     sender::Transport,
@@ -20,19 +21,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum White {
-    None,
-    Zero,
-    Brighter,
-    Accurate,
-}
 pub(crate) struct Layout {
     packets: Vec<Vec<u8>>,
     spans: Vec<(usize, usize, usize, usize)>,
     short_spans: bool,
-    order: [usize; 3],
-    white: White,
+    color: Color,
     output_count: usize,
 }
 impl Layout {
@@ -46,8 +39,7 @@ impl Layout {
         group: usize,
         pre: &[u8],
         post: &[u8],
-        order: &str,
-        white: &str,
+        color: Color,
     ) -> Result<Self, &'static str> {
         if pixels == 0
             || pixels > 32768 * 512
@@ -57,23 +49,7 @@ impl Layout {
         {
             return Err("invalid Art-Net layout or exceeds universe 32767");
         }
-        let order = match order {
-            "RGB" => [0, 1, 2],
-            "RBG" => [0, 2, 1],
-            "GRB" => [1, 0, 2],
-            "GBR" => [1, 2, 0],
-            "BRG" => [2, 0, 1],
-            "BGR" => [2, 1, 0],
-            _ => return Err("invalid RGB order"),
-        };
-        let white = match white {
-            "None" => White::None,
-            "Zero" => White::Zero,
-            "Brighter" => White::Brighter,
-            "Accurate" => White::Accurate,
-            _ => return Err("invalid white mode"),
-        };
-        let channels = if white == White::None { 3 } else { 4 };
+        let channels = color.channels();
         let group = if group == 0 || group > pixels {
             pixels
         } else {
@@ -134,8 +110,7 @@ impl Layout {
                     target_os = "macos"
                 )
             )) && group_channels <= 32,
-            order,
-            white,
+            color,
             output_count: pixels * channels,
         })
     }
@@ -193,8 +168,8 @@ fn numeric(
     floats: &mut [f32],
     doubles: &mut [f64],
 ) -> Result<(), &'static str> {
-    let width = if layout.white == White::None { 3 } else { 4 };
-    let order = layout.order;
+    let Color { order, white } = layout.color;
+    let width = layout.color.channels();
     macro_rules! integers {
         ($values:expr) => {{
             for (rgb, out) in $values.chunks_exact(3).zip(bytes.chunks_exact_mut(width)) {
@@ -202,18 +177,14 @@ fn numeric(
                 // Only the final low byte is observed: subtraction modulo any original
                 // integer width has the same low eight bits, including signed overflow.
                 for j in 0..3 {
-                    out[j] = if layout.white == White::Accurate {
+                    out[j] = if white == White::Accurate {
                         (rgb[order[j]] as u8).wrapping_sub(w as u8)
                     } else {
                         rgb[order[j]] as u8
                     };
                 }
                 if width == 4 {
-                    out[3] = if layout.white == White::Zero {
-                        0
-                    } else {
-                        w as u8
-                    };
+                    out[3] = if white == White::Zero { 0 } else { w as u8 };
                 }
             }
         }};
@@ -223,14 +194,14 @@ fn numeric(
             if $values.iter().any(|v| !v.is_finite()) {
                 return Err("nonfinite channel level");
             }
-            crate::artnet_numeric::$transform($values, $output, order, layout.white);
+            crate::color::$transform($values, $output, order, white);
             if crate::convert::$wrap($output, bytes) {
                 return Err("nonfinite channel level after RGBW arithmetic");
             }
         }};
     }
     match input.kind {
-        0 => crate::artnet_numeric::u8(&input.bytes, bytes, order, layout.white),
+        0 => layout.color.apply(&input.bytes, bytes),
         1 => floating!(&input.floats, floats, wrap_f32, f32),
         2 => floating!(&input.doubles, doubles, wrap_f64, f64),
         3 => integers!(&input.signed),
@@ -364,8 +335,7 @@ impl ArtNetEngine {
             pixels_per_device,
             &pre_amble,
             &post_amble,
-            rgb_order,
-            white_mode,
+            Color::new(rgb_order, white_mode).map_err(PyValueError::new_err)?,
         )
         .map_err(PyValueError::new_err)?;
         let mut destination = destination.ipv4("invalid IPv4 destination")?;

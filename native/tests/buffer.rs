@@ -27,18 +27,18 @@ fn atomicity_and_zero_allocations_after_warmup() {
         513,
     )
     .unwrap();
-    banks.floats.fill(1.9);
+    banks.levels.floats.fill(1.9);
     banks.prepare(1).unwrap();
     banks.commit();
     let committed = banks.committed.clone();
     let staging = banks.staging.clone();
-    banks.floats[512] = f32::NAN;
+    banks.levels.floats[512] = f32::NAN;
     assert!(banks.prepare(1).is_err());
     assert_eq!(banks.committed, committed);
     assert_eq!(banks.staging, staging);
-    banks.floats.fill(12.0);
-    banks.bytes.fill(12);
-    banks.doubles.fill(12.0);
+    banks.levels.floats.fill(12.0);
+    banks.levels.bytes.fill(12);
+    banks.levels.doubles.fill(12.0);
     let before = ALLOCATIONS.with(Cell::get);
     for kind in 0..=2 {
         for _ in 0..1000 {
@@ -66,20 +66,20 @@ fn failed_conversion_never_scatters_any_packet() {
                     513,
                 )
                 .unwrap();
-                banks.floats.fill(17.9);
-                banks.doubles.fill(17.9);
+                banks.levels.floats.fill(17.9);
+                banks.levels.doubles.fill(17.9);
                 let staging = banks.staging.clone();
                 let committed = banks.committed.clone();
-                banks.floats[position] = invalid as f32;
-                banks.doubles[position] = invalid;
+                banks.levels.floats[position] = invalid as f32;
+                banks.levels.doubles[position] = invalid;
                 assert!(banks.prepare(kind).is_err());
                 assert_eq!(banks.staging, staging);
                 assert_eq!(banks.committed, committed);
-                banks.floats[position] = -0.5;
-                banks.doubles[position] = -0.5;
+                banks.levels.floats[position] = -0.5;
+                banks.levels.doubles[position] = -0.5;
                 banks.prepare(kind).unwrap();
-                assert_eq!(banks.channels[position], 0);
-                assert_eq!(banks.channels[(position + 1) % 513], 17);
+                assert_eq!(banks.levels.channels[position], 0);
+                assert_eq!(banks.levels.channels[(position + 1) % 513], 17);
             }
         }
     }

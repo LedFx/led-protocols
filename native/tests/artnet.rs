@@ -2,14 +2,14 @@ use super::*;
 use std::hint::black_box;
 #[test]
 fn logical_stride_does_not_include_wire_padding() {
-    let mut l = Layout::new(1, 32765, 1, true, 1, 0, &[], &[], "RGB", "None").unwrap();
+    let mut l = Layout::new(1, 32765, 1, true, 1, 0, &[], &[], Color::RGB).unwrap();
     l.pack(&[11, 22, 33]);
     assert_eq!(l.packets.len(), 3);
     for (i, p) in l.packets.iter().enumerate() {
         assert_eq!(&p[18..], &[(i as u8 + 1) * 11, 0]);
         assert_eq!(u16::from_le_bytes([p[14], p[15]]), 32765 + i as u16);
     }
-    assert!(Layout::new(1, 32766, 1, true, 1, 0, &[], &[], "RGB", "None").is_err());
+    assert!(Layout::new(1, 32766, 1, true, 1, 0, &[], &[], Color::RGB).is_err());
 }
 
 struct Probe {
@@ -35,7 +35,18 @@ impl DatagramTransport for Probe {
     }
 }
 fn state<T: DatagramTransport>(pixels: usize, transport: T) -> State<T> {
-    let layout = Layout::new(pixels, 0, 510, true, 1, 0, &[], &[], "RGB", "Accurate").unwrap();
+    let layout = Layout::new(
+        pixels,
+        0,
+        510,
+        true,
+        1,
+        0,
+        &[],
+        &[],
+        Color::new("RGB", "Accurate").unwrap(),
+    )
+    .unwrap();
     let n = layout.output_count;
     State {
         committed: layout.packets.clone(),
@@ -157,8 +168,7 @@ fn benchmark_artnet_stages() {
                         7,
                         &[255, 128],
                         &[64],
-                        "BRG",
-                        "Accurate",
+                        Color::new("BRG", "Accurate").unwrap(),
                     )
                     .unwrap();
                     s.committed = s.layout.packets.clone();
@@ -223,8 +233,7 @@ fn short_span_layout_preserves_padding_ambles_and_tails() {
                 group,
                 &[255, 128],
                 &[64],
-                "BRG",
-                "Accurate",
+                Color::new("BRG", "Accurate").unwrap(),
             )
             .unwrap();
             let input: Vec<u8> = (0..layout.output_count).map(|i| (i * 71) as u8).collect();
@@ -268,8 +277,7 @@ fn benchmark_short_spans() {
                 group,
                 &[255, 128],
                 &[64],
-                "BRG",
-                "Accurate",
+                Color::new("BRG", "Accurate").unwrap(),
             )
             .unwrap();
             let input = vec![17; layout.output_count];

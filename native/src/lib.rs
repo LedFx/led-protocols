@@ -1,8 +1,8 @@
 //! Native packet engine for the independent ledfx-senders distribution.
 pub mod artnet;
-mod artnet_numeric;
 pub mod buffer;
 mod change_mask;
+pub mod color;
 mod convert;
 pub mod ddp;
 mod destination;
