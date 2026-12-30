@@ -47,6 +47,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Engine>()?;
     module.add_class::<ddp::PacketEngine>()?;
     module.add_class::<artnet::ArtNetEngine>()?;
+    module.add_class::<artnet::ArtNetEnginePart>()?;
     module.add_class::<realtime::StatefulEngine>()?;
     module.add_class::<test_gate::TestLockGate>()?;
     module.add_class::<nanoleaf::NanoleafEngine>()?;

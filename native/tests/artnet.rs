@@ -1,15 +1,19 @@
 use super::*;
+use crate::universes::{scatter, short_copy};
 use std::hint::black_box;
 #[test]
 fn logical_stride_does_not_include_wire_padding() {
-    let mut l = Layout::new(1, 32765, 1, true, 1, 0, &[], &[], Color::RGB).unwrap();
-    l.pack(&[11, 22, 33]);
-    assert_eq!(l.packets.len(), 3);
-    for (i, p) in l.packets.iter().enumerate() {
+    let mut s = State::new(probe(), "127.0.0.1:6454".parse().unwrap(), false);
+    let place = || Placement::new(3, Color::RGB, 0, 0, 1, &[], &[]).unwrap();
+    let part = s.add(32765, 1, true, place()).unwrap();
+    s.universes.fill(part, &[11, 22, 33]);
+    s.send().unwrap();
+    assert_eq!(s.transport.packets.len(), 3);
+    for (i, p) in s.transport.packets.iter().enumerate() {
         assert_eq!(&p[18..], &[(i as u8 + 1) * 11, 0]);
         assert_eq!(u16::from_le_bytes([p[14], p[15]]), 32765 + i as u16);
     }
-    assert!(Layout::new(1, 32766, 1, true, 1, 0, &[], &[], Color::RGB).is_err());
+    assert!(s.add(32766, 1, true, place()).is_err());
 }
 
 struct Probe {
@@ -34,68 +38,59 @@ impl DatagramTransport for Probe {
         self.closed = true;
     }
 }
-fn state<T: DatagramTransport>(pixels: usize, transport: T) -> State<T> {
-    let layout = Layout::new(
-        pixels,
-        0,
-        510,
-        true,
-        1,
-        0,
-        &[],
-        &[],
-        Color::new("RGB", "Accurate").unwrap(),
-    )
-    .unwrap();
-    let n = layout.output_count;
-    State {
-        committed: layout.packets.clone(),
-        sequences: vec![0; layout.packets.len()],
-        sync: false,
-        layout,
-        input: Original {
-            bytes: vec![31; pixels * 3],
-            ..Original::default()
-        },
-        bytes: vec![0; n],
-        floats: vec![0.0; n],
-        doubles: vec![0.0; n],
-        transport,
-        destination: "127.0.0.1:6454".parse().unwrap(),
+fn probe() -> Probe {
+    Probe {
+        prefix: 1024,
+        fail: false,
         closed: false,
-        datagrams: 0,
-        wire_bytes: 0,
-        errors: 0,
-        cleanup_error: None,
+        deadlines: Vec::new(),
+        packets: Vec::new(),
+    }
+}
+fn accurate() -> Color {
+    Color::new("RGB", "Accurate").unwrap()
+}
+/// One part of `pixels` LEDs with white, and its frame.
+fn state<T: DatagramTransport>(pixels: usize, transport: T) -> (State<T>, Frame) {
+    let mut s = State::new(transport, "127.0.0.1:6454".parse().unwrap(), false);
+    let placement = Placement::new(pixels * 3, accurate(), 0, 0, 510, &[], &[]).unwrap();
+    s.add(0, 510, true, placement).unwrap();
+    let mut frame = Frame::new(pixels, accurate());
+    frame.input.bytes = vec![31; pixels * 3];
+    (s, frame)
+}
+fn send<T: DatagramTransport>(s: &mut State<T>, frame: &mut Frame) -> io::Result<()> {
+    assert!(s.universes.fill(0, frame.convert(false).unwrap()));
+    s.send()
+}
+fn sequences<T: DatagramTransport>(s: &mut State<T>) -> Vec<u8> {
+    s.universes.all().iter().map(|u| u.sequence).collect()
+}
+fn committed<T: DatagramTransport>(s: &mut State<T>) -> Vec<Vec<u8>> {
+    s.universes.packets(Bank::Committed).1.to_vec()
+}
+fn discard() -> MemoryTransport {
+    MemoryTransport {
+        capture: false,
+        packets: Vec::new(),
     }
 }
 #[test]
 fn accepted_prefix_sequence_atomic_commit_and_blackout_failure() {
-    let mut s = state(
-        400,
-        Probe {
-            prefix: 2,
-            fail: false,
-            closed: false,
-            deadlines: Vec::new(),
-            packets: Vec::new(),
-        },
-    );
-    assert!(s.send(false).is_err());
-    assert_eq!(
-        (s.sequences.as_slice(), s.datagrams),
-        (&[1, 1, 0, 0][..], 2)
-    );
-    assert_eq!(s.committed[0][21], 0);
+    let (mut s, mut frame) = state(400, probe());
+    s.transport.prefix = 2;
+    assert!(send(&mut s, &mut frame).is_err());
+    assert_eq!((sequences(&mut s), s.datagrams), (vec![1, 1, 0, 0], 2));
+    assert_eq!(committed(&mut s)[0][21], 0);
     s.transport.fail = true;
-    assert!(s.send(false).is_err());
-    assert_eq!(s.sequences, [1, 1, 0, 0]);
+    assert!(send(&mut s, &mut frame).is_err());
+    assert_eq!(sequences(&mut s), [1, 1, 0, 0]);
     s.transport.fail = false;
     s.transport.prefix = 1024;
-    s.send(false).unwrap();
-    assert_eq!(s.sequences, [2, 2, 1, 1]);
-    assert_eq!(s.committed[0][12], 2);
-    assert_eq!(s.committed[0][21], 31);
+    send(&mut s, &mut frame).unwrap();
+    assert_eq!(sequences(&mut s), [2, 2, 1, 1]);
+    assert_eq!(committed(&mut s)[0][12], 2);
+    assert_eq!(committed(&mut s)[0][21], 31);
     s.transport.fail = true;
     s.close(true);
     assert!(s.closed && s.transport.closed && s.cleanup_error.is_some());
@@ -105,47 +100,30 @@ fn accepted_prefix_sequence_atomic_commit_and_blackout_failure() {
 }
 #[test]
 fn an_art_sync_only_follows_a_whole_frame_and_its_failure_fails_the_frame() {
-    let mut s = state(
-        400,
-        Probe {
-            prefix: 2,
-            fail: false,
-            closed: false,
-            deadlines: Vec::new(),
-            packets: Vec::new(),
-        },
-    );
+    let (mut s, mut frame) = state(400, probe());
     s.sync = true;
-    assert!(s.send(false).is_err());
+    s.transport.prefix = 2;
+    assert!(send(&mut s, &mut frame).is_err());
     assert!(s.transport.packets.iter().all(|p| p != ART_SYNC));
     s.transport.prefix = 1024;
-    s.send(false).unwrap();
+    send(&mut s, &mut frame).unwrap();
     assert_eq!(s.transport.packets.last().unwrap(), ART_SYNC);
     let deadlines = &s.transport.deadlines;
     assert_eq!(
         deadlines[deadlines.len() - 2],
         deadlines[deadlines.len() - 1]
     );
-    let committed = s.committed.clone();
-    s.input.bytes.fill(9);
+    let before = committed(&mut s);
+    frame.input.bytes.fill(9);
     s.transport.fail = true;
     assert!(s.send_sync(Instant::now()).is_err());
-    assert!(s.send(false).is_err());
-    assert_eq!(s.committed, committed);
+    assert!(send(&mut s, &mut frame).is_err());
+    assert_eq!(committed(&mut s), before);
 }
 #[test]
 fn frame_and_cleanup_each_use_one_total_budget() {
-    let mut s = state(
-        140_000,
-        Probe {
-            prefix: 1024,
-            fail: false,
-            closed: false,
-            deadlines: Vec::new(),
-            packets: Vec::new(),
-        },
-    );
-    s.send(false).unwrap();
+    let (mut s, mut frame) = state(140_000, probe());
+    send(&mut s, &mut frame).unwrap();
     assert_eq!(s.transport.deadlines.len(), 2);
     assert_eq!(s.transport.deadlines[0], s.transport.deadlines[1]);
     s.close(true);
@@ -153,26 +131,25 @@ fn frame_and_cleanup_each_use_one_total_budget() {
     assert_eq!(s.transport.deadlines[2], s.transport.deadlines[3]);
     assert!(s.transport.deadlines[2] > s.transport.deadlines[0]);
     assert!(
-        s.transport.packets[s.layout.packets.len()..]
+        s.transport.packets[s.transport.packets.len() / 2..]
             .iter()
             .all(|p| p[18..].iter().all(|b| *b == 0))
     );
 }
 #[test]
 fn warm_native_transform_and_pack_allocate_nothing() {
-    let mut s = state(
-        50_000,
-        MemoryTransport {
-            capture: false,
-            packets: Vec::new(),
-        },
-    );
-    s.input.kind = 2;
-    s.input.doubles = vec![3.5; 150_000];
-    s.send(false).unwrap();
+    let (mut s, mut frame) = state(50_000, discard());
+    frame.input.kind = 2;
+    frame.input.doubles = vec![3.5; 150_000];
+    // A second part, in the last universe, never has a new frame.
+    let last = (200_000 - 1) / 510;
+    let idle = Placement::new(3, Color::RGB, 0, 400, 510, &[], &[]).unwrap();
+    let idle = s.add(last, 510, true, idle).unwrap();
+    s.universes.fill(idle, &[7; 3]);
+    send(&mut s, &mut frame).unwrap();
     let before = crate::buffer::test_allocation_count();
     for _ in 0..10 {
-        s.send(false).unwrap();
+        send(&mut s, &mut frame).unwrap();
     }
     assert_eq!(crate::buffer::test_allocation_count(), before);
 }
@@ -182,54 +159,38 @@ fn benchmark_artnet_stages() {
     use std::hint::black_box;
     for pixels in [170, 50_000] {
         for kind in [0, 1, 2] {
-            let mut s = state(
-                pixels,
-                MemoryTransport {
-                    capture: false,
-                    packets: Vec::new(),
-                },
-            );
-            s.input.kind = kind;
-            s.input.floats = vec![37.75; pixels * 3];
-            s.input.doubles = vec![37.75; pixels * 3];
             for grouped in [false, true] {
+                let (mut s, mut frame) = state(pixels, discard());
                 if grouped {
-                    s.layout = Layout::new(
-                        pixels,
-                        0,
-                        512,
-                        true,
-                        9,
-                        7,
-                        &[255, 128],
-                        &[64],
-                        Color::new("BRG", "Accurate").unwrap(),
-                    )
-                    .unwrap();
-                    s.committed = s.layout.packets.clone();
+                    s.universes.remove(0);
+                    let color = Color::new("BRG", "Accurate").unwrap();
+                    let (before, after) = (&[255, 128], &[64]);
+                    let place = Placement::new(pixels * 3, color, 7, 8, 512, before, after);
+                    s.add(0, 512, true, place.unwrap()).unwrap();
+                    frame = Frame::new(pixels, color);
                 }
+                let part = usize::from(grouped);
+                frame.input.kind = kind;
+                frame.input.bytes = vec![31; pixels * 3];
+                frame.input.floats = vec![37.75; pixels * 3];
+                frame.input.doubles = vec![37.75; pixels * 3];
                 let n = if pixels == 170 { 20000 } else { 200 };
                 for trial in 0..5 {
                     let start = Instant::now();
                     for _ in 0..n {
-                        numeric(
-                            black_box(&s.input),
-                            &s.layout,
-                            black_box(&mut s.bytes),
-                            &mut s.floats,
-                            &mut s.doubles,
-                        )
-                        .unwrap();
+                        black_box(black_box(&mut frame).convert(false).unwrap());
                     }
                     let numeric_ns = start.elapsed().as_nanos() / n;
+                    let bytes = frame.convert(false).unwrap();
                     let start = Instant::now();
                     for _ in 0..n {
-                        s.layout.pack(black_box(&s.bytes));
+                        s.universes.fill(part, black_box(bytes));
                     }
                     let pack_ns = start.elapsed().as_nanos() / n;
                     let start = Instant::now();
                     for _ in 0..n {
-                        s.send(false).unwrap();
+                        s.universes.fill(part, frame.convert(false).unwrap());
+                        s.send().unwrap();
                     }
                     println!(
                         "artnet-stage grouped={grouped} pixels={pixels} kind={kind} trial={trial} numeric_ns={numeric_ns} pack_ns={pack_ns} discard_ns={}",
@@ -241,60 +202,28 @@ fn benchmark_artnet_stages() {
     }
 }
 
-#[test]
-fn short_copy_matches_every_length_and_unaligned_offset() {
-    for n in 0..=512 {
-        for offset in 0..32 {
-            let input: Vec<u8> = (0..n + offset).map(|i| (i * 79) as u8).collect();
-            let mut actual = vec![0xa5; n + offset + 8];
-            let mut expected = actual.clone();
-            expected[offset..offset + n].copy_from_slice(&input[offset..]);
-            short_copy(&mut actual[offset..offset + n], &input[offset..]);
-            assert_eq!(actual, expected, "n={n} offset={offset}");
-        }
-    }
+/// Spans of whole groups, and packets with room for them.
+fn grouped(pixels: usize, start: usize, size: usize, group: usize) -> (Placement, Vec<Vec<u8>>) {
+    let color = Color::new("BRG", "Accurate").unwrap();
+    let (before, after) = (&[255, 128], &[64]);
+    let place = Placement::new(pixels * 3, color, group, start, size, before, after).unwrap();
+    let packets = templates(0, place.universes, size, true);
+    (place, packets)
 }
 
 #[test]
-fn short_span_layout_preserves_padding_ambles_and_tails() {
+fn short_spans_go_where_the_others_go() {
     for group in [0, 1, 3, 7, 8, 9, 10, 11, 16, 64, 170] {
-        for start in [1, 9, 512] {
-            let mut layout = Layout::new(
-                1013,
-                0,
-                511,
-                true,
-                start,
-                group,
-                &[255, 128],
-                &[64],
-                Color::new("BRG", "Accurate").unwrap(),
-            )
-            .unwrap();
-            let input: Vec<u8> = (0..layout.output_count).map(|i| (i * 71) as u8).collect();
-            layout.pack_reference(&input);
-            let expected = layout.packets.clone();
-            // Reset channel spans only; headers, ambles and wire padding stay.
-            for &(packet, slot, _, n) in &layout.spans {
-                layout.packets[packet][slot..slot + n].fill(0);
-            }
-            pack_short_spans(&mut layout, &input);
-            assert_eq!(layout.packets, expected);
-            for &(packet, slot, _, n) in &layout.spans {
-                layout.packets[packet][slot..slot + n].fill(0);
-            }
-            layout.pack(&input);
-            assert_eq!(layout.packets, expected);
+        for start in [0, 8, 511] {
+            let (place, mut expected) = grouped(1013, start, 511, group);
+            let mut actual = expected.clone();
+            let input: Vec<u8> = (0..1013 * 4).map(|i| (i * 71) as u8).collect();
+            scatter(&mut expected, LEVELS, &place.spans, &input, |to, from| {
+                to.copy_from_slice(from)
+            });
+            scatter(&mut actual, LEVELS, &place.spans, &input, short_copy);
+            assert_eq!(actual, expected);
         }
-    }
-}
-
-fn pack_short_spans(layout: &mut Layout, input: &[u8]) {
-    for &(packet, slot, source, n) in &layout.spans {
-        short_copy(
-            &mut layout.packets[packet][slot..slot + n],
-            &input[source..source + n],
-        );
     }
 }
 
@@ -303,19 +232,8 @@ fn pack_short_spans(layout: &mut Layout, input: &[u8]) {
 fn benchmark_short_spans() {
     for pixels in [170, 50000] {
         for group in [0, 1, 3, 7, 8, 9, 10, 11, 16, 64, 170] {
-            let mut layout = Layout::new(
-                pixels,
-                0,
-                512,
-                true,
-                9,
-                group,
-                &[255, 128],
-                &[64],
-                Color::new("BRG", "Accurate").unwrap(),
-            )
-            .unwrap();
-            let input = vec![17; layout.output_count];
+            let (place, mut packets) = grouped(pixels, 8, 512, group);
+            let input = vec![17; pixels * 4];
             let loops = if pixels == 170 { 10000 } else { 500 };
             for trial in 0..7 {
                 for candidate in if trial % 2 == 0 {
@@ -325,12 +243,15 @@ fn benchmark_short_spans() {
                 } {
                     let began = Instant::now();
                     for _ in 0..loops {
+                        let input = black_box(&input);
                         if candidate {
-                            pack_short_spans(&mut layout, black_box(&input));
+                            scatter(&mut packets, LEVELS, &place.spans, input, short_copy);
                         } else {
-                            layout.pack_reference(black_box(&input));
+                            scatter(&mut packets, LEVELS, &place.spans, input, |to, from| {
+                                to.copy_from_slice(from)
+                            });
                         }
-                        black_box(&layout.packets);
+                        black_box(&packets);
                     }
                     println!(
                         "short-span pixels={pixels} group={group} trial={trial} candidate={candidate} ns={}",

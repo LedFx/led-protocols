@@ -2,7 +2,7 @@
 
 __version__ = "0.9.2"
 
-from ledfx_senders.artnet import ArtNetSender
+from ledfx_senders.artnet import ArtNetSender, SharedArtNetSender
 from ledfx_senders.ddp import DDPSender
 from ledfx_senders.e131 import E131Sender
 from ledfx_senders.frames import Frame
@@ -11,11 +11,13 @@ from ledfx_senders.lifx import LifxSender
 from ledfx_senders.nanoleaf import NanoleafSender
 from ledfx_senders.opc import OPCSender
 from ledfx_senders.osc import OSCSender
+from ledfx_senders.sharing import ChannelsTaken, UniverseSettingsDiffer
 from ledfx_senders.twinkly import TwinklySender
 from ledfx_senders.udp_realtime import UDPRealtimeSender
 
 __all__ = [
     "ArtNetSender",
+    "ChannelsTaken",
     "DDPSender",
     "E131Sender",
     "Frame",
@@ -24,6 +26,8 @@ __all__ = [
     "NanoleafSender",
     "OPCSender",
     "OSCSender",
+    "SharedArtNetSender",
     "TwinklySender",
     "UDPRealtimeSender",
+    "UniverseSettingsDiffer",
 ]

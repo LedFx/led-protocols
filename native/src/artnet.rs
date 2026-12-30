@@ -1,4 +1,5 @@
-//! Cached logical ArtDmx layout; wire padding never changes the logical stride.
+//! Art-Net: ArtDmx packets of universes that several parts can share, and ArtSync.
+//! Wire padding never changes the logical stride.
 use crate::{
     color::{Color, White},
     destination::SocketDestination,
@@ -7,6 +8,7 @@ use crate::{
     transport::{
         Datagram, DatagramTransport, Destinations, MemoryTransport, SocketTransport, os_error,
     },
+    universes::{Bank, Placement, Universe, Universes},
 };
 use pyo3::{
     exceptions::{PyOSError, PyRuntimeError, PyValueError},
@@ -17,159 +19,72 @@ use pyo3::{
 use std::{
     io,
     net::SocketAddrV4,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-pub(crate) struct Layout {
-    packets: Vec<Vec<u8>>,
-    spans: Vec<(usize, usize, usize, usize)>,
-    short_spans: bool,
-    color: Color,
-    output_count: usize,
-}
-impl Layout {
-    #[allow(clippy::too_many_arguments)]
-    fn new(
-        pixels: usize,
-        universe: usize,
-        size: usize,
-        even: bool,
-        start: usize,
-        group: usize,
-        pre: &[u8],
-        post: &[u8],
-        color: Color,
-    ) -> Result<Self, &'static str> {
-        if pixels == 0
-            || pixels > 32768 * 512
-            || universe >= 32768
-            || !(1..=512).contains(&size)
-            || !(1..=512).contains(&start)
-        {
-            return Err("invalid Art-Net layout or exceeds universe 32767");
-        }
-        let channels = color.channels();
-        let group = if group == 0 || group > pixels {
-            pixels
-        } else {
-            group
-        };
-        let groups = pixels / group;
-        let group_channels = group * channels;
-        let group_size = pre
-            .len()
-            .checked_add(group_channels)
-            .and_then(|v| v.checked_add(post.len()))
-            .ok_or("Art-Net layout overflow")?;
-        let total = group_size
-            .checked_mul(groups)
-            .and_then(|v| v.checked_add(start - 1))
-            .ok_or("Art-Net layout overflow")?;
-        let universes = total.div_ceil(size);
-        if universes > 32768 - universe {
-            return Err("Art-Net channel layout exceeds universe 32767");
-        }
-        let wire = (size + usize::from(even && size % 2 == 1)).max(2);
-        let mut packets = Vec::with_capacity(universes);
-        for i in 0..universes {
-            let mut p = vec![0; 18 + wire];
+/// Where the levels begin in an ArtDmx packet.
+const LEVELS: usize = 18;
+
+/// One packet without levels for each universe from `first` on. A packet has at least
+/// two channels, and with `even` an even number of them.
+fn templates(first: usize, count: usize, size: usize, even: bool) -> Vec<Vec<u8>> {
+    let wire = (size + usize::from(even && size % 2 == 1)).max(2);
+    (first..first + count)
+        .map(|universe| {
+            let mut p = vec![0; LEVELS + wire];
             p[..12].copy_from_slice(b"Art-Net\0\x00\x50\x00\x0e");
-            p[14..16].copy_from_slice(&((universe + i) as u16).to_le_bytes());
+            p[14..16].copy_from_slice(&(universe as u16).to_le_bytes());
             p[16..18].copy_from_slice(&(wire as u16).to_be_bytes());
-            packets.push(p);
-        }
-        let mut spans = Vec::new();
-        let mut logical = start - 1;
-        for g in 0..groups {
-            for &b in pre {
-                packets[logical / size][18 + logical % size] = b;
-                logical += 1;
-            }
-            let mut input = g * group_channels;
-            let end = input + group_channels;
-            while input < end {
-                let n = (size - logical % size).min(end - input);
-                spans.push((logical / size, 18 + logical % size, input, n));
-                input += n;
-                logical += n;
-            }
-            for &b in post {
-                packets[logical / size][18 + logical % size] = b;
-                logical += 1;
-            }
-        }
-        Ok(Self {
-            packets,
-            spans,
-            short_spans: cfg!(all(
-                target_arch = "x86_64",
-                any(
-                    target_os = "linux",
-                    target_os = "windows",
-                    target_os = "macos"
-                )
-            )) && group_channels <= 32,
-            color,
-            output_count: pixels * channels,
+            p
         })
-    }
-    fn pack(&mut self, bytes: &[u8]) {
-        if self.short_spans {
-            for &(packet, slot, input, n) in &self.spans {
-                short_copy(
-                    &mut self.packets[packet][slot..slot + n],
-                    &bytes[input..input + n],
-                );
-            }
-        } else {
-            self.pack_reference(bytes);
-        }
-    }
-    fn pack_reference(&mut self, bytes: &[u8]) {
-        for &(packet, slot, input, n) in &self.spans {
-            self.packets[packet][slot..slot + n].copy_from_slice(&bytes[input..input + n]);
-        }
-    }
+        .collect()
 }
 
-#[inline]
-fn short_copy(output: &mut [u8], input: &[u8]) {
-    let n = output.len();
-    assert_eq!(n, input.len());
-    match n {
-        0 => {}
-        1 => output[0] = input[0],
-        2 => output.copy_from_slice(input),
-        3 => {
-            output[..2].copy_from_slice(&input[..2]);
-            output[2] = input[2];
+/// One frame: the caller's levels as they came, and the bytes to send.
+struct Frame {
+    color: Color,
+    input: Original,
+    bytes: Vec<u8>,
+    floats: Vec<f32>,
+    doubles: Vec<f64>,
+}
+impl Frame {
+    fn new(pixels: usize, color: Color) -> Self {
+        let count = pixels * color.channels();
+        Self {
+            color,
+            input: Original::default(),
+            bytes: vec![0; count],
+            floats: vec![0.0; count],
+            doubles: vec![0.0; count],
         }
-        4..=7 => {
-            output[..4].copy_from_slice(&input[..4]);
-            output[n - 4..].copy_from_slice(&input[n - 4..]);
+    }
+    /// The bytes to send. `ready` says that the input is in color order, with white.
+    fn convert(&mut self, ready: bool) -> Result<&[u8], &'static str> {
+        if ready || (self.input.kind == 0 && self.color == Color::RGB) {
+            return Ok(&self.input.bytes);
         }
-        8..=15 => {
-            output[..8].copy_from_slice(&input[..8]);
-            output[n - 8..].copy_from_slice(&input[n - 8..]);
-        }
-        16..=32 => {
-            output[..16].copy_from_slice(&input[..16]);
-            output[n - 16..].copy_from_slice(&input[n - 16..]);
-        }
-        _ => output.copy_from_slice(input),
+        numeric(
+            &self.input,
+            self.color,
+            &mut self.bytes,
+            &mut self.floats,
+            &mut self.doubles,
+        )?;
+        Ok(&self.bytes)
     }
 }
 
 fn numeric(
     input: &Original,
-    layout: &Layout,
+    color: Color,
     bytes: &mut [u8],
     floats: &mut [f32],
     doubles: &mut [f64],
 ) -> Result<(), &'static str> {
-    let Color { order, white } = layout.color;
-    let width = layout.color.channels();
+    let Color { order, white } = color;
+    let width = color.channels();
     macro_rules! integers {
         ($values:expr) => {{
             for (rgb, out) in $values.chunks_exact(3).zip(bytes.chunks_exact_mut(width)) {
@@ -201,7 +116,7 @@ fn numeric(
         }};
     }
     match input.kind {
-        0 => layout.color.apply(&input.bytes, bytes),
+        0 => color.apply(&input.bytes, bytes),
         1 => floating!(&input.floats, floats, wrap_f32, f32),
         2 => floating!(&input.doubles, doubles, wrap_f64, f64),
         3 => integers!(&input.signed),
@@ -221,17 +136,11 @@ fn next_sequence(sequence: u8) -> u8 {
 }
 
 struct State<T: DatagramTransport> {
-    layout: Layout,
-    input: Original,
-    bytes: Vec<u8>,
-    floats: Vec<f32>,
-    doubles: Vec<f64>,
-    committed: Vec<Vec<u8>>,
+    /// The `sequence` of a universe is the number it was last sent with, or 0. Receivers
+    /// look for late packets in one universe at a time, so each has its own.
+    universes: Universes,
     transport: T,
     destination: SocketAddrV4,
-    /// The number each universe was last sent with, or 0. Receivers look for late
-    /// packets in one universe at a time, so each has its own.
-    sequences: Vec<u8>,
     sync: bool,
     closed: bool,
     datagrams: u64,
@@ -240,55 +149,82 @@ struct State<T: DatagramTransport> {
     cleanup_error: Option<String>,
 }
 impl<T: DatagramTransport> State<T> {
-    fn send(&mut self, converted: bool) -> io::Result<()> {
-        if converted {
-            self.bytes.copy_from_slice(&self.input.bytes);
-        } else {
-            numeric(
-                &self.input,
-                &self.layout,
-                &mut self.bytes,
-                &mut self.floats,
-                &mut self.doubles,
-            )
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    fn new(transport: T, destination: SocketAddrV4, sync: bool) -> Self {
+        Self {
+            universes: Universes::new(LEVELS),
+            transport,
+            destination,
+            sync,
+            closed: false,
+            datagrams: 0,
+            wire_bytes: 0,
+            errors: 0,
+            cleanup_error: None,
         }
-        self.layout.pack(&self.bytes);
-        self.transmit()?;
-        for (out, packet) in self.committed.iter_mut().zip(&self.layout.packets) {
-            out.copy_from_slice(packet);
+    }
+    fn add(
+        &mut self,
+        universe: usize,
+        universe_size: usize,
+        even: bool,
+        placement: Placement,
+    ) -> Result<usize, &'static str> {
+        let count = placement.universes;
+        if universe + count > 32768 {
+            return Err("Art-Net channel layout exceeds universe 32767");
         }
+        self.universes.add(
+            universe as u16,
+            placement,
+            templates(universe, count, universe_size, even),
+            &vec![self.destination; count],
+        )
+    }
+    /// Send one picture of all parts. One without a new frame shows its last.
+    fn send(&mut self) -> io::Result<()> {
+        self.universes.stage();
+        self.transmit(Bank::Staging, Universe::live)?;
+        self.universes.commit();
         Ok(())
     }
-    fn transmit(&mut self) -> io::Result<()> {
-        for (p, &sequence) in self.layout.packets.iter_mut().zip(&self.sequences) {
-            p[12] = next_sequence(sequence);
-        }
+    /// Send the packets of the universes that `which` picks, and then an ArtSync if it
+    /// is on.
+    fn transmit(&mut self, bank: Bank, which: impl Fn(&Universe) -> bool) -> io::Result<()> {
         let deadline = Instant::now() + Duration::from_millis(200);
-        for (chunk, sequences) in self
-            .layout
-            .packets
-            .chunks(1024)
-            .zip(self.sequences.chunks_mut(1024))
-        {
-            let mut descriptors: [Datagram<'_>; 1024] = std::array::from_fn(|_| Datagram {
+        let (universes, packets) = self.universes.packets(bank);
+        for (universe, p) in universes.iter().zip(packets.iter_mut()) {
+            p[12] = next_sequence(universe.sequence);
+        }
+        let mut picked = false;
+        let mut next = 0;
+        while next < packets.len() {
+            let mut indices = [0usize; 1024];
+            let mut datagrams: [Datagram<'_>; 1024] = std::array::from_fn(|_| Datagram {
                 bytes: &[],
                 destination: self.destination,
             });
-            for (d, p) in descriptors.iter_mut().zip(chunk) {
-                d.bytes = p;
+            let mut count = 0;
+            while next < packets.len() && count < 1024 {
+                if which(&universes[next]) {
+                    indices[count] = next;
+                    datagrams[count].bytes = &packets[next];
+                    count += 1;
+                }
+                next += 1;
             }
-            match self
-                .transport
-                .send_batch(&descriptors[..chunk.len()], deadline)
-            {
+            if count == 0 {
+                continue;
+            }
+            picked = true;
+            match self.transport.send_batch(&datagrams[..count], deadline) {
                 Ok(n) => {
-                    for (sequence, p) in sequences.iter_mut().zip(&chunk[..n]) {
-                        *sequence = p[12];
+                    for &i in &indices[..n] {
+                        universes[i].sequence = packets[i][12];
+                        universes[i].used = true;
+                        self.wire_bytes += packets[i].len() as u64;
                     }
                     self.datagrams += n as u64;
-                    self.wire_bytes += chunk[..n].iter().map(|p| p.len() as u64).sum::<u64>();
-                    if n != chunk.len() {
+                    if n != count {
                         self.errors += 1;
                         return Err(io::Error::new(io::ErrorKind::TimedOut, "partial UDP frame"));
                     }
@@ -299,7 +235,7 @@ impl<T: DatagramTransport> State<T> {
                 }
             }
         }
-        if self.sync {
+        if self.sync && picked {
             self.send_sync(deadline)?;
         }
         Ok(())
@@ -323,15 +259,31 @@ impl<T: DatagramTransport> State<T> {
             }
         }
     }
+    /// Take a part out. Its channels go dark at once; the others keep the picture that
+    /// went out last.
+    fn remove(&mut self, part: usize) {
+        let Some(numbers) = self.universes.remove(part) else {
+            return;
+        };
+        if self.closed {
+            return;
+        }
+        let of_part = |u: &Universe| u.used && numbers.contains(&usize::from(u.number));
+        self.cleanup_error = self
+            .transmit(Bank::Committed, of_part)
+            .err()
+            .map(|e| e.to_string());
+        for universe in self.universes.all() {
+            universe.used &= universe.live();
+        }
+    }
     fn close(&mut self, blackout: bool) {
         if self.closed {
             return;
         }
         if blackout {
-            for p in &mut self.layout.packets {
-                p[18..].fill(0);
-            }
-            if let Err(e) = self.transmit() {
+            self.universes.clear();
+            if let Err(e) = self.transmit(Bank::Staging, Universe::taken) {
                 self.cleanup_error = Some(e.to_string());
             }
         }
@@ -339,48 +291,101 @@ impl<T: DatagramTransport> State<T> {
         self.closed = true;
     }
 }
+/// One Art-Net output: a socket, and the universes that its parts share.
 #[pyclass]
 pub struct ArtNetEngine {
-    inner: Mutex<State<Transport>>,
+    inner: Arc<Mutex<State<Transport>>>,
+}
+/// The channels of one light in the universes of an `ArtNetEngine`.
+#[pyclass]
+pub struct ArtNetEnginePart {
+    output: Arc<Mutex<State<Transport>>>,
+    part: usize,
+    frame: Mutex<Frame>,
+    /// Channels in a frame of red, green and blue, and in one to send.
     count: usize,
-    output_count: usize,
+    sent_count: usize,
+}
+#[pymethods]
+impl ArtNetEnginePart {
+    /// Put a frame into the next picture. Sends nothing.
+    fn fill(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<()> {
+        self.put(py, frame, kind, |_| Ok(()))
+    }
+    /// Put a frame into the next picture and send that, with no other call in between.
+    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<()> {
+        self.put(py, frame, kind, |state| state.send().map_err(os_error))
+    }
+    /// Take the part out: its channels go dark at once.
+    fn remove(&self, py: Python<'_>) -> PyResult<()> {
+        let mut state = self
+            .output
+            .lock_py_attached(py)
+            .map_err(|_| PyOSError::new_err("engine lock poisoned"))?;
+        let state = &mut *state;
+        py.detach(|| state.remove(self.part));
+        Ok(())
+    }
+}
+impl ArtNetEnginePart {
+    fn put(
+        &self,
+        py: Python<'_>,
+        frame: &Bound<'_, PyAny>,
+        kind: u8,
+        then: impl FnOnce(&mut State<Transport>) -> PyResult<()> + Send,
+    ) -> PyResult<()> {
+        // Kind 6 is checked post-arithmetic u8 normalization for rare float formats.
+        if kind > 4 && kind != 6 {
+            return Err(PyValueError::new_err("invalid Art-Net numeric kind"));
+        }
+        let ready = kind == 6;
+        let view = PyMemoryView::from(frame)?;
+        let result = {
+            let mut frame = self
+                .frame
+                .lock_py_attached(py)
+                .map_err(|_| PyOSError::new_err("part lock poisoned"))?;
+            let (kind, count) = if ready {
+                (0, self.sent_count)
+            } else {
+                (kind, self.count)
+            };
+            frame.input.snapshot(py, &view, kind, count)?;
+            let frame = &mut *frame;
+            py.detach(|| {
+                // Only the part is locked for the conversion, so the others go on.
+                let bytes = frame.convert(ready).map_err(PyValueError::new_err)?;
+                let mut state = self
+                    .output
+                    .lock()
+                    .map_err(|_| PyOSError::new_err("engine lock poisoned"))?;
+                if state.closed {
+                    return Err(PyRuntimeError::new_err("sender closed"));
+                }
+                if !state.universes.fill(self.part, bytes) {
+                    return Err(PyRuntimeError::new_err("part removed"));
+                }
+                then(&mut state)
+            })
+        };
+        drop(view);
+        result
+    }
 }
 #[pymethods]
 impl ArtNetEngine {
     #[new]
-    #[pyo3(signature=(pixels,destination,universe,packet_size,even_packet_size,dmx_start_address,pixels_per_device,pre_amble,post_amble,rgb_order,white_mode,broadcast,mode="socket",backend="batched",batch_size=64,override_destination=None,sync=false))]
-    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature=(destination,broadcast,sync=false,mode="socket",backend="batched",batch_size=64,override_destination=None))]
     fn new(
-        pixels: usize,
         destination: SocketDestination,
-        universe: usize,
-        packet_size: usize,
-        even_packet_size: bool,
-        dmx_start_address: usize,
-        pixels_per_device: usize,
-        pre_amble: Vec<u8>,
-        post_amble: Vec<u8>,
-        rgb_order: &str,
-        white_mode: &str,
         broadcast: bool,
+        sync: bool,
         mode: &str,
         backend: &str,
         batch_size: usize,
         override_destination: Option<SocketDestination>,
-        sync: bool,
     ) -> PyResult<Self> {
-        let layout = Layout::new(
-            pixels,
-            universe,
-            packet_size,
-            even_packet_size,
-            dmx_start_address,
-            pixels_per_device,
-            &pre_amble,
-            &post_amble,
-            Color::new(rgb_order, white_mode).map_err(PyValueError::new_err)?,
-        )
-        .map_err(PyValueError::new_err)?;
         let mut destination = destination.ipv4("invalid IPv4 destination")?;
         if let Some(address) = override_destination {
             destination = address.ipv4("invalid override")?;
@@ -413,64 +418,78 @@ impl ArtNetEngine {
             }),
             _ => return Err(PyValueError::new_err("invalid transport mode")),
         };
-        let n = layout.output_count;
         Ok(Self {
-            count: pixels * 3,
-            output_count: n,
-            inner: Mutex::new(State {
-                committed: layout.packets.clone(),
-                sequences: vec![0; layout.packets.len()],
-                sync,
-                layout,
-                input: Original::default(),
-                bytes: vec![0; n],
-                floats: vec![0.0; n],
-                doubles: vec![0.0; n],
-                transport,
-                destination,
-                closed: false,
-                datagrams: 0,
-                wire_bytes: 0,
-                errors: 0,
-                cleanup_error: None,
-            }),
+            inner: Arc::new(Mutex::new(State::new(transport, destination, sync))),
         })
     }
-    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<()> {
-        // Kind 6 is checked post-arithmetic u8 normalization for rare float formats.
-        if kind > 4 && kind != 6 {
-            return Err(PyValueError::new_err("invalid Art-Net numeric kind"));
+    /// Add a part. The caller has checked that no other part has its channels.
+    #[allow(clippy::too_many_arguments)]
+    fn add(
+        &self,
+        py: Python<'_>,
+        pixels: usize,
+        universe: usize,
+        packet_size: usize,
+        even_packet_size: bool,
+        dmx_start_address: usize,
+        pixels_per_device: usize,
+        pre_amble: Vec<u8>,
+        post_amble: Vec<u8>,
+        rgb_order: &str,
+        white_mode: &str,
+    ) -> PyResult<ArtNetEnginePart> {
+        if pixels == 0
+            || pixels > 32768 * 512
+            || universe >= 32768
+            || !(1..=512).contains(&dmx_start_address)
+        {
+            return Err(PyValueError::new_err(
+                "invalid Art-Net layout or exceeds universe 32767",
+            ));
         }
-        let view = PyMemoryView::from(frame)?;
+        let color = Color::new(rgb_order, white_mode).map_err(PyValueError::new_err)?;
+        let placement = Placement::new(
+            pixels * 3,
+            color,
+            pixels_per_device,
+            dmx_start_address - 1,
+            packet_size,
+            &pre_amble,
+            &post_amble,
+        )
+        .map_err(PyValueError::new_err)?;
+        let mut state = self
+            .inner
+            .lock_py_attached(py)
+            .map_err(|_| PyOSError::new_err("engine lock poisoned"))?;
+        if state.closed {
+            return Err(PyRuntimeError::new_err("sender closed"));
+        }
+        let part = state
+            .add(universe, packet_size, even_packet_size, placement)
+            .map_err(PyValueError::new_err)?;
+        Ok(ArtNetEnginePart {
+            output: Arc::clone(&self.inner),
+            part,
+            count: pixels * 3,
+            sent_count: pixels * color.channels(),
+            frame: Mutex::new(Frame::new(pixels, color)),
+        })
+    }
+    /// Send one picture of all parts.
+    fn send(&self, py: Python<'_>) -> PyResult<()> {
         let result = {
-            let mut s = self
+            let mut state = self
                 .inner
                 .lock_py_attached(py)
                 .map_err(|_| PyOSError::new_err("engine lock poisoned"))?;
-            if s.closed {
+            if state.closed {
                 return Err(PyRuntimeError::new_err("sender closed"));
             }
-            s.input.snapshot(
-                py,
-                &view,
-                if kind == 6 { 0 } else { kind },
-                if kind == 6 {
-                    self.output_count
-                } else {
-                    self.count
-                },
-            )?;
-            let s = &mut *s;
-            py.detach(|| s.send(kind == 6))
+            let state = &mut *state;
+            py.detach(|| state.send())
         };
-        drop(view);
-        result.map_err(|e| {
-            if e.kind() == io::ErrorKind::InvalidInput {
-                PyValueError::new_err(e.to_string())
-            } else {
-                os_error(e)
-            }
-        })
+        result.map_err(os_error)
     }
     #[pyo3(signature=(blackout=true))]
     fn close(&self, py: Python<'_>, blackout: bool) -> PyResult<()> {
@@ -582,8 +601,10 @@ impl ArtNetEngine {
             .inner
             .lock_py_attached(py)
             .map_err(|_| PyOSError::new_err("engine lock poisoned"))?
-            .committed
-            .clone();
+            .universes
+            .packets(Bank::Committed)
+            .1
+            .to_vec();
         Ok(packets
             .iter()
             .map(|p| PyBytes::new(py, p).unbind())

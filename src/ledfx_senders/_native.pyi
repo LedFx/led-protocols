@@ -139,11 +139,32 @@ class StatefulEngine:
     def committed_copy(self) -> list[bytes]: ...
     def transport_info(self) -> tuple[str, int, int, int]: ...
 
+class ArtNetEnginePart:
+    def fill(self, frame: object, kind: int) -> None:
+        """Put a frame into the next picture. Sends nothing."""
+    def send(self, frame: object, kind: int) -> None:
+        """Fill, and send the picture with no other call in between.
+
+        Raises ConnectionRefusedError when the receiver's port is closed, and
+        OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
+        cannot be reached. A broadcast reports neither.
+        """
+    def remove(self) -> None: ...
+
 class ArtNetEngine:
     def __init__(
         self,
-        pixels: int,
         destination: SocketDestination,
+        broadcast: bool,
+        sync: bool = False,
+        mode: str = "socket",
+        backend: str = "batched",
+        batch_size: int = 64,
+        override_destination: SocketDestination | None = None,
+    ) -> None: ...
+    def add(
+        self,
+        pixels: int,
         universe: int,
         packet_size: int,
         even_packet_size: bool,
@@ -153,15 +174,9 @@ class ArtNetEngine:
         post_amble: bytes,
         rgb_order: str,
         white_mode: str,
-        broadcast: bool,
-        mode: str = "socket",
-        backend: str = "batched",
-        batch_size: int = 64,
-        override_destination: SocketDestination | None = None,
-        sync: bool = False,
-    ) -> None: ...
-    def send(self, frame: object, kind: int) -> None:
-        """Send one frame.
+    ) -> ArtNetEnginePart: ...
+    def send(self) -> None:
+        """Send one picture of all parts.
 
         Raises ConnectionRefusedError when the receiver's port is closed, and
         OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
