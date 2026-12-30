@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.2](https://github.com/LedFx/ledfx-senders/compare/v0.9.1...v0.9.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* make the Linux wheels several times smaller ([#78](https://github.com/LedFx/ledfx-senders/issues/78)) ([efd956f](https://github.com/LedFx/ledfx-senders/commit/efd956fc6f67dc3b86ba7dfc282f9f9c656966b0))
+
 ## [0.9.1](https://github.com/LedFx/ledfx-senders/compare/v0.9.0...v0.9.1) (2026-12-26)
 
 
