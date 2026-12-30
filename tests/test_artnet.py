@@ -113,7 +113,7 @@ def test_logical_stride_separate_from_wire_padding(size: int, even: bool) -> Non
     packets = [decode(p) for p, _ in s._engine.captures()]
     wire = max(2, size + (size % 2 if even else 0))
     for i, (address, sequence, payload) in enumerate(packets):
-        assert (address, sequence) == (254 + i, i)
+        assert (address, sequence) == (254 + i, 1)
         chunk = frame.tobytes()[i * size : (i + 1) * size]
         assert payload == chunk + bytes(wire - len(chunk))
 
@@ -138,11 +138,21 @@ def test_groups_offset_ambles_drop_incomplete_tail() -> None:
     assert all(p[5:] == b"\0" for p in packets)
 
 
-def test_sequence_wrap_and_full_blackout() -> None:
+def test_a_universe_counts_its_packets_from_1_to_255() -> None:
+    s = sender(400)
+    for _ in range(257):
+        s.send(bytes(1200))
+    s.close()
+    receipts = [decode(p) for p, _ in s._engine.captures()]
+    for universe in (254, 255, 256):
+        numbers = [number for address, number, _ in receipts if address == universe]
+        # 0 would say that the packet has no number.
+        assert numbers == [*range(1, 256), 1, 2, 3]
+
+
+def test_every_configured_universe_gets_a_blackout() -> None:
     s = sender(86, packet_size=1)
     s.send(np.ones((86, 3), dtype=np.uint8))
-    receipts = [decode(p) for p, _ in s._engine.captures()]
-    assert [x[1] for x in receipts] == [i % 256 for i in range(258)]
     s.close()
     receipts = [decode(p) for p, _ in s._engine.captures()]
     assert len(receipts) == 516
@@ -371,7 +381,7 @@ def test_small_layouts_have_drained_exact_loopback_receipts(
         wire = max(2, size + (size % 2 if even else 0))
         for index in range(count):
             address, sequence, payload = decode(receiver.recvfrom(65535)[0])
-            assert (address, sequence) == (254 + index, index)
+            assert (address, sequence) == (254 + index, 1)
             chunk = frame[index * size : (index + 1) * size]
             assert payload == chunk + bytes(wire - len(chunk))
         s.close(False)

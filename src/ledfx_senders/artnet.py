@@ -16,7 +16,8 @@ class ArtNetSender:
     """Cached ArtDmx layout, original-dtype RGBW, and synchronous bounded UDP.
 
     Logical packet_size is independent of wire padding. Odd lengths with
-    even_packet_size=False and sequences 0..255 retain legacy compatibility.
+    even_packet_size=False retain legacy compatibility. The packets of a universe are
+    numbered from 1 to 255.
     Float conversion follows deterministic wrap AFTER original-dtype arithmetic:
     finite [-2**31, 2**31) truncates modulo256; other finite values become zero.
     Nonfinite inputs/results reject atomically. Callers must not mutate input

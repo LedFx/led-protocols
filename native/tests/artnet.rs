@@ -50,6 +50,7 @@ fn state<T: DatagramTransport>(pixels: usize, transport: T) -> State<T> {
     let n = layout.output_count;
     State {
         committed: layout.packets.clone(),
+        sequences: vec![0; layout.packets.len()],
         layout,
         input: Original {
             bytes: vec![31; pixels * 3],
@@ -60,7 +61,6 @@ fn state<T: DatagramTransport>(pixels: usize, transport: T) -> State<T> {
         doubles: vec![0.0; n],
         transport,
         destination: "127.0.0.1:6454".parse().unwrap(),
-        sequence: 0,
         closed: false,
         datagrams: 0,
         wire_bytes: 0,
@@ -81,14 +81,18 @@ fn accepted_prefix_sequence_atomic_commit_and_blackout_failure() {
         },
     );
     assert!(s.send(false).is_err());
-    assert_eq!((s.sequence, s.datagrams), (2, 2));
+    assert_eq!(
+        (s.sequences.as_slice(), s.datagrams),
+        (&[1, 1, 0, 0][..], 2)
+    );
     assert_eq!(s.committed[0][21], 0);
     s.transport.fail = true;
     assert!(s.send(false).is_err());
-    assert_eq!(s.sequence, 2);
+    assert_eq!(s.sequences, [1, 1, 0, 0]);
     s.transport.fail = false;
     s.transport.prefix = 1024;
     s.send(false).unwrap();
+    assert_eq!(s.sequences, [2, 2, 1, 1]);
     assert_eq!(s.committed[0][12], 2);
     assert_eq!(s.committed[0][21], 31);
     s.transport.fail = true;

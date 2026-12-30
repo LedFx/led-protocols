@@ -433,9 +433,8 @@ The logical universe stride remains `packet_size` (1–512). Wire payloads have 
 minimum of two bytes and round up to even when requested; added bytes are zero,
 never borrowed from the next logical universe. This repairs the former size-1
 and odd-plus-even cases that silently submitted mismatched buffers to the legacy
-library. Odd payload lengths with `even_packet_size=False` and the original
-0–255 packet sequence cycle remain compatibility modes, not a claim of strict
-Art-Net conformance. Addresses cover the full 15-bit range; the entire span must
+library. Odd payload lengths with `even_packet_size=False` remain a compatibility
+mode, not a claim of strict Art-Net conformance. Addresses cover the full 15-bit range; the entire span must
 fit. Start offset precedes the whole layout, ambles repeat per complete device
 group, and an incomplete final group is omitted. All input channels are validated.
 
@@ -447,6 +446,11 @@ atomically. This defines previously platform-dependent out-of-range NumPy casts.
 Bool Accurate subtraction raises TypeError. Common formats use native arithmetic;
 float16 and longdouble use bulk NumPy arithmetic at original precision followed
 by deterministic byte normalization. Byte order conversion preserves float width.
+
+The packets of a universe are numbered from 1 to 255, then from 1 again: 0 would say
+that a packet has no number. Each universe has numbers of its own, because a receiver
+looks for late packets in one universe at a time. Up to 0.9.1 all universes shared one
+count, from 0 to 255.
 
 A send has one 200ms transport deadline. Accepted packets advance sequence;
 unsent packets do not, and only a complete frame replaces committed state.

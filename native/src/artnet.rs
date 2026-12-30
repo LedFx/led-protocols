@@ -210,6 +210,12 @@ fn numeric(
     }
     Ok(())
 }
+/// The sequence numbers of a universe go from 1 to 255, as 0 says that a packet has
+/// none.
+fn next_sequence(sequence: u8) -> u8 {
+    sequence.checked_add(1).unwrap_or(1)
+}
+
 struct State<T: DatagramTransport> {
     layout: Layout,
     input: Original,
@@ -219,7 +225,9 @@ struct State<T: DatagramTransport> {
     committed: Vec<Vec<u8>>,
     transport: T,
     destination: SocketAddrV4,
-    sequence: u8,
+    /// The number each universe was last sent with, or 0. Receivers look for late
+    /// packets in one universe at a time, so each has its own.
+    sequences: Vec<u8>,
     closed: bool,
     datagrams: u64,
     wire_bytes: u64,
@@ -248,11 +256,16 @@ impl<T: DatagramTransport> State<T> {
         Ok(())
     }
     fn transmit(&mut self) -> io::Result<()> {
-        for (i, p) in self.layout.packets.iter_mut().enumerate() {
-            p[12] = self.sequence.wrapping_add(i as u8);
+        for (p, &sequence) in self.layout.packets.iter_mut().zip(&self.sequences) {
+            p[12] = next_sequence(sequence);
         }
         let deadline = Instant::now() + Duration::from_millis(200);
-        for chunk in self.layout.packets.chunks(1024) {
+        for (chunk, sequences) in self
+            .layout
+            .packets
+            .chunks(1024)
+            .zip(self.sequences.chunks_mut(1024))
+        {
             let mut descriptors: [Datagram<'_>; 1024] = std::array::from_fn(|_| Datagram {
                 bytes: &[],
                 destination: self.destination,
@@ -265,7 +278,9 @@ impl<T: DatagramTransport> State<T> {
                 .send_batch(&descriptors[..chunk.len()], deadline)
             {
                 Ok(n) => {
-                    self.sequence = self.sequence.wrapping_add(n as u8);
+                    for (sequence, p) in sequences.iter_mut().zip(&chunk[..n]) {
+                        *sequence = p[12];
+                    }
                     self.datagrams += n as u64;
                     self.wire_bytes += chunk[..n].iter().map(|p| p.len() as u64).sum::<u64>();
                     if n != chunk.len() {
@@ -376,6 +391,7 @@ impl ArtNetEngine {
             output_count: n,
             inner: Mutex::new(State {
                 committed: layout.packets.clone(),
+                sequences: vec![0; layout.packets.len()],
                 layout,
                 input: Original::default(),
                 bytes: vec![0; n],
@@ -383,7 +399,6 @@ impl ArtNetEngine {
                 doubles: vec![0.0; n],
                 transport,
                 destination,
-                sequence: 0,
                 closed: false,
                 datagrams: 0,
                 wire_bytes: 0,
