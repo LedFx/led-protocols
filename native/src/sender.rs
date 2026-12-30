@@ -1,8 +1,8 @@
 //! One synchronous state machine for recording, discard and real UDP backends.
-use crate::buffer::Banks;
 use crate::transport::{
     Datagram, DatagramTransport, Destinations, MemoryTransport, SocketTransport, os_error,
 };
+use crate::universes::{Bank, Universe, Universes};
 use pyo3::{PyResult, exceptions::PyValueError};
 use std::{
     io,
@@ -55,21 +55,11 @@ impl DatagramTransport for Transport {
         }
     }
 }
-/// The one unicast receiver every universe goes to, or None for multicast.
-pub fn unicast_receiver(destinations: &[SocketAddrV4]) -> Option<SocketAddrV4> {
-    match destinations.first() {
-        Some(&receiver)
-            if !receiver.ip().is_multicast() && destinations.iter().all(|&d| d == receiver) =>
-        {
-            Some(receiver)
-        }
-        _ => None,
-    }
-}
-
 /// The sync packet's Synchronization Address, two bytes in network order.
 const SYNC_ADDRESS: usize = 45;
 const E131_PORT: u16 = 5568;
+/// Where the levels begin in a data packet.
+const LEVELS: usize = 126;
 
 /// Where a frame's sync packet goes. A unicast sender sends it to its receiver,
 /// after the data and on the same connected socket, so a host with no route to
@@ -78,30 +68,22 @@ const E131_PORT: u16 = 5568;
 /// Synchronization Address's group; one sent to the receiver itself is not
 /// such a packet. A multicast sender sends it to the group of the universe the
 /// sync packet names, 239.255.<high byte>.<low byte>.
-fn sync_destination(
-    destinations: &[SocketAddrV4],
-    sync: &[u8],
-    override_destination: Option<SocketAddrV4>,
-) -> SocketAddrV4 {
-    if let Some(receiver) = override_destination.or_else(|| unicast_receiver(destinations)) {
-        return receiver;
-    }
-    let [high, low] = [sync[SYNC_ADDRESS], sync[SYNC_ADDRESS + 1]];
-    SocketAddrV4::new(Ipv4Addr::new(239, 255, high, low), E131_PORT)
+fn sync_destination(receiver: Option<SocketAddrV4>, sync: &[u8]) -> SocketAddrV4 {
+    receiver.unwrap_or_else(|| {
+        let [high, low] = [sync[SYNC_ADDRESS], sync[SYNC_ADDRESS + 1]];
+        SocketAddrV4::new(Ipv4Addr::new(239, 255, high, low), E131_PORT)
+    })
 }
 pub struct Sender<T: DatagramTransport> {
-    pub banks: Banks,
+    pub universes: Universes,
     pub transport: T,
     pub closed: bool,
-    destinations: Vec<SocketAddrV4>,
     sync_destination: SocketAddrV4,
     discovery_destination: SocketAddrV4,
     sync: Vec<u8>,
+    /// The packets that name the universes of all parts.
     discovery: Vec<Vec<u8>>,
-    sequences: Vec<u8>,
     sync_sequence: u8,
-    used: Vec<bool>,
-    committed: bool,
     native_clock: Box<dyn Fn() -> Instant + Send>,
     last_data: Option<f64>,
     last_discovery: Option<f64>,
@@ -111,42 +93,31 @@ pub struct Sender<T: DatagramTransport> {
     pub cleanup_error: Option<String>,
 }
 impl<T: DatagramTransport> Sender<T> {
+    /// To one receiver, or with None to the multicast groups. All goes to
+    /// `override_destination` if there is one.
     pub fn new(
-        banks: Banks,
         transport: T,
-        destinations: Vec<SocketAddrV4>,
+        receiver: Option<SocketAddrV4>,
         sync: Vec<u8>,
-        discovery: Vec<Vec<u8>>,
         override_destination: Option<SocketAddrV4>,
     ) -> io::Result<Self> {
-        if destinations.len() != banks.committed.len()
-            || sync.len() != 49
-            || discovery.is_empty()
-            || discovery.len() > 128
-            || discovery.iter().any(|p| p.len() < 120)
-        {
+        if sync.len() != 49 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "invalid sender templates",
+                "invalid sync template",
             ));
         }
-        let n = destinations.len();
-        let sync_destination = sync_destination(&destinations, &sync, override_destination);
         Ok(Self {
             native_clock: Box::new(Instant::now),
-            banks,
+            universes: Universes::new(LEVELS),
             transport,
             closed: false,
-            destinations,
-            sync_destination,
+            sync_destination: sync_destination(override_destination.or(receiver), &sync),
             discovery_destination: override_destination
                 .unwrap_or_else(|| "239.255.250.214:5568".parse().unwrap()),
             sync,
-            discovery,
-            sequences: vec![0; n],
+            discovery: Vec::new(),
             sync_sequence: 0,
-            used: vec![false; n],
-            committed: false,
             last_data: None,
             last_discovery: None,
             datagrams: 0,
@@ -155,14 +126,26 @@ impl<T: DatagramTransport> Sender<T> {
             cleanup_error: None,
         })
     }
-    fn transmit(&mut self, staging: bool, termination: bool, deadline: Instant) -> io::Result<()> {
-        let packets = if staging {
-            &mut self.banks.staging
-        } else {
-            &mut self.banks.committed
-        };
-        for (i, p) in packets.iter_mut().enumerate() {
-            p[111] = self.sequences[i];
+    pub fn set_discovery(&mut self, discovery: Vec<Vec<u8>>) -> Result<(), &'static str> {
+        if discovery.is_empty() || discovery.len() > 128 || discovery.iter().any(|p| p.len() < 120)
+        {
+            return Err("invalid discovery packets");
+        }
+        self.discovery = discovery;
+        Ok(())
+    }
+    /// Send the packets of the universes that `which` picks, and then a sync packet,
+    /// unless they end their streams.
+    fn transmit(
+        &mut self,
+        bank: Bank,
+        termination: bool,
+        deadline: Instant,
+        which: impl Fn(&Universe) -> bool,
+    ) -> io::Result<()> {
+        let (universes, packets) = self.universes.packets(bank);
+        for (universe, p) in universes.iter().zip(packets.iter_mut()) {
+            p[111] = universe.sequence;
             p[112] = if termination { 0x40 } else { 0 };
         }
         // Bounded stack descriptors avoid per-frame heap allocation. Each
@@ -178,13 +161,13 @@ impl<T: DatagramTransport> Sender<T> {
             while next < packets.len() && count < 1024 {
                 let i = next;
                 next += 1;
-                if (termination || self.closed) && !self.used[i] {
+                if !which(&universes[i]) {
                     continue;
                 }
                 indices[count] = i;
                 datagrams[count] = Datagram {
                     bytes: &packets[i],
-                    destination: self.destinations[i],
+                    destination: universes[i].destination,
                 };
                 count += 1;
             }
@@ -205,8 +188,8 @@ impl<T: DatagramTransport> Sender<T> {
                         {
                             self.datagrams += 1;
                             self.bytes += d.bytes.len() as u64;
-                            self.sequences[i] = self.sequences[i].wrapping_add(1);
-                            self.used[i] = true;
+                            universes[i].sequence = universes[i].sequence.wrapping_add(1);
+                            universes[i].used = true;
                         }
                         offset += n;
                     }
@@ -322,32 +305,50 @@ impl<T: DatagramTransport> Sender<T> {
         }
         Ok(())
     }
-    pub fn send_prepared(&mut self, kind: u8, now: f64) -> io::Result<()> {
-        if self.closed {
-            return Err(io::Error::new(io::ErrorKind::NotConnected, "sender closed"));
+    /// Send one picture of all parts. One without a new frame shows its last.
+    pub fn send(&mut self, now: f64) -> io::Result<()> {
+        // Also what a remove() that failed could not turn dark.
+        let sending = |u: &Universe| u.live() || u.left();
+        if !self.universes.all().iter().any(sending) {
+            return Ok(());
         }
-        self.banks
-            .prepare(kind)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        self.universes.stage();
         let deadline = (self.native_clock)() + Duration::from_millis(200);
-        self.transmit(true, false, deadline)?;
-        self.banks.commit();
-        self.committed = true;
+        self.transmit(Bank::Staging, false, deadline, sending)?;
+        self.universes.commit();
         self.last_data = Some(now);
+        self.end_left(deadline);
         Ok(())
     }
     pub fn service(&mut self, now: f64) -> io::Result<()> {
         // Maintenance never advertises or refreshes an uninitialized source.
-        if self.closed || !self.committed {
+        let sending = |u: &Universe| u.used && u.whole();
+        if self.closed || !self.universes.all().iter().any(sending) {
             return Ok(());
         }
         let deadline = (self.native_clock)() + Duration::from_millis(200);
         self.announce(now, deadline);
-        if self.committed && self.last_data.is_some_and(|last| now - last >= 0.8) {
-            self.transmit(false, false, deadline)?;
+        if self.last_data.is_none_or(|last| now - last >= 0.8) {
+            self.transmit(Bank::Committed, false, deadline, sending)?;
             self.last_data = Some(now);
+            self.end_left(deadline);
         }
         Ok(())
+    }
+    /// Take a part out. Its channels go dark at once; the others keep the picture that
+    /// went out last. A universe without another part ends its stream. If that fails, it
+    /// gives the error, and the next send or refresh does it.
+    pub fn remove(&mut self, part: usize) -> Option<String> {
+        let numbers = self.universes.remove(part)?;
+        let dark = |u: &Universe| u.left() || u.used && numbers.contains(&usize::from(u.number));
+        if self.closed || !self.universes.all().iter().any(dark) {
+            return None;
+        }
+        let deadline = (self.native_clock)() + Duration::from_secs(1);
+        self.transmit(Bank::Committed, false, deadline, dark)
+            .and_then(|()| self.end(deadline, Universe::left))
+            .err()
+            .map(|e| e.to_string())
     }
     pub fn close(&mut self, blackout: bool, _now: f64) {
         if self.closed {
@@ -355,30 +356,44 @@ impl<T: DatagramTransport> Sender<T> {
         }
         self.closed = true;
         let deadline = (self.native_clock)() + Duration::from_secs(1);
-        if self.used.iter().any(|&u| u) {
-            if blackout {
-                for p in &mut self.banks.committed {
-                    p[126..].fill(0);
-                }
-                if let Err(e) = self.transmit(false, false, deadline) {
-                    self.cleanup_error = Some(e.to_string());
-                }
+        let used = |u: &Universe| u.used;
+        let mut result = Ok(());
+        if blackout && self.universes.all().iter().any(used) {
+            self.universes.clear();
+            result = self.transmit(Bank::Committed, false, deadline, used);
+        }
+        let ended = self.end(deadline, used);
+        self.cleanup_error = result.and(ended).err().map(|e| e.to_string());
+        self.transport.close();
+    }
+    /// End the streams of the universes whose last part is gone, after they went dark.
+    /// It isn't frame data, so a failure is counted, not raised: they stay `left`, and
+    /// the next picture tries it again.
+    fn end_left(&mut self, deadline: Instant) {
+        let _ = self.end(deadline, Universe::left);
+    }
+    /// End the streams of the universes that `which` picks. Gives the first error.
+    fn end(&mut self, deadline: Instant, which: impl Fn(&Universe) -> bool) -> io::Result<()> {
+        let mut result = Ok(());
+        if !self.universes.all().iter().any(&which) {
+            return result;
+        }
+        for _ in 0..3 {
+            if (self.native_clock)() >= deadline {
+                let late = io::Error::new(io::ErrorKind::TimedOut, "shutdown deadline");
+                result = result.and(Err(late));
+                break;
             }
-            for _ in 0..3 {
-                if (self.native_clock)() >= deadline {
-                    if self.cleanup_error.is_none() {
-                        self.cleanup_error = Some("shutdown deadline".to_owned());
-                    }
-                    break;
-                }
-                if let Err(e) = self.transmit(false, true, deadline)
-                    && self.cleanup_error.is_none()
-                {
-                    self.cleanup_error = Some(e.to_string());
+            result = result.and(self.transmit(Bank::Committed, true, deadline, &which));
+        }
+        if result.is_ok() {
+            for universe in self.universes.all() {
+                if which(universe) {
+                    universe.used = false;
                 }
             }
         }
-        self.transport.close();
+        result
     }
 }
 

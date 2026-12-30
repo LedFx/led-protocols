@@ -229,7 +229,7 @@ class Exporter:
     def __release_buffer__(self, view):
         sender._engine.counters()
         events.append('release')
-try:sender._engine.send(Exporter(), 2 if failure=='numeric' else 0)
+try:sender._part.send(Exporter(), 2 if failure=='numeric' else 0)
 except (ValueError,RuntimeError,BufferError):pass
 else:raise AssertionError('invalid accepted')
 assert events==['export','release'],events
@@ -340,7 +340,7 @@ def test_direct_engine_checks_buffer_kind_and_size() -> None:
     s = sender(1)
     for frame, kind in [(bytes(2), 0), (bytes(3), 2), (bytes(3), 5), (bytes(2), 6)]:
         with pytest.raises((ValueError, BufferError)):
-            s._engine.send(frame, kind)
+            s._part.send(frame, kind)
     assert not s._engine.captures()
 
 

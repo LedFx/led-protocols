@@ -23,7 +23,7 @@ own shape, numeric validation and conversion rules.
 
 Import sender classes from the package root: `ArtNetSender`, `DDPSender`,
 `E131Sender`, `LifxSender`, `NanoleafSender`, `OPCSender`, `OSCSender`,
-`TwinklySender`, and `UDPRealtimeSender`. Each implementation lives in its
+`SharedArtNetSender`, `SharedE131Sender`, `TwinklySender`, and `UDPRealtimeSender`. Each implementation lives in its
 protocol module: `artnet`, `ddp`, `e131`, `lifx`, `nanoleaf`, `opc`, `osc`, `twinkly`, or `udp_realtime`. Shared frame typing lives in
 `frames`; private helpers hold shared sender mechanics and scalar validation.
 The former `packet_senders` module retains compatibility exports for its five
@@ -95,7 +95,12 @@ and passes it to `E131Sender(layout, destinations, *, source_name, ...)`. Its ow
 `E131Destinations.broadcast(destination, port=5568)` and `E131Destinations.multicast()`
 make the same checks, and a group address is refused however one is built.
 
-`ChannelLayout` counts channels, not RGB pixels. `send` owns a snapshot before
+`ChannelLayout` counts channels, not RGB pixels. After its count, `universe`,
+`universe_size` and `channel_offset`, it takes `pixels_per_device`, `pre_amble`,
+`post_amble`, `rgb_order` and `white_mode`, which mean what they do for
+[Art-Net](#art-net). With an order, white LEDs or groups the count has to be three
+channels for each LED. Levels become bytes first, and the white comes out of these
+bytes. `send` owns a snapshot before
 native conversion and submission. Callers must not mutate an input while its
 snapshot is being taken. Call `service` regularly for idle refresh and discovery.
 `close` is idempotent and sends protocol termination for used universes.
@@ -313,6 +318,8 @@ as `C R TTT SSS`: type 3 is RGBW, type 1 RGB, and size 3 is eight bits. WLED cal
 two `DDP_TYPE_RGBW32` and `DDP_TYPE_RGB24`. Levels become bytes first, as described
 below, and the white comes out of these bytes. A receiver that knows no RGBW reads
 them as RGB, so its colors run into each other: choose white only for one that does.
+WLED reads RGBW over DDP from version 0.14 on. Older ones, such as 0.13.3, always read
+three channels for each LED.
 
 Each sender owns its UDP socket and synchronously sends a complete frame under a
 single 200 ms socket deadline. DDP uses 1440-byte payload chunks, a final PUSH,
@@ -468,6 +475,49 @@ cleanup budget to clear **every** configured universe, including ambles and
 padding. It always closes after partial/failed cleanup; diagnostics are retained.
 Repeated close is harmless and subsequent sends fail. Waiting for an in-flight
 send plus cleanup can therefore exceed 200ms. `close(False)` omits blackout.
+
+### Several lights in the same universes
+
+Two senders can't share a universe: each of their packets has all channels of it, so
+each would turn the other's lights dark. `SharedArtNetSender` and `SharedE131Sender`
+are one sender for several lights, each with channels of its own:
+
+```python
+from ledfx_senders import SharedArtNetSender
+from ledfx_senders.artnet import ArtNetLayout
+
+sender = SharedArtNetSender(destination="192.0.2.10", sync=True)
+spots = sender.add(ArtNetLayout(pixel_count=8, packet_size=512, white_mode="Accurate"))
+strip = sender.add(ArtNetLayout(pixel_count=300, packet_size=512, dmx_start_address=33))
+
+spots.fill(bytes(24))
+strip.fill(bytes(900))
+sender.send()  # one picture, with one packet for each universe
+
+strip.remove()
+sender.close()
+```
+
+For sACN it is `SharedE131Sender(E131Destinations.multicast(), source_name="example")`,
+and its `add` takes a `ChannelLayout` and a `priority`.
+
+- `fill` puts a frame into the next picture, and `send` sends that. A light without a
+  new frame shows its last one, and one that never had a frame shows nothing.
+- A light writes only into its own channels. `add` raises `ChannelsTaken` if another
+  light has some of them. The error names a universe, the other light's channels there
+  (`first` to `last`, counted from 1) and its `layout`.
+- Lights in the same universe need the same size for it, for Art-Net the same
+  `even_packet_size`, and for sACN the same priority. Otherwise `add` raises
+  `UniverseSettingsDiffer`.
+- `remove` turns only that light dark, at once. The others show their last picture once
+  more. In sACN, a universe without another light ends its stream. If this can't go out,
+  it is logged, and the next `send` does it.
+- Lights come and go while the sender stays: sequence numbers go on, and so does the
+  sACN CID.
+
+`ledfx_senders.sharing` can tell the same without a sender: `check_can_share(layout,
+other)` raises these errors, and `channels_in(layout, universe)` gives the channels that
+a light has in a universe.
 
 ## Hue Entertainment sender
 

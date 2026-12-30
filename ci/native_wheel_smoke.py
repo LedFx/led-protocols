@@ -22,28 +22,41 @@ from ledfx_senders import _native as _e131
 from ledfx_senders import e131_packet
 
 
-def arguments() -> tuple[
-    list[bytes], list[tuple[int, int, int, int]], int, list[str], bytes, list[bytes]
-]:
+def open_engine(
+    mode: str,
+    backend: str = "batched",
+    override_destination: str | None = None,
+) -> tuple[_e131.Engine, _e131.EnginePart]:
+    """An engine, and a part with the first three channels of universe 1."""
     cid = bytes(range(16))
-    return (
-        [
-            bytes(
-                e131_packet.data_template(
-                    1,
-                    cid=cid,
-                    source_name="wheel-smoke",
-                    priority=100,
-                    sync_universe=63999,
-                )
-            )
-        ],
-        [(0, 0, 0, 3)],
-        3,
-        ["239.255.0.1:5568"],
+    engine = _e131.Engine._test_engine(
+        None,
         bytes(e131_packet.sync_template(cid=cid, sync_universe=63999)),
-        list(e131_packet.discovery_packets((1,), cid=cid, source_name="wheel-smoke")),
+        False,
+        mode,
+        backend,
+        64,
+        override_destination,
     )
+    template = e131_packet.data_template(
+        1, cid=cid, source_name="wheel-smoke", priority=100, sync_universe=63999
+    )
+    discovery = e131_packet.discovery_packets((1,), cid=cid, source_name="wheel-smoke")
+    part = engine.add(
+        1,
+        [bytes(template)],
+        ["239.255.0.1:5568"],
+        list(discovery),
+        3,
+        "RGB",
+        "None",
+        0,
+        0,
+        510,
+        b"",
+        b"",
+    )
+    return engine, part
 
 
 def receive(
@@ -82,15 +95,13 @@ def exercise(
         else:
             receiver.bind(("127.0.0.1", 0))
             override = f"127.0.0.1:{receiver.getsockname()[1]}"
-        engine = _e131.Engine._test_engine(
-            *arguments(), "socket", backend, 64, override
-        )
+        engine, part = open_engine("socket", backend, override)
         # Always set before send/service/close, including sync and discovery.
         engine._test_loopback_multicast()
         try:
             now = time.monotonic()
             for frame in (bytes([12, 13, 14]), array.array("d", [21.9, 22.1, 23.0])):
-                engine.send(frame, now)
+                part.send(frame, now)
                 expected = bytes(int(value) for value in frame)
                 packet = receive(receiver, 638, 126, expected)
                 assert packet[129:] == bytes(509)
@@ -106,7 +117,7 @@ def exercise(
         assert engine.cleanup_error() is None
         engine.close(False, time.monotonic())
         try:
-            engine.send(b"\0\0\0", time.monotonic())
+            part.send(b"\0\0\0", time.monotonic())
         except RuntimeError:
             pass
         else:
@@ -152,7 +163,7 @@ def concurrency() -> None:
     """Shared-engine send/service/close races, without datagram callbacks."""
     faulthandler.dump_traceback_later(30, exit=True)
     try:
-        engine = _e131.Engine._test_engine(*arguments(), "capture")
+        engine, part = open_engine("capture")
         failures = []
         barrier = threading.Barrier(5)
 
@@ -167,7 +178,7 @@ def concurrency() -> None:
                             else:
                                 engine.service(time.monotonic())
                         else:
-                            engine.send(bytes([index + 1] * 3), time.monotonic())
+                            part.send(bytes([index + 1] * 3), time.monotonic())
                     except RuntimeError:
                         if not closing or not engine.closed:
                             raise

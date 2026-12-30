@@ -90,12 +90,8 @@ UDP_SENDERS: dict[str, Constructor] = {
 # an (IPv4Address | IPv6Address, port) pair.
 NATIVE_ENGINES: dict[str, Constructor] = {
     "Engine": lambda destination: _native.Engine(
-        [],
-        [],
-        0,
-        [destination],  # type: ignore[arg-type]
-        b"",
-        [],
+        destination,  # type: ignore[arg-type]
+        bytes(49),
     ),
     "PacketEngine": lambda destination: _native.PacketEngine(
         "ddp",
@@ -116,19 +112,9 @@ NATIVE_ENGINES: dict[str, Constructor] = {
         "capture",
     ),
     "ArtNetEngine": lambda destination: _native.ArtNetEngine(
-        1,
         destination,  # type: ignore[arg-type]
-        0,
-        510,
-        True,
-        1,
-        0,
-        b"",
-        b"",
-        "RGB",
-        "None",
         False,
-        "capture",
+        mode="capture",
     ),
     "NanoleafEngine": lambda destination: _native.NanoleafEngine(
         destination,  # type: ignore[arg-type]

@@ -145,7 +145,7 @@ def test_concurrent_direct_native_send_service_close() -> None:
         barrier.wait()
         for i in range(100):
             try:
-                sender._engine.send(bytes(50000), i * 0.01)
+                sender._part.send(bytes(50000), i * 0.01)
                 if i == 10:
                     started.set()
             except RuntimeError:
@@ -269,7 +269,7 @@ def test_buffer_protocol_reentrancy_under_subprocess_watchdog(
             sender = E131Sender._test_sender(ChannelLayout(3), E131Destinations.multicast(), source_name='test',
                                            mode='capture')
             native = sender._engine
-            def update(frame): native.send(frame, 0.0)
+            def update(frame): sender._part.send(frame, 0.0)
             def inspect(): return native.closed
         else:
             native = PacketBanks(ChannelLayout(3)).native
@@ -344,7 +344,7 @@ def test_buffer_release_reentrancy_on_native_errors(
             sender = E131Sender._test_sender(ChannelLayout(3), E131Destinations.multicast(), source_name='test',
                                            mode='capture')
             native = sender._engine
-            def update(frame): native.send(frame, 0.0)
+            def update(frame): sender._part.send(frame, 0.0)
             def inspect(): return native.closed
             if failure == 'closed': native.close(False, 0.0)
         else:
@@ -396,10 +396,10 @@ def test_contended_native_calls_allow_python_progress(operation: str) -> None:
     sender = make_sender()
     engine = sender._engine
     frame = bytes([4, 5, 6])
-    engine.send(frame, 0.0)
+    sender._part.send(frame, 0.0)
     before = engine.counters()
     calls = {
-        "send": lambda: engine.send(frame, 0.1),
+        "send": lambda: sender._part.send(frame, 0.1),
         "service": lambda: engine.service(1.0),
         "close": lambda: engine.close(False, 1.0),
     }

@@ -23,36 +23,69 @@ class PacketBanks:
     def snapshot(self, staging: bool = False) -> tuple[bytes, ...]: ...
     def capacities(self) -> list[int]: ...
 
+def channel_spans(
+    count: int,
+    rgb_order: str,
+    white_mode: str,
+    pixels_per_device: int,
+    channel_offset: int,
+    universe_size: int,
+    pre_amble: bytes,
+    post_amble: bytes,
+) -> list[Span]: ...
+
+class EnginePart:
+    def fill(self, frame: object) -> None:
+        """Put a frame into the next picture. Sends nothing."""
+    def send(self, frame: object, now: float) -> None:
+        """Fill, and send the picture with no other call in between.
+
+        Raises ConnectionRefusedError when a unicast receiver's port is closed,
+        and OSError with errno EHOSTUNREACH or ENETUNREACH when its host or
+        network cannot be reached. Multicast reports neither. A multicast sync
+        that cannot go out is counted in counters(), not raised.
+        """
+
+    def remove(self, discovery: Sequence[bytes]) -> str | None:
+        """Take the part out. Gives the error if its channels can't go dark yet."""
+
 class Engine:
     def __init__(
         self,
-        templates: Sequence[bytes],
-        spans: Sequence[Span],
-        count: int,
-        destinations: Sequence[SocketDestination],
+        destination: SocketDestination | None,
         sync: bytes,
-        discovery: Sequence[bytes],
         broadcast: bool = False,
     ) -> None: ...
     @staticmethod
     def _test_engine(
-        templates: Sequence[bytes],
-        spans: Sequence[Span],
-        count: int,
-        destinations: Sequence[SocketDestination],
+        destination: SocketDestination | None,
         sync: bytes,
-        discovery: Sequence[bytes],
+        broadcast: bool,
         mode: str,
         backend: str = "batched",
         batch_size: int = 64,
         override_destination: SocketDestination | None = None,
-        broadcast: bool = False,
     ) -> Engine: ...
+    def add(
+        self,
+        universe: int,
+        templates: Sequence[bytes],
+        destinations: Sequence[SocketDestination],
+        discovery: Sequence[bytes],
+        count: int,
+        rgb_order: str,
+        white_mode: str,
+        pixels_per_device: int,
+        channel_offset: int,
+        universe_size: int,
+        pre_amble: bytes,
+        post_amble: bytes,
+    ) -> EnginePart: ...
     def _test_broadcast(self) -> bool: ...
     def _test_hold_lock(self, gate: _TestLockGate) -> None: ...
     def _test_loopback_multicast(self) -> None: ...
-    def send(self, frame: object, now: float) -> None:
-        """Send one frame and a sync packet.
+    def send(self, now: float) -> None:
+        """Send one picture of all parts and a sync packet.
 
         Raises ConnectionRefusedError when a unicast receiver's port is closed,
         and OSError with errno EHOSTUNREACH or ENETUNREACH when its host or
@@ -139,11 +172,33 @@ class StatefulEngine:
     def committed_copy(self) -> list[bytes]: ...
     def transport_info(self) -> tuple[str, int, int, int]: ...
 
+class ArtNetEnginePart:
+    def fill(self, frame: object, kind: int) -> None:
+        """Put a frame into the next picture. Sends nothing."""
+    def send(self, frame: object, kind: int) -> None:
+        """Fill, and send the picture with no other call in between.
+
+        Raises ConnectionRefusedError when the receiver's port is closed, and
+        OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
+        cannot be reached. A broadcast reports neither.
+        """
+    def remove(self) -> str | None:
+        """Take the part out. Gives the error if its channels can't go dark yet."""
+
 class ArtNetEngine:
     def __init__(
         self,
-        pixels: int,
         destination: SocketDestination,
+        broadcast: bool,
+        sync: bool = False,
+        mode: str = "socket",
+        backend: str = "batched",
+        batch_size: int = 64,
+        override_destination: SocketDestination | None = None,
+    ) -> None: ...
+    def add(
+        self,
+        pixels: int,
         universe: int,
         packet_size: int,
         even_packet_size: bool,
@@ -153,15 +208,9 @@ class ArtNetEngine:
         post_amble: bytes,
         rgb_order: str,
         white_mode: str,
-        broadcast: bool,
-        mode: str = "socket",
-        backend: str = "batched",
-        batch_size: int = 64,
-        override_destination: SocketDestination | None = None,
-        sync: bool = False,
-    ) -> None: ...
-    def send(self, frame: object, kind: int) -> None:
-        """Send one frame.
+    ) -> ArtNetEnginePart: ...
+    def send(self) -> None:
+        """Send one picture of all parts.
 
         Raises ConnectionRefusedError when the receiver's port is closed, and
         OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
