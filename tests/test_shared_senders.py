@@ -2,6 +2,7 @@
 
 import random
 import socket
+import sys
 import threading
 import time
 from collections import Counter
@@ -711,6 +712,13 @@ def listen(port: int = 0) -> socket.socket:
     return receiver
 
 
+# These need a packet that fails for certain. On macOS it often did not fail, even 50 ms
+# after the packet before it found the port closed.
+only_linux_reports_at_once = pytest.mark.skipif(
+    sys.platform != "linux", reason="needs a closed port to be reported at once"
+)
+
+
 def lose_the_receiver(
     protocol: str,
 ) -> tuple[SharedArtNetSender | SharedE131Sender, list[ArtNetPart | E131Part], int]:
@@ -741,10 +749,14 @@ def lose_the_receiver(
         time.sleep(0.01)
     else:
         pytest.fail("a closed receiver was never reported")
-    try:
-        sender.send()
-    except ConnectionRefusedError:
-        pass
+    # It may tell between two packets of a picture. Once a picture went out whole, the
+    # next packet fails. Where it always tells at once, none does, and the second fails.
+    for _ in range(100):
+        try:
+            sender.send()
+        except ConnectionRefusedError:
+            continue
+        break
     time.sleep(0.05)
     return sender, lights, port
 
@@ -754,6 +766,7 @@ def cleanup_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [message for message in messages if "cleanup failed" in message]
 
 
+@only_linux_reports_at_once
 @pytest.mark.parametrize("protocol,levels", [("Art-Net", 18), ("E1.31", 126)])
 def test_a_light_that_could_not_go_dark_does_so_with_the_next_picture(
     protocol: str, levels: int, caplog: pytest.LogCaptureFixture
@@ -765,11 +778,15 @@ def test_a_light_that_could_not_go_dark_does_so_with_the_next_picture(
         assert warning.startswith(f"{protocol} cleanup failed: ")
         with listen(port) as receiver:
             sender.send()
-            assert receiver.recv(2048)[levels : levels + 6] == b"\0\0\0abc"
+            # The sync packet of the attempt before may still arrive.
+            while len(packet := receiver.recv(2048)) < 100:
+                pass
+            assert packet[levels : levels + 6] == b"\0\0\0abc"
     finally:
         sender.close()
 
 
+@only_linux_reports_at_once
 @pytest.mark.parametrize("protocol", ["Art-Net", "E1.31"])
 def test_a_close_that_fails_is_logged_once(
     protocol: str, caplog: pytest.LogCaptureFixture
