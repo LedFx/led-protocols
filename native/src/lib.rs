@@ -19,6 +19,7 @@ pub mod sender;
 mod test_gate;
 pub mod transport;
 mod twinkly;
+pub mod universes;
 use crate::buffer::Banks;
 use crate::destination::SocketDestination;
 use crate::sender::{Sender, Transport, unicast_receiver};
