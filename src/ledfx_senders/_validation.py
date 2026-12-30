@@ -1,4 +1,14 @@
-"""Shared scalar validation for sender setup and encoding."""
+"""Shared validation for sender setup and encoding."""
+
+RGB_ORDERS = ("RGB", "RBG", "GRB", "GBR", "BRG", "BGR")
+WHITE_MODES = ("None", "Zero", "Brighter", "Accurate")
+
+
+def _color(rgb_order: str, white_mode: str) -> None:
+    if rgb_order not in RGB_ORDERS:
+        raise ValueError("invalid RGB order")
+    if white_mode not in WHITE_MODES:
+        raise ValueError("invalid white mode")
 
 
 def _integer(value: int, name: str, low: int, high: int) -> None:

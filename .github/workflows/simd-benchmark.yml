@@ -88,7 +88,7 @@ jobs:
           cargo test --locked --release --lib osc_numeric::tests::benchmark_osc_kernels -- --ignored --exact --nocapture --test-threads=1 | tee osc-simd-results.log
           cargo test --locked --release --lib original::tests::benchmark_stateful_kernels -- --ignored --exact --nocapture --test-threads=1 | tee original-results.log
           cargo test --locked --release --lib change_mask::tests::benchmark_change_masks -- --ignored --exact --nocapture --test-threads=1 | tee mask-results.log
-          cargo test --locked --release --lib artnet_numeric::tests::benchmark_artnet_transforms -- --ignored --exact --nocapture --test-threads=1 | tee artnet-simd-results.log
+          cargo test --locked --release --lib color::tests::benchmark_color_transforms -- --ignored --exact --nocapture --test-threads=1 | tee artnet-simd-results.log
           cargo test --locked --release --lib artnet::tests::benchmark_artnet_stages -- --ignored --exact --nocapture --test-threads=1 | tee artnet-stage-results.log
           cargo test --locked --release --lib encoders::tests::benchmark_vendor_stages -- --ignored --exact --nocapture --test-threads=1 | tee vendor-stage-results.log
           cargo test --locked --release --lib encoders::tests::benchmark_bulk_packing -- --ignored --exact --nocapture --test-threads=1 | tee vendor-packing-results.log

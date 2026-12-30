@@ -18,7 +18,7 @@ impl DatagramTransport for Probe {
 }
 fn state(count: usize) -> State<Probe> {
     State {
-        banks: banks(count, 1).unwrap(),
+        banks: banks(count, 1, Color::RGB).unwrap(),
         transport: Probe {
             prefix: 1024,
             fail: false,
@@ -74,24 +74,26 @@ fn all_chunks_share_one_200ms_budget() {
 }
 #[test]
 fn warmed_ddp_discard_allocates_nothing() {
-    let mut s = State {
-        banks: banks(150_000, 1).unwrap(),
-        transport: MemoryTransport {
-            capture: false,
-            packets: Vec::new(),
-        },
-        destination: "127.0.0.1:4048".parse().unwrap(),
-        ddp: true,
-        sequence: 1,
-        closed: false,
-        datagrams: 0,
-        bytes: 0,
-        errors: 0,
-    };
-    s.send(0).unwrap();
-    let before = crate::buffer::test_allocation_count();
-    for _ in 0..10 {
+    for color in [Color::RGB, Color::new("GRB", "Accurate").unwrap()] {
+        let mut s = State {
+            banks: banks(150_000, 1, color).unwrap(),
+            transport: MemoryTransport {
+                capture: false,
+                packets: Vec::new(),
+            },
+            destination: "127.0.0.1:4048".parse().unwrap(),
+            ddp: true,
+            sequence: 1,
+            closed: false,
+            datagrams: 0,
+            bytes: 0,
+            errors: 0,
+        };
         s.send(0).unwrap();
+        let before = crate::buffer::test_allocation_count();
+        for _ in 0..10 {
+            s.send(0).unwrap();
+        }
+        assert_eq!(crate::buffer::test_allocation_count(), before);
     }
-    assert_eq!(crate::buffer::test_allocation_count(), before);
 }

@@ -1,5 +1,75 @@
-//! Original-precision RGB reorder and white arithmetic. No byte quantization.
-use crate::artnet::White;
+//! The color order and the white LEDs of a light, for every sender that has them.
+//! The arithmetic keeps the precision of its input: it never makes bytes of floats.
+
+/// Where the level of the white LEDs comes from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum White {
+    /// The light has none: three channels for each LED.
+    None,
+    /// A fourth channel that stays dark.
+    Zero,
+    /// The least of red, green and blue, besides the three as they are.
+    Brighter,
+    /// The least of red, green and blue, taken out of the three.
+    Accurate,
+}
+
+/// The order of a light's color channels, and its white LEDs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Color {
+    pub order: [usize; 3],
+    pub white: White,
+}
+impl Color {
+    /// Red, green and blue as they come.
+    pub const RGB: Self = Self {
+        order: [0, 1, 2],
+        white: White::None,
+    };
+    pub fn new(order: &str, white: &str) -> Result<Self, &'static str> {
+        let order = match order {
+            "RGB" => [0, 1, 2],
+            "RBG" => [0, 2, 1],
+            "GRB" => [1, 0, 2],
+            "GBR" => [1, 2, 0],
+            "BRG" => [2, 0, 1],
+            "BGR" => [2, 1, 0],
+            _ => return Err("invalid RGB order"),
+        };
+        let white = match white {
+            "None" => White::None,
+            "Zero" => White::Zero,
+            "Brighter" => White::Brighter,
+            "Accurate" => White::Accurate,
+            _ => return Err("invalid white mode"),
+        };
+        Ok(Self { order, white })
+    }
+    /// How many channels an LED has.
+    pub fn channels(self) -> usize {
+        if self.white == White::None { 3 } else { 4 }
+    }
+    /// How many bytes go out for `count` channels of red, green and blue.
+    pub fn sent_count(self, count: usize) -> Result<usize, &'static str> {
+        if self == Self::RGB {
+            return Ok(count);
+        }
+        if !count.is_multiple_of(3) {
+            return Err("a color order or white LEDs need three channels for each LED");
+        }
+        (count / 3)
+            .checked_mul(self.channels())
+            .ok_or("too many channels")
+    }
+    /// Levels that are bytes already, in this order and with this white. Panics unless
+    /// `output` has the channels of exactly the LEDs in `input`.
+    pub fn apply(self, input: &[u8], output: &mut [u8]) {
+        // The kernels below write without looking at the lengths.
+        assert!(input.len().is_multiple_of(3));
+        assert_eq!(input.len() / 3 * self.channels(), output.len());
+        u8(input, output, self.order, self.white);
+    }
+}
 
 macro_rules! scalar {
     ($name:ident,$ty:ty) => {
@@ -437,6 +507,15 @@ mod tests {
         scalar_u8(input, output, order, white)
     }
     #[test]
+    fn apply_refuses_an_output_of_another_size() {
+        let color = Color::new("GRB", "Accurate").unwrap();
+        for (input, output) in [(30, 39), (30, 41), (30, 0), (31, 40), (0, 4)] {
+            let apply = || color.apply(&vec![1; input], &mut vec![0; output]);
+            assert!(std::panic::catch_unwind(apply).is_err());
+        }
+        color.apply(&[1; 30], &mut [0; 40]);
+    }
+    #[test]
     fn all_orders_modes_offsets_and_tails() {
         for order in [
             [0, 1, 2],
@@ -482,7 +561,7 @@ mod tests {
     }
     #[test]
     #[ignore]
-    fn benchmark_artnet_transforms() {
+    fn benchmark_color_transforms() {
         for pixels in [170, 50_000] {
             for white in [White::None, White::Zero, White::Brighter, White::Accurate] {
                 let width = if white == White::None { 3 } else { 4 };
@@ -508,7 +587,7 @@ mod tests {
                             f(black_box(&bytes), black_box(&mut out8), [2, 0, 1], white);
                         }
                         println!(
-                            "artnet-transform pixels={pixels} kind=u8 white={} trial={trial} candidate={candidate} ns={}",
+                            "color-transform pixels={pixels} kind=u8 white={} trial={trial} candidate={candidate} ns={}",
                             white as u8,
                             start.elapsed().as_nanos() / n
                         );
@@ -518,7 +597,7 @@ mod tests {
                             f(black_box(&input), black_box(&mut output), [2, 0, 1], white);
                         }
                         println!(
-                            "artnet-transform pixels={pixels} kind=f64 white={} trial={trial} candidate={candidate} ns={}",
+                            "color-transform pixels={pixels} kind=f64 white={} trial={trial} candidate={candidate} ns={}",
                             white as u8,
                             start.elapsed().as_nanos() / n
                         );
@@ -528,7 +607,7 @@ mod tests {
                             f(black_box(&small), black_box(&mut out32), [2, 0, 1], white);
                         }
                         println!(
-                            "artnet-transform pixels={pixels} kind=f32 white={} trial={trial} candidate={candidate} ns={}",
+                            "color-transform pixels={pixels} kind=f32 white={} trial={trial} candidate={candidate} ns={}",
                             white as u8,
                             start.elapsed().as_nanos() / n
                         );

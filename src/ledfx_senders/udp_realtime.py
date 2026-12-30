@@ -13,6 +13,10 @@ class UDPRealtimeSender(_StatefulSender):
     now uses a monotonic clock. Floating encoding follows the deterministic DDP
     wrap policy, independently of original-value comparisons. No input aliases
     survive send; callers must not mutate input during send.
+
+    rgb_order and white_mode are those of ArtNetSender. Only DRGBW packets have room
+    for white, for 364 LEDs at most. Any other packets, also those that DRGBW falls
+    back to for more LEDs, carry the whole color in red, green and blue.
     """
 
     _protocol = "realtime"
@@ -27,6 +31,8 @@ class UDPRealtimeSender(_StatefulSender):
         minimise_traffic: bool,
         port: int = 21324,
         keepalive_interval: float | None = None,
+        rgb_order: str = "RGB",
+        white_mode: str = "None",
     ) -> None:
         self._setup(
             destination=destination,
@@ -36,6 +42,8 @@ class UDPRealtimeSender(_StatefulSender):
             minimise_traffic=minimise_traffic,
             port=port,
             keepalive_interval=keepalive_interval,
+            rgb_order=rgb_order,
+            white_mode=white_mode,
         )
 
     def _setup(
@@ -48,6 +56,8 @@ class UDPRealtimeSender(_StatefulSender):
         minimise_traffic: bool,
         port: int = 21324,
         keepalive_interval: float | None = None,
+        rgb_order: str = "RGB",
+        white_mode: str = "None",
         mode: str = "socket",
         backend: str = "batched",
         batch_size: int = 64,
@@ -66,6 +76,8 @@ class UDPRealtimeSender(_StatefulSender):
             backend=backend,
             batch_size=batch_size,
             override_destination=override_destination,
+            rgb_order=rgb_order,
+            white_mode=white_mode,
         )
 
     @classmethod
@@ -79,6 +91,8 @@ class UDPRealtimeSender(_StatefulSender):
         minimise_traffic: bool,
         port: int = 21324,
         keepalive_interval: float | None = None,
+        rgb_order: str = "RGB",
+        white_mode: str = "None",
         mode: str,
         backend: str = "batched",
         batch_size: int = 64,
@@ -93,6 +107,8 @@ class UDPRealtimeSender(_StatefulSender):
             minimise_traffic=minimise_traffic,
             port=port,
             keepalive_interval=keepalive_interval,
+            rgb_order=rgb_order,
+            white_mode=white_mode,
             mode=mode,
             backend=backend,
             batch_size=batch_size,

@@ -85,6 +85,8 @@ class PacketEngine:
         backend: str = "batched",
         batch_size: int = 64,
         override_destination: SocketDestination | None = None,
+        rgb_order: str = "RGB",
+        white_mode: str = "None",
     ) -> None: ...
     def _test_hold_lock(self, gate: _TestLockGate) -> None: ...
     def send(self, frame: object) -> None:
@@ -117,6 +119,8 @@ class StatefulEngine:
         backend: str = "batched",
         batch_size: int = 64,
         override_destination: SocketDestination | None = None,
+        rgb_order: str = "RGB",
+        white_mode: str = "None",
     ) -> None: ...
     def send(self, frame: object, kind: int, now: float) -> None:
         """Send one frame.

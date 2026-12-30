@@ -8,7 +8,7 @@ from numpy.typing import NDArray
 
 from ledfx_senders import _native
 from ledfx_senders._destination import SocketDestination, socket_destination
-from ledfx_senders._validation import _integer
+from ledfx_senders._validation import _color, _integer
 from ledfx_senders.frames import Frame
 
 
@@ -77,10 +77,7 @@ class ArtNetSender:
             raise ValueError("pixels_per_device must be a nonnegative integer")
         if not isinstance(pre_amble, bytes) or not isinstance(post_amble, bytes):
             raise TypeError("ambles must be bytes")
-        if rgb_order not in ("RGB", "RBG", "GRB", "GBR", "BRG", "BGR"):
-            raise ValueError("invalid RGB order")
-        if white_mode not in ("None", "Zero", "Brighter", "Accurate"):
-            raise ValueError("invalid white mode")
+        _color(rgb_order, white_mode)
         group = (
             pixels_per_device if 0 < pixels_per_device <= pixel_count else pixel_count
         )
