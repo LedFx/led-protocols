@@ -4,7 +4,7 @@ __version__ = "0.9.2"
 
 from ledfx_senders.artnet import ArtNetSender, SharedArtNetSender
 from ledfx_senders.ddp import DDPSender
-from ledfx_senders.e131 import E131Sender
+from ledfx_senders.e131 import E131Sender, SharedE131Sender
 from ledfx_senders.frames import Frame
 from ledfx_senders.hue import HueSender
 from ledfx_senders.lifx import LifxSender
@@ -27,6 +27,7 @@ __all__ = [
     "OPCSender",
     "OSCSender",
     "SharedArtNetSender",
+    "SharedE131Sender",
     "TwinklySender",
     "UDPRealtimeSender",
     "UniverseSettingsDiffer",

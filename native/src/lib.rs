@@ -20,10 +20,12 @@ mod test_gate;
 pub mod transport;
 mod twinkly;
 pub mod universes;
-use crate::buffer::Banks;
+use crate::buffer::{Levels, NumericPolicy};
+use crate::color::Color;
 use crate::destination::SocketDestination;
-use crate::sender::{Sender, Transport, unicast_receiver};
+use crate::sender::{Sender, Transport};
 use crate::transport::{Destinations, MemoryTransport, SocketTransport, os_error};
+use crate::universes::{Bank, Placement};
 use pyo3::types::{PyDict, PyMemoryView};
 use std::io;
 use std::net::SocketAddrV4;
@@ -45,6 +47,7 @@ fn engine_info(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<buffer::PacketBanks>()?;
     module.add_class::<Engine>()?;
+    module.add_class::<EnginePart>()?;
     module.add_class::<ddp::PacketEngine>()?;
     module.add_class::<artnet::ArtNetEngine>()?;
     module.add_class::<artnet::ArtNetEnginePart>()?;
@@ -56,6 +59,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<encoders::RGBGather>()?;
     module.add_class::<hue::HueEngine>()?;
     module.add_function(wrap_pyfunction!(engine_info, module)?)?;
+    module.add_function(wrap_pyfunction!(channel_spans, module)?)?;
     module.add_function(wrap_pyfunction!(encoders::encode_adalight, module)?)?;
     module.add_function(wrap_pyfunction!(encoders::encode_openrgb, module)?)?;
     module.add_function(wrap_pyfunction!(encoders::encode_hue, module)?)?;
@@ -72,10 +76,20 @@ use pyo3::{
     prelude::*,
     sync::MutexExt,
 };
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+
+/// One sACN source: a socket, and the universes that its parts share.
 #[pyclass]
 pub struct Engine {
-    inner: Mutex<Sender<Transport>>,
+    inner: Arc<Mutex<Sender<Transport>>>,
+    remap: Option<SocketAddrV4>,
+}
+/// The channels of one light in the universes of an `Engine`.
+#[pyclass]
+pub struct EnginePart {
+    output: Arc<Mutex<Sender<Transport>>>,
+    part: usize,
+    levels: Mutex<Levels>,
 }
 /// The sockets an E1.31 engine needs. Unicast sends every universe and its
 /// sync to one receiver, which its socket connects to; only discovery, which
@@ -83,30 +97,19 @@ pub struct Engine {
 /// Multicast and a broadcast have no one receiver. A loopback override takes
 /// discovery too, so everything goes to the one receiver.
 fn e131_destinations(
-    universes: &[SocketAddrV4],
+    receiver: Option<SocketAddrV4>,
     remap: Option<SocketAddrV4>,
     broadcast: bool,
 ) -> Destinations {
-    if let Some(receiver) = remap {
-        return Destinations::Receiver(receiver);
-    }
-    if broadcast {
-        return Destinations::Groups;
-    }
-    match unicast_receiver(universes) {
-        Some(receiver) => Destinations::ReceiverAndGroups(receiver),
-        None => Destinations::Groups,
+    match (remap, receiver) {
+        (Some(remap), _) => Destinations::Receiver(remap),
+        (None, Some(receiver)) if !broadcast => Destinations::ReceiverAndGroups(receiver),
+        _ => Destinations::Groups,
     }
 }
-// Mirrors setup-only binding arguments; grouping would obscure the public ABI.
-#[allow(clippy::too_many_arguments)]
 fn construct(
-    templates: Vec<Vec<u8>>,
-    spans: Vec<crate::buffer::Span>,
-    count: usize,
-    destinations: Vec<SocketDestination>,
+    receiver: Option<SocketDestination>,
     sync: Vec<u8>,
-    discovery: Vec<Vec<u8>>,
     broadcast: bool,
     mode: &str,
     backend: &str,
@@ -119,15 +122,9 @@ fn construct(
     if remap.is_some_and(|a| !a.ip().is_loopback()) {
         return Err(PyValueError::new_err("override must be loopback"));
     }
-    let destinations = destinations
-        .iter()
+    let receiver = receiver
         .map(|d| d.ipv4("invalid IPv4 destination"))
-        .collect::<PyResult<Vec<SocketAddrV4>>>()?;
-    let destinations = if let Some(a) = remap {
-        vec![a; destinations.len()]
-    } else {
-        destinations
-    };
+        .transpose()?;
     if batch_size == 0 || batch_size > 1024 {
         return Err(PyValueError::new_err("invalid batch size"));
     }
@@ -137,7 +134,7 @@ fn construct(
     let transport = match mode {
         "socket" => {
             let socket = SocketTransport::new(
-                e131_destinations(&destinations, remap, broadcast),
+                e131_destinations(receiver, remap, broadcast),
                 backend == "batched",
                 batch_size,
             )
@@ -151,13 +148,107 @@ fn construct(
         }),
         _ => return Err(PyValueError::new_err("invalid transport mode")),
     };
-    let banks = Banks::new(templates, spans, count).map_err(PyValueError::new_err)?;
+    let sender = Sender::new(transport, receiver, sync, remap).map_err(PyOSError::new_err)?;
     Ok(Engine {
-        inner: Mutex::new(
-            Sender::new(banks, transport, destinations, sync, discovery, remap)
-                .map_err(PyOSError::new_err)?,
-        ),
+        inner: Arc::new(Mutex::new(sender)),
+        remap,
     })
+}
+fn e131_error(error: io::Error) -> PyErr {
+    if error.kind() == io::ErrorKind::InvalidInput {
+        PyValueError::new_err(error.to_string())
+    } else {
+        os_error(error)
+    }
+}
+#[pymethods]
+impl EnginePart {
+    /// Put a frame into the next picture. Sends nothing.
+    fn fill(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.put(py, frame, |_| Ok(()))
+    }
+    /// Put a frame into the next picture and send that, with no other call in between.
+    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, now: f64) -> PyResult<()> {
+        self.put(py, frame, |sender| sender.send(now).map_err(e131_error))
+    }
+    /// Take the part out: its channels go dark at once. `discovery` names the
+    /// universes that are left.
+    fn remove(&self, py: Python<'_>, discovery: Vec<Vec<u8>>) -> PyResult<()> {
+        let mut sender = self
+            .output
+            .lock_py_attached(py)
+            .map_err(|_| PyOSError::new_err("engine lock poisoned"))?;
+        let sender = &mut *sender;
+        sender
+            .set_discovery(discovery)
+            .map_err(PyValueError::new_err)?;
+        py.detach(|| sender.remove(self.part));
+        Ok(())
+    }
+}
+impl EnginePart {
+    fn put(
+        &self,
+        py: Python<'_>,
+        frame: &Bound<'_, PyAny>,
+        then: impl FnOnce(&mut Sender<Transport>) -> PyResult<()> + Send,
+    ) -> PyResult<()> {
+        // Exporter callbacks run here, before any engine lock. Keep this owning
+        // built-in view alive until after the guard drops, so typed PyBuffer
+        // release during snapshot cannot release the original caller export.
+        let view = PyMemoryView::from(frame)?;
+        let result = {
+            let mut levels = self
+                .levels
+                .lock_py_attached(py)
+                .map_err(|_| PyOSError::new_err("part lock poisoned"))?;
+            let kind = levels.snapshot(py, &view)?;
+            let levels = &mut *levels;
+            py.detach(|| {
+                // Only the part is locked for the conversion, so the others go on.
+                let bytes = levels.convert(kind).map_err(PyValueError::new_err)?;
+                let mut sender = self
+                    .output
+                    .lock()
+                    .map_err(|_| PyOSError::new_err("engine lock poisoned"))?;
+                if sender.closed {
+                    return Err(PyRuntimeError::new_err("sender closed"));
+                }
+                if !sender.universes.fill(self.part, bytes) {
+                    return Err(PyRuntimeError::new_err("part removed"));
+                }
+                then(&mut sender)
+            })
+        };
+        drop(view); // Attached exporter release may re-enter; mutex is free.
+        result
+    }
+}
+/// The runs of a frame's bytes in the universes of a layout, for `ChannelLayout`.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn channel_spans(
+    count: usize,
+    rgb_order: &str,
+    white_mode: &str,
+    pixels_per_device: usize,
+    channel_offset: usize,
+    universe_size: usize,
+    pre_amble: Vec<u8>,
+    post_amble: Vec<u8>,
+) -> PyResult<Vec<crate::buffer::Span>> {
+    let color = Color::new(rgb_order, white_mode).map_err(PyValueError::new_err)?;
+    let placement = Placement::new(
+        count,
+        color,
+        pixels_per_device,
+        channel_offset,
+        universe_size,
+        &pre_amble,
+        &post_amble,
+    )
+    .map_err(PyValueError::new_err)?;
+    Ok(placement.spans)
 }
 #[pymethods]
 impl Engine {
@@ -203,54 +294,28 @@ impl Engine {
     }
 
     #[new]
-    #[pyo3(signature=(templates,spans,count,destinations,sync,discovery,broadcast=false))]
+    #[pyo3(signature=(destination,sync,broadcast=false))]
     fn new(
-        templates: Vec<Vec<u8>>,
-        spans: Vec<crate::buffer::Span>,
-        count: usize,
-        destinations: Vec<SocketDestination>,
+        destination: Option<SocketDestination>,
         sync: Vec<u8>,
-        discovery: Vec<Vec<u8>>,
         broadcast: bool,
     ) -> PyResult<Self> {
-        construct(
-            templates,
-            spans,
-            count,
-            destinations,
-            sync,
-            discovery,
-            broadcast,
-            "socket",
-            "batched",
-            64,
-            None,
-        )
+        construct(destination, sync, broadcast, "socket", "batched", 64, None)
     }
     #[staticmethod]
-    #[pyo3(signature=(templates,spans,count,destinations,sync,discovery,mode,backend="batched",batch_size=64,override_destination=None,broadcast=false))]
-    // Explicit internal construction controls are intentionally keyword-visible.
-    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature=(destination,sync,broadcast,mode,backend="batched",batch_size=64,override_destination=None))]
     fn _test_engine(
-        templates: Vec<Vec<u8>>,
-        spans: Vec<crate::buffer::Span>,
-        count: usize,
-        destinations: Vec<SocketDestination>,
+        destination: Option<SocketDestination>,
         sync: Vec<u8>,
-        discovery: Vec<Vec<u8>>,
+        broadcast: bool,
         mode: &str,
         backend: &str,
         batch_size: usize,
         override_destination: Option<SocketDestination>,
-        broadcast: bool,
     ) -> PyResult<Self> {
         construct(
-            templates,
-            spans,
-            count,
-            destinations,
+            destination,
             sync,
-            discovery,
             broadcast,
             mode,
             backend,
@@ -258,32 +323,80 @@ impl Engine {
             override_destination,
         )
     }
-    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, now: f64) -> PyResult<()> {
-        // Exporter callbacks run here, before any engine lock. Keep this owning
-        // built-in view alive until after the guard drops, so typed PyBuffer
-        // release during snapshot cannot release the original caller export.
-        let view = PyMemoryView::from(frame)?;
+    /// Add a part: a packet template and a destination for each of its universes from
+    /// `universe` on, and the discovery packets that name them with all others.
+    // Mirrors setup-only binding arguments; grouping would obscure the public ABI.
+    #[allow(clippy::too_many_arguments)]
+    fn add(
+        &self,
+        py: Python<'_>,
+        universe: u16,
+        templates: Vec<Vec<u8>>,
+        destinations: Vec<SocketDestination>,
+        discovery: Vec<Vec<u8>>,
+        count: usize,
+        rgb_order: &str,
+        white_mode: &str,
+        pixels_per_device: usize,
+        channel_offset: usize,
+        universe_size: usize,
+        pre_amble: Vec<u8>,
+        post_amble: Vec<u8>,
+    ) -> PyResult<EnginePart> {
+        let color = Color::new(rgb_order, white_mode).map_err(PyValueError::new_err)?;
+        let placement = Placement::new(
+            count,
+            color,
+            pixels_per_device,
+            channel_offset,
+            universe_size,
+            &pre_amble,
+            &post_amble,
+        )
+        .map_err(PyValueError::new_err)?;
+        if templates.iter().any(|p| p.len() != 638) {
+            return Err(PyValueError::new_err("invalid E1.31 templates"));
+        }
+        let destinations = destinations
+            .iter()
+            .map(|d| Ok(self.remap.unwrap_or(d.ipv4("invalid IPv4 destination")?)))
+            .collect::<PyResult<Vec<SocketAddrV4>>>()?;
+        let levels =
+            Levels::new(count, NumericPolicy::Strict, color).map_err(PyValueError::new_err)?;
+        let mut sender = self
+            .inner
+            .lock_py_attached(py)
+            .map_err(|_| PyOSError::new_err("engine lock poisoned"))?;
+        if sender.closed {
+            return Err(PyRuntimeError::new_err("sender closed"));
+        }
+        sender
+            .set_discovery(discovery)
+            .map_err(PyValueError::new_err)?;
+        let part = sender
+            .universes
+            .add(universe, placement, templates, &destinations)
+            .map_err(PyValueError::new_err)?;
+        Ok(EnginePart {
+            output: Arc::clone(&self.inner),
+            part,
+            levels: Mutex::new(levels),
+        })
+    }
+    /// Send one picture of all parts.
+    fn send(&self, py: Python<'_>, now: f64) -> PyResult<()> {
         let result = {
             let mut guard = self
                 .inner
                 .lock_py_attached(py)
                 .map_err(|_| PyOSError::new_err("engine lock poisoned"))?;
             if guard.closed {
-                drop(guard);
                 return Err(PyRuntimeError::new_err("sender closed"));
             }
-            let kind = guard.banks.snapshot_input(py, &view)?;
             let sender = &mut *guard;
-            py.detach(|| sender.send_prepared(kind, now))
+            py.detach(|| sender.send(now))
         };
-        drop(view); // Attached exporter release may re-enter; mutex is free.
-        result.map_err(|e| {
-            if e.kind() == io::ErrorKind::InvalidInput {
-                PyValueError::new_err(e.to_string())
-            } else {
-                os_error(e)
-            }
-        })
+        result.map_err(e131_error)
     }
     fn service(&self, py: Python<'_>, now: f64) -> PyResult<()> {
         let result = {
@@ -375,9 +488,10 @@ impl Engine {
             self.inner
                 .lock_py_attached(py)
                 .map_err(|_| PyOSError::new_err("engine lock poisoned"))?
-                .banks
-                .committed
-                .clone()
+                .universes
+                .packets(Bank::Committed)
+                .1
+                .to_vec()
         };
         Ok(packets
             .iter()

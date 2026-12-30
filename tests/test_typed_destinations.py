@@ -90,12 +90,8 @@ UDP_SENDERS: dict[str, Constructor] = {
 # an (IPv4Address | IPv6Address, port) pair.
 NATIVE_ENGINES: dict[str, Constructor] = {
     "Engine": lambda destination: _native.Engine(
-        [],
-        [],
-        0,
-        [destination],  # type: ignore[arg-type]
-        b"",
-        [],
+        destination,  # type: ignore[arg-type]
+        bytes(49),
     ),
     "PacketEngine": lambda destination: _native.PacketEngine(
         "ddp",
