@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.10.0](https://github.com/LedFx/ledfx-senders/compare/v0.9.2...v0.10.0) (2026-12-30)
+
+
+### Features
+
+* **artnet:** ArtSync, and sequence numbers from 1 to 255 ([#91](https://github.com/LedFx/ledfx-senders/issues/91)) ([4fbcb0d](https://github.com/LedFx/ledfx-senders/commit/4fbcb0d66da80d71397d2a7650707c8827299ed8))
+* color order and white LEDs for DDP and UDP realtime ([#90](https://github.com/LedFx/ledfx-senders/issues/90)) ([d9d61b2](https://github.com/LedFx/ledfx-senders/commit/d9d61b2d36c6f4b44184781933efc9248d5dd16d))
+* several lights in the same Art-Net and sACN universes ([#92](https://github.com/LedFx/ledfx-senders/issues/92)) ([9866dd2](https://github.com/LedFx/ledfx-senders/commit/9866dd2f2a7f169b79cb6a17949e5f84e549a1dd))
+
 ## [0.9.2](https://github.com/LedFx/ledfx-senders/compare/v0.9.1...v0.9.2) (2026-12-28)
 
 
