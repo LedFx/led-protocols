@@ -158,6 +158,7 @@ class ArtNetEngine:
         backend: str = "batched",
         batch_size: int = 64,
         override_destination: SocketDestination | None = None,
+        sync: bool = False,
     ) -> None: ...
     def send(self, frame: object, kind: int) -> None:
         """Send one frame.

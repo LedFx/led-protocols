@@ -25,6 +25,7 @@ def sender(
     rgb_order: str = "RGB",
     white_mode: str = "None",
     broadcast: bool = False,
+    sync: bool = False,
     mode: str = "capture",
     destination: str | IPv4Address = "127.0.0.1",
 ) -> ArtNetSender:
@@ -42,6 +43,7 @@ def sender(
         rgb_order=rgb_order,
         white_mode=white_mode,
         broadcast=broadcast,
+        sync=sync,
         mode=mode,
     )
 
@@ -113,7 +115,7 @@ def test_logical_stride_separate_from_wire_padding(size: int, even: bool) -> Non
     packets = [decode(p) for p, _ in s._engine.captures()]
     wire = max(2, size + (size % 2 if even else 0))
     for i, (address, sequence, payload) in enumerate(packets):
-        assert (address, sequence) == (254 + i, i)
+        assert (address, sequence) == (254 + i, 1)
         chunk = frame.tobytes()[i * size : (i + 1) * size]
         assert payload == chunk + bytes(wire - len(chunk))
 
@@ -138,11 +140,47 @@ def test_groups_offset_ambles_drop_incomplete_tail() -> None:
     assert all(p[5:] == b"\0" for p in packets)
 
 
-def test_sequence_wrap_and_full_blackout() -> None:
+def test_a_universe_counts_its_packets_from_1_to_255() -> None:
+    s = sender(400)
+    for _ in range(257):
+        s.send(bytes(1200))
+    s.close()
+    receipts = [decode(p) for p, _ in s._engine.captures()]
+    for universe in (254, 255, 256):
+        numbers = [number for address, number, _ in receipts if address == universe]
+        # 0 would say that the packet has no number.
+        assert numbers == [*range(1, 256), 1, 2, 3]
+
+
+def test_an_art_sync_follows_every_frame_and_the_blackout() -> None:
+    s = sender(400, sync=True)
+    s.send(bytes([5]) * 1200)
+    s.send(bytes([6]) * 1200)
+    s.close()
+    packets = [p for p, _ in s._engine.captures()]
+    assert {to for _, to in s._engine.captures()} == {"127.0.0.1:6454"}
+    # ID, OpSync 0x5200 with the low byte first, version 14, Aux1 and Aux2.
+    sync = b"Art-Net\0" + bytes([0x00, 0x52, 0, 14, 0, 0])
+    assert packets[3::4] == [sync] * 3
+    levels = [decode(p)[2][0] for i, p in enumerate(packets) if i % 4 != 3]
+    assert levels == [5, 5, 5, 6, 6, 6, 0, 0, 0]
+    assert s._engine.counters() == (12, sum(map(len, packets)), 0)
+
+
+@pytest.mark.parametrize("sync", [False, True])
+def test_sync_changes_no_other_packet(sync: bool) -> None:
+    s = sender(400, sync=sync)
+    s.send(bytes(range(240)) * 5)
+    without = sender(400)
+    without.send(bytes(range(240)) * 5)
+    data = [c for c in s._engine.captures() if len(c[0]) > 14]
+    assert data == without._engine.captures()
+    assert len(s._engine.captures()) - len(data) == int(sync)
+
+
+def test_every_configured_universe_gets_a_blackout() -> None:
     s = sender(86, packet_size=1)
     s.send(np.ones((86, 3), dtype=np.uint8))
-    receipts = [decode(p) for p, _ in s._engine.captures()]
-    assert [x[1] for x in receipts] == [i % 256 for i in range(258)]
     s.close()
     receipts = [decode(p) for p, _ in s._engine.captures()]
     assert len(receipts) == 516
@@ -371,7 +409,7 @@ def test_small_layouts_have_drained_exact_loopback_receipts(
         wire = max(2, size + (size % 2 if even else 0))
         for index in range(count):
             address, sequence, payload = decode(receiver.recvfrom(65535)[0])
-            assert (address, sequence) == (254 + index, index)
+            assert (address, sequence) == (254 + index, 1)
             chunk = frame[index * size : (index + 1) * size]
             assert payload == chunk + bytes(wire - len(chunk))
         s.close(False)

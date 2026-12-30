@@ -433,9 +433,8 @@ The logical universe stride remains `packet_size` (1–512). Wire payloads have 
 minimum of two bytes and round up to even when requested; added bytes are zero,
 never borrowed from the next logical universe. This repairs the former size-1
 and odd-plus-even cases that silently submitted mismatched buffers to the legacy
-library. Odd payload lengths with `even_packet_size=False` and the original
-0–255 packet sequence cycle remain compatibility modes, not a claim of strict
-Art-Net conformance. Addresses cover the full 15-bit range; the entire span must
+library. Odd payload lengths with `even_packet_size=False` remain a compatibility
+mode, not a claim of strict Art-Net conformance. Addresses cover the full 15-bit range; the entire span must
 fit. Start offset precedes the whole layout, ambles repeat per complete device
 group, and an incomplete final group is omitted. All input channels are validated.
 
@@ -447,6 +446,20 @@ atomically. This defines previously platform-dependent out-of-range NumPy casts.
 Bool Accurate subtraction raises TypeError. Common formats use native arithmetic;
 float16 and longdouble use bulk NumPy arithmetic at original precision followed
 by deterministic byte normalization. Byte order conversion preserves float width.
+
+The packets of a universe are numbered from 1 to 255, then from 1 again: 0 would say
+that a packet has no number. Each universe has numbers of its own, because a receiver
+looks for late packets in one universe at a time. Older versions numbered them from 0 to
+255, with one count for all universes.
+
+A light with several universes may show each as it arrives, so that a picture tears.
+With `sync=True`, off by default, an ArtSync packet follows every frame and the
+blackout of `close`, and the receiver shows all of them at once. It goes where the
+universes go: to the one receiver, or to the broadcast address with `broadcast`. The
+[specification](https://art-net.org.uk/downloads/art-net.pdf) wants a broadcast, but
+that would reach the lights of other senders on this computer too, in the middle of
+their frames. Not every receiver knows ArtSync, and WLED ignores it. One that does
+waits for it from then on, until none has come for four seconds.
 
 A send has one 200ms transport deadline. Accepted packets advance sequence;
 unsent packets do not, and only a complete frame replaces committed state.
