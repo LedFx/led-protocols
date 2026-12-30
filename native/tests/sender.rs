@@ -214,7 +214,7 @@ fn no_discovery_or_refresh_without_complete_first_frame() {
         assert!(sender.transport.packets.is_empty());
         sender.transport.steps = VecDeque::from([Ok(prefix), Err(io::Error::other("failure"))]);
         assert!(send(&mut sender, &[1, 2, 3], 0.0).is_err());
-        assert!(!sender.committed);
+        assert!(sender.last_data.is_none());
         let before = sender.datagrams;
         sender.service(100.0).unwrap();
         assert_eq!(sender.datagrams, before);
@@ -310,14 +310,14 @@ fn multicast_data_that_cannot_go_out_fails_the_frame() {
     s.transport.no_multicast_route = true;
     let error = send(&mut s, &[1, 2, 3], 0.0).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::NetworkUnreachable);
-    assert!(!s.committed);
+    assert!(s.last_data.is_none());
 }
 #[test]
 fn multicast_sync_that_cannot_go_out_is_counted_not_raised() {
     let mut s = multicast_sender();
     s.transport.steps = VecDeque::from([Ok(3), Err(io::ErrorKind::NetworkUnreachable.into())]);
     send(&mut s, &[1, 2, 3], 0.0).unwrap();
-    assert!(s.committed);
+    assert!(s.last_data.is_some());
     assert_eq!(s.errors, 1);
     // The sync that did not go out keeps its sequence number for the next.
     send(&mut s, &[1, 2, 3], 0.1).unwrap();
@@ -378,17 +378,96 @@ fn a_removed_part_goes_dark_and_the_others_keep_the_picture_that_went_out() {
     assert_eq!(numbers, vec![4, 5]);
 }
 #[test]
-fn a_part_that_cannot_be_darkened_is_still_gone() {
+fn what_a_failed_removal_leaves_lit_goes_dark_with_the_next_packets() {
+    let failed = || -> io::Result<usize> { Err(io::ErrorKind::HostUnreachable.into()) };
+    // The data, the sync or the end of the streams fails.
+    for accepted in [vec![], vec![1], vec![3], vec![3, 1], vec![3, 1, 3]] {
+        for by_service in [false, true] {
+            let mut s = sender();
+            send(&mut s, &[1, 2, 3], 0.0).unwrap();
+            s.transport.steps = accepted.iter().map(|&n| Ok(n)).chain([failed()]).collect();
+            assert!(s.remove(0).is_some());
+            assert!(!s.universes.fill(0, &[1, 2, 3]));
+            let start = s.transport.packets.len();
+            if by_service {
+                s.service(1.0).unwrap();
+            } else {
+                s.send(1.0).unwrap();
+            }
+            let data: Vec<_> = s.transport.packets[start..]
+                .iter()
+                .filter(|p| p.len() == 638)
+                .collect();
+            assert_eq!(data.len(), 12);
+            assert!(data.iter().all(|p| p[126..].iter().all(|b| *b == 0)));
+            assert!(data[..3].iter().all(|p| p[112] == 0));
+            assert!(data[3..].iter().all(|p| p[112] == 0x40));
+            let start = s.transport.packets.len();
+            s.send(2.0).unwrap();
+            s.service(20.0).unwrap();
+            assert!(s.remove(0).is_none());
+            s.close(true, 21.0);
+            assert_eq!(s.transport.packets.len(), start);
+            assert!(s.cleanup_error.is_none());
+        }
+    }
+}
+#[test]
+fn closing_darkens_what_a_failed_removal_left_lit() {
     let mut s = sender();
     send(&mut s, &[1, 2, 3], 0.0).unwrap();
     s.transport.steps = VecDeque::from([Err(io::ErrorKind::HostUnreachable.into())]);
-    s.remove(0);
-    assert!(s.cleanup_error.is_some());
-    assert!(!s.universes.fill(0, &[1, 2, 3]));
+    assert!(s.remove(0).is_some());
     let start = s.transport.packets.len();
-    s.send(1.0).unwrap();
-    s.service(20.0).unwrap();
-    s.remove(0);
-    s.close(true, 21.0);
-    assert_eq!(s.transport.packets.len(), start);
+    s.close(true, 1.0);
+    assert_eq!(
+        shown(&s, start)[..4],
+        [Some([0, 0]), Some([0, 0]), Some([0, 0]), None]
+    );
+    assert_eq!(s.transport.packets.len() - start, 13);
+}
+#[test]
+fn a_new_part_is_never_black_after_a_first_picture_that_failed() {
+    let fail_after_one = || VecDeque::from([Ok(1), Err(io::Error::other("failed"))]);
+    let mut s = Sender::new(script(), None, sync_packet(63999), None).unwrap();
+    // Universe 1 has the first two parts, universe 2 the second, universe 9 the third.
+    let first = add(&mut s, 1, placement(1, 0, 2), None);
+    let third = add(&mut s, 9, placement(1, 0, 2), None);
+    s.universes.fill(first, &[1]);
+    s.universes.fill(third, &[5]);
+    s.send(0.0).unwrap();
+    s.service(0.0).unwrap(); // Discovery is out of the way.
+    let second = add(&mut s, 1, placement(3, 1, 2), None);
+    s.universes.fill(second, &[2, 3, 4]);
+    s.transport.steps = fail_after_one();
+    assert!(s.send(0.1).is_err());
+    // The last picture has no second part, so only universe 9 is sent again.
+    let start = s.transport.packets.len();
+    s.service(1.0).unwrap();
+    assert_eq!(shown(&s, start), [Some([5, 0]), None]);
+    // A new frame of one part, and the frame that failed of the other.
+    let start = s.transport.packets.len();
+    s.universes.fill(first, &[7]);
+    s.send(1.1).unwrap();
+    let picture = [Some([7, 2]), Some([3, 4]), Some([5, 0]), None];
+    assert_eq!(shown(&s, start), picture);
+    let start = s.transport.packets.len();
+    s.service(2.0).unwrap();
+    assert_eq!(shown(&s, start), picture);
+    // Removed right after a picture that failed: the rest is as it last was whole.
+    s.universes.fill(first, &[8]);
+    s.transport.steps = fail_after_one();
+    assert!(s.send(2.1).is_err());
+    let start = s.transport.packets.len();
+    assert_eq!(s.remove(second), None);
+    assert_eq!(shown(&s, start)[..3], [Some([7, 0]), Some([0, 0]), None]);
+    for refresh in [false, true] {
+        let start = s.transport.packets.len();
+        if refresh {
+            s.service(3.1).unwrap();
+        } else {
+            s.send(2.2).unwrap();
+        }
+        assert_eq!(shown(&s, start), [Some([8, 0]), Some([5, 0]), None]);
+    }
 }

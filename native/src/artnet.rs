@@ -183,8 +183,18 @@ impl<T: DatagramTransport> State<T> {
     /// Send one picture of all parts. One without a new frame shows its last.
     fn send(&mut self) -> io::Result<()> {
         self.universes.stage();
-        self.transmit(Bank::Staging, Universe::live)?;
+        // Also what a remove() that failed could not turn dark.
+        self.show(Bank::Staging, |u| u.live() || u.left())?;
         self.universes.commit();
+        Ok(())
+    }
+    /// Send the universes that `which` picks. Those without a part are dark then, and
+    /// need no more packets.
+    fn show(&mut self, bank: Bank, which: impl Fn(&Universe) -> bool) -> io::Result<()> {
+        self.transmit(bank, which)?;
+        for universe in self.universes.all() {
+            universe.used &= universe.live();
+        }
         Ok(())
     }
     /// Send the packets of the universes that `which` picks, and then an ArtSync if it
@@ -260,22 +270,16 @@ impl<T: DatagramTransport> State<T> {
         }
     }
     /// Take a part out. Its channels go dark at once; the others keep the picture that
-    /// went out last.
-    fn remove(&mut self, part: usize) {
-        let Some(numbers) = self.universes.remove(part) else {
-            return;
-        };
+    /// went out last. If that fails, it gives the error, and the next send does it.
+    fn remove(&mut self, part: usize) -> Option<String> {
+        let numbers = self.universes.remove(part)?;
         if self.closed {
-            return;
+            return None;
         }
         let of_part = |u: &Universe| u.used && numbers.contains(&usize::from(u.number));
-        self.cleanup_error = self
-            .transmit(Bank::Committed, of_part)
+        self.show(Bank::Committed, |u| of_part(u) || u.left())
             .err()
-            .map(|e| e.to_string());
-        for universe in self.universes.all() {
-            universe.used &= universe.live();
-        }
+            .map(|e| e.to_string())
     }
     fn close(&mut self, blackout: bool) {
         if self.closed {
@@ -283,7 +287,7 @@ impl<T: DatagramTransport> State<T> {
         }
         if blackout {
             self.universes.clear();
-            if let Err(e) = self.transmit(Bank::Staging, Universe::taken) {
+            if let Err(e) = self.transmit(Bank::Staging, |u| u.taken() || u.left()) {
                 self.cleanup_error = Some(e.to_string());
             }
         }
@@ -316,15 +320,14 @@ impl ArtNetEnginePart {
     fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<()> {
         self.put(py, frame, kind, |state| state.send().map_err(os_error))
     }
-    /// Take the part out: its channels go dark at once.
-    fn remove(&self, py: Python<'_>) -> PyResult<()> {
+    /// Take the part out: its channels go dark at once. Gives the error if that failed.
+    fn remove(&self, py: Python<'_>) -> PyResult<Option<String>> {
         let mut state = self
             .output
             .lock_py_attached(py)
             .map_err(|_| PyOSError::new_err("engine lock poisoned"))?;
         let state = &mut *state;
-        py.detach(|| state.remove(self.part));
-        Ok(())
+        Ok(py.detach(|| state.remove(self.part)))
     }
 }
 impl ArtNetEnginePart {

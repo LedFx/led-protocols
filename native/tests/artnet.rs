@@ -121,6 +121,59 @@ fn an_art_sync_only_follows_a_whole_frame_and_its_failure_fails_the_frame() {
     assert_eq!(committed(&mut s), before);
 }
 #[test]
+fn a_picture_that_failed_goes_out_whole_with_the_next() {
+    let (mut s, mut frame) = state(400, probe());
+    // A second light, in the last of the four universes.
+    let place = Placement::new(3, Color::RGB, 0, 400, 510, &[], &[]).unwrap();
+    let other = s.add(3, 510, true, place).unwrap();
+    s.universes.fill(other, &[7; 3]);
+    s.transport.prefix = 2;
+    assert!(send(&mut s, &mut frame).is_err());
+    s.transport.prefix = 1024;
+    frame.input.bytes.fill(9);
+    let start = s.transport.packets.len();
+    send(&mut s, &mut frame).unwrap();
+    // Accurate white takes the 9 out of red, green and blue.
+    let levels = |p: &Vec<u8>| [p[18 + 3], p[18 + 400]];
+    assert_eq!(levels(&s.transport.packets[start]), [9, 0]);
+    // The last universe begins in the middle of an LED.
+    assert_eq!(s.transport.packets[start + 3][18 + 1], 9);
+    assert_eq!(s.transport.packets[start + 3][18 + 400..18 + 403], [7; 3]);
+    s.transport.fail = true;
+    assert!(s.remove(other).is_some());
+    s.transport.fail = false;
+    let start = s.transport.packets.len();
+    s.send().unwrap();
+    assert_eq!(s.transport.packets.len() - start, 4);
+    assert_eq!(s.transport.packets[start + 3][18 + 1], 9);
+    assert_eq!(s.transport.packets[start + 3][18 + 400..18 + 403], [0; 3]);
+}
+#[test]
+fn what_a_failed_removal_leaves_lit_goes_dark_with_the_next_packets() {
+    for prefix in 0..4 {
+        for closing in [false, true] {
+            let (mut s, mut frame) = state(400, probe());
+            send(&mut s, &mut frame).unwrap();
+            s.transport.prefix = prefix;
+            assert!(s.remove(0).is_some());
+            s.transport.prefix = 1024;
+            for expected in [4, 0] {
+                let start = s.transport.packets.len();
+                if closing {
+                    s.close(true);
+                } else {
+                    s.send().unwrap();
+                }
+                let packets = &s.transport.packets[start..];
+                assert_eq!(packets.len(), expected);
+                assert!(packets.iter().all(|p| p[18..].iter().all(|b| *b == 0)));
+            }
+            assert_eq!(s.remove(0), None);
+            assert_eq!(s.cleanup_error, None);
+        }
+    }
+}
+#[test]
 fn frame_and_cleanup_each_use_one_total_budget() {
     let (mut s, mut frame) = state(140_000, probe());
     send(&mut s, &mut frame).unwrap();

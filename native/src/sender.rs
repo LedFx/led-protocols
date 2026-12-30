@@ -84,7 +84,6 @@ pub struct Sender<T: DatagramTransport> {
     /// The packets that name the universes of all parts.
     discovery: Vec<Vec<u8>>,
     sync_sequence: u8,
-    committed: bool,
     native_clock: Box<dyn Fn() -> Instant + Send>,
     last_data: Option<f64>,
     last_discovery: Option<f64>,
@@ -119,7 +118,6 @@ impl<T: DatagramTransport> Sender<T> {
             sync,
             discovery: Vec::new(),
             sync_sequence: 0,
-            committed: false,
             last_data: None,
             last_discovery: None,
             datagrams: 0,
@@ -309,46 +307,48 @@ impl<T: DatagramTransport> Sender<T> {
     }
     /// Send one picture of all parts. One without a new frame shows its last.
     pub fn send(&mut self, now: f64) -> io::Result<()> {
-        if !self.universes.all().iter().any(Universe::live) {
+        // Also what a remove() that failed could not turn dark.
+        let sending = |u: &Universe| u.live() || u.left();
+        if !self.universes.all().iter().any(sending) {
             return Ok(());
         }
         self.universes.stage();
         let deadline = (self.native_clock)() + Duration::from_millis(200);
-        self.transmit(Bank::Staging, false, deadline, Universe::live)?;
+        self.transmit(Bank::Staging, false, deadline, sending)?;
         self.universes.commit();
-        self.committed = true;
         self.last_data = Some(now);
+        self.end_left(deadline);
         Ok(())
     }
     pub fn service(&mut self, now: f64) -> io::Result<()> {
         // Maintenance never advertises or refreshes an uninitialized source.
-        let sending = |u: &Universe| u.used && u.live();
-        if self.closed || !self.committed || !self.universes.all().iter().any(sending) {
+        let sending = |u: &Universe| u.used && u.whole();
+        if self.closed || !self.universes.all().iter().any(sending) {
             return Ok(());
         }
         let deadline = (self.native_clock)() + Duration::from_millis(200);
         self.announce(now, deadline);
-        if self.last_data.is_some_and(|last| now - last >= 0.8) {
+        if self.last_data.is_none_or(|last| now - last >= 0.8) {
             self.transmit(Bank::Committed, false, deadline, sending)?;
             self.last_data = Some(now);
+            self.end_left(deadline);
         }
         Ok(())
     }
     /// Take a part out. Its channels go dark at once; the others keep the picture that
-    /// went out last. A universe without another part ends its stream.
-    pub fn remove(&mut self, part: usize) {
-        let Some(numbers) = self.universes.remove(part) else {
-            return;
-        };
-        if self.closed {
-            return;
+    /// went out last. A universe without another part ends its stream. If that fails, it
+    /// gives the error, and the next send or refresh does it.
+    pub fn remove(&mut self, part: usize) -> Option<String> {
+        let numbers = self.universes.remove(part)?;
+        let dark = |u: &Universe| u.left() || u.used && numbers.contains(&usize::from(u.number));
+        if self.closed || !self.universes.all().iter().any(dark) {
+            return None;
         }
-        let of_part = |u: &Universe| u.used && numbers.contains(&usize::from(u.number));
         let deadline = (self.native_clock)() + Duration::from_secs(1);
-        self.cleanup_error = None;
-        self.end(deadline, true, of_part, |u: &Universe| {
-            of_part(u) && !u.live()
-        });
+        self.transmit(Bank::Committed, false, deadline, dark)
+            .and_then(|()| self.end(deadline, Universe::left))
+            .err()
+            .map(|e| e.to_string())
     }
     pub fn close(&mut self, blackout: bool, _now: f64) {
         if self.closed {
@@ -356,48 +356,44 @@ impl<T: DatagramTransport> Sender<T> {
         }
         self.closed = true;
         let deadline = (self.native_clock)() + Duration::from_secs(1);
-        if blackout {
+        let used = |u: &Universe| u.used;
+        let mut result = Ok(());
+        if blackout && self.universes.all().iter().any(used) {
             self.universes.clear();
+            result = self.transmit(Bank::Committed, false, deadline, used);
         }
-        self.end(deadline, blackout, |u| u.used, |u| u.used);
+        let ended = self.end(deadline, used);
+        self.cleanup_error = result.and(ended).err().map(|e| e.to_string());
         self.transport.close();
     }
-    /// Show what is left of the last picture in the universes that `shown` picks, and
-    /// end the streams of those that `ended` picks. Keeps the first error.
-    fn end(
-        &mut self,
-        deadline: Instant,
-        show: bool,
-        shown: impl Fn(&Universe) -> bool,
-        ended: impl Fn(&Universe) -> bool,
-    ) {
-        if show
-            && self.universes.all().iter().any(&shown)
-            && let Err(e) = self.transmit(Bank::Committed, false, deadline, shown)
-        {
-            self.cleanup_error = Some(e.to_string());
+    /// End the streams of the universes whose last part is gone, after they went dark.
+    /// It isn't frame data, so a failure is counted, not raised: they stay `left`, and
+    /// the next picture tries it again.
+    fn end_left(&mut self, deadline: Instant) {
+        let _ = self.end(deadline, Universe::left);
+    }
+    /// End the streams of the universes that `which` picks. Gives the first error.
+    fn end(&mut self, deadline: Instant, which: impl Fn(&Universe) -> bool) -> io::Result<()> {
+        let mut result = Ok(());
+        if !self.universes.all().iter().any(&which) {
+            return result;
         }
         for _ in 0..3 {
-            if !self.universes.all().iter().any(&ended) {
-                break;
-            }
             if (self.native_clock)() >= deadline {
-                if self.cleanup_error.is_none() {
-                    self.cleanup_error = Some("shutdown deadline".to_owned());
-                }
+                let late = io::Error::new(io::ErrorKind::TimedOut, "shutdown deadline");
+                result = result.and(Err(late));
                 break;
             }
-            if let Err(e) = self.transmit(Bank::Committed, true, deadline, &ended)
-                && self.cleanup_error.is_none()
-            {
-                self.cleanup_error = Some(e.to_string());
+            result = result.and(self.transmit(Bank::Committed, true, deadline, &which));
+        }
+        if result.is_ok() {
+            for universe in self.universes.all() {
+                if which(universe) {
+                    universe.used = false;
+                }
             }
         }
-        for universe in self.universes.all() {
-            if ended(universe) {
-                universe.used = false;
-            }
-        }
+        result
     }
 }
 

@@ -100,6 +100,11 @@ def _socket_engine(destinations: E131Destinations, sync: bytes) -> _e131.Engine:
     return _e131.Engine(destinations.receiver, sync, destinations.is_broadcast)
 
 
+def _log_cleanup_error(error: str | None) -> None:
+    if error:
+        _LOGGER.warning("E1.31 cleanup failed: %s", error)
+
+
 class E131Part:
     """One light of a SharedE131Sender. Its add() makes one."""
 
@@ -125,8 +130,9 @@ class E131Part:
         """Take the light out of the sender, which clears its channels.
 
         They go dark at once, and the other lights in its universes show their last
-        picture once more. A universe without another light ends its stream. A second
-        call does nothing.
+        picture once more. A universe without another light ends its stream. If this
+        can't go out, it is logged, and the next send() does it. A second call does
+        nothing.
         """
         self._sender._remove(self._native)
 
@@ -258,8 +264,7 @@ class SharedE131Sender:
     def _remove(self, native: _e131.EnginePart) -> None:
         with self._lock:
             if self._lights.pop(native, None) is not None:
-                native.remove(self._discovery())
-                self._log_cleanup_error()
+                _log_cleanup_error(native.remove(self._discovery()))
 
     def send(self) -> None:
         """Send one picture of all lights. One without a new frame shows its last.
@@ -277,12 +282,9 @@ class SharedE131Sender:
 
     def close(self, blackout: bool = True) -> None:
         """Turn all lights dark, end the streams, and close the socket."""
-        self._engine.close(blackout, self._clock())
-        self._log_cleanup_error()
-
-    def _log_cleanup_error(self) -> None:
-        if error := self._engine.cleanup_error():
-            _LOGGER.warning("E1.31 cleanup failed: %s", error)
+        if not self.closed:
+            self._engine.close(blackout, self._clock())
+            _log_cleanup_error(self._engine.cleanup_error())
 
     @property
     def closed(self) -> bool:

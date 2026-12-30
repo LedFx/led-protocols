@@ -318,6 +318,8 @@ as `C R TTT SSS`: type 3 is RGBW, type 1 RGB, and size 3 is eight bits. WLED cal
 two `DDP_TYPE_RGBW32` and `DDP_TYPE_RGB24`. Levels become bytes first, as described
 below, and the white comes out of these bytes. A receiver that knows no RGBW reads
 them as RGB, so its colors run into each other: choose white only for one that does.
+WLED reads RGBW over DDP from version 0.14 on. Older ones, such as 0.13.3, always read
+three channels for each LED.
 
 Each sender owns its UDP socket and synchronously sends a complete frame under a
 single 200 ms socket deadline. DDP uses 1440-byte payload chunks, a final PUSH,
@@ -508,7 +510,8 @@ and its `add` takes a `ChannelLayout` and a `priority`.
   `even_packet_size`, and for sACN the same priority. Otherwise `add` raises
   `UniverseSettingsDiffer`.
 - `remove` turns only that light dark, at once. The others show their last picture once
-  more. In sACN, a universe without another light ends its stream.
+  more. In sACN, a universe without another light ends its stream. If this can't go out,
+  it is logged, and the next `send` does it.
 - Lights come and go while the sender stays: sequence numbers go on, and so does the
   sACN CID.
 

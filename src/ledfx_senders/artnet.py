@@ -1,5 +1,6 @@
 """Art-Net senders with cached channel layouts and owned UDP transport."""
 
+import logging
 import threading
 from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv6Address
@@ -13,6 +14,8 @@ from ledfx_senders._destination import SocketDestination, socket_destination
 from ledfx_senders._validation import _color, _integer, _placed_channels, _placement
 from ledfx_senders.frames import Frame
 from ledfx_senders.sharing import check_can_share
+
+_LOGGER = logging.getLogger(__name__)
 
 DEFAULT_PORT = 6454
 
@@ -126,6 +129,11 @@ def _normalized(frame: Frame, layout: ArtNetLayout) -> tuple[Frame, int]:
     return original(frame, layout.pixel_count * 3)
 
 
+def _log_cleanup_error(error: str | None) -> None:
+    if error:
+        _LOGGER.warning("Art-Net cleanup failed: %s", error)
+
+
 class ArtNetPart:
     """One light of a SharedArtNetSender. Its add() makes one."""
 
@@ -151,7 +159,8 @@ class ArtNetPart:
         """Take the light out of the sender, which clears its channels.
 
         They go dark at once, and the other lights in its universes show their last
-        picture once more. A second call does nothing.
+        picture once more. If this can't go out, it is logged, and the next send()
+        does it. A second call does nothing.
         """
         self._sender._remove(self._native)
 
@@ -254,7 +263,7 @@ class SharedArtNetSender:
     def _remove(self, native: _native.ArtNetEnginePart) -> None:
         with self._lock:
             if self._layouts.pop(native, None) is not None:
-                native.remove()
+                _log_cleanup_error(native.remove())
 
     def send(self) -> None:
         """Send one picture of all lights. One without a new frame shows its last.
@@ -265,7 +274,9 @@ class SharedArtNetSender:
 
     def close(self, blackout: bool = True) -> None:
         """Turn all lights dark, and close the socket. See ArtNetSender.close()."""
-        self._engine.close(blackout)
+        if not self.closed:
+            self._engine.close(blackout)
+            _log_cleanup_error(self._engine.cleanup_error())
 
     @property
     def closed(self) -> bool:
@@ -327,6 +338,7 @@ class ArtNetSender:
     def _use(self, layout: ArtNetLayout, sender: SharedArtNetSender) -> None:
         self.channel_count = layout.pixel_count * 3
         self._layout = layout
+        self._sender = sender
         self._engine = sender._engine
         self._part = sender.add(layout)._native
 
@@ -422,9 +434,9 @@ class ArtNetSender:
         """Wait for any in-flight frame, then use a separate 200ms blackout budget.
 
         All configured payload slots are cleared, including ambles and padding.
-        Cleanup errors are recorded; transport closes even after partial blackout.
+        Cleanup errors are logged; transport closes even after partial blackout.
         """
-        self._engine.close(blackout)
+        self._sender.close(blackout)
 
     @property
     def closed(self) -> bool:

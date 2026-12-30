@@ -172,8 +172,8 @@ impl EnginePart {
         self.put(py, frame, |sender| sender.send(now).map_err(e131_error))
     }
     /// Take the part out: its channels go dark at once. `discovery` names the
-    /// universes that are left.
-    fn remove(&self, py: Python<'_>, discovery: Vec<Vec<u8>>) -> PyResult<()> {
+    /// universes that are left. Gives the error if the dark packets can't go out.
+    fn remove(&self, py: Python<'_>, discovery: Vec<Vec<u8>>) -> PyResult<Option<String>> {
         let mut sender = self
             .output
             .lock_py_attached(py)
@@ -182,8 +182,7 @@ impl EnginePart {
         sender
             .set_discovery(discovery)
             .map_err(PyValueError::new_err)?;
-        py.detach(|| sender.remove(self.part));
-        Ok(())
+        Ok(py.detach(|| sender.remove(self.part)))
     }
 }
 impl EnginePart {

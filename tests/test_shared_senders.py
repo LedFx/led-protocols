@@ -3,9 +3,11 @@
 import random
 import socket
 import threading
+import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from itertools import product
+from itertools import count, product
 from uuid import UUID
 
 import numpy as np
@@ -497,6 +499,72 @@ def test_layouts_can_be_checked_without_a_sender() -> None:
             check_can_share(over_it, one)
 
 
+def channels_one_by_one(layout: ArtNetLayout) -> set[tuple[int, int]]:
+    """Each channel of a light with its universe, counted from 1."""
+    group = layout.pixels_per_device
+    if not 0 < group <= layout.pixel_count:
+        group = layout.pixel_count
+    leds = group * (3 if layout.white_mode == "None" else 4)
+    placed = len(layout.pre_amble) + leds + len(layout.post_amble)
+    universe, channel = layout.universe, layout.dmx_start_address
+    found = set()
+    while channel > layout.packet_size:
+        universe, channel = universe + 1, channel - layout.packet_size
+    for _ in range(layout.pixel_count // group * placed):
+        found.add((universe, channel))
+        channel += 1
+        if channel > layout.packet_size:
+            universe, channel = universe + 1, 1
+    return found
+
+
+def test_random_lights_share_exactly_when_no_channel_is_in_both() -> None:
+    pick = random.Random(1)
+
+    def light() -> ArtNetLayout:
+        return ArtNetLayout(
+            pixel_count=pick.randint(1, 9),
+            universe=pick.randint(0, 5),
+            packet_size=pick.choice([20, 20, 20, 20, 19]),
+            dmx_start_address=pick.randint(1, 50),
+            pixels_per_device=pick.randint(0, 4),
+            pre_amble=bytes(pick.randint(0, 3)),
+            post_amble=bytes(pick.randint(0, 2)),
+            white_mode=pick.choice(["None", "Zero"]),
+        )
+
+    seen: Counter[str] = Counter()
+    for _ in range(5000):
+        one, other = light(), light()
+        mine, theirs = channels_one_by_one(one), channels_one_by_one(other)
+        first = max(one.universe, other.universe)
+        meet = first <= min(max(mine)[0], max(theirs)[0])
+        both = mine & theirs
+        if meet and one.packet_size != other.packet_size:
+            with pytest.raises(UniverseSettingsDiffer) as differ:
+                check_can_share(one, other)
+            assert (differ.value.layout, differ.value.universe) == (other, first)
+            seen["other size"] += 1
+        elif meet and both:
+            with pytest.raises(ChannelsTaken) as refused:
+                check_can_share(one, other)
+            error = refused.value
+            universe = min(both)[0]
+            taken = [channel for where, channel in theirs if where == universe]
+            assert error.layout is other
+            assert (error.universe, error.first, error.last) == (
+                universe,
+                min(taken),
+                max(taken),
+            )
+            seen["taken"] += 1
+        else:
+            check_can_share(one, other)
+            seen["side by side" if meet else "apart"] += 1
+    assert len(seen) == 4
+    assert min(seen.values()) > 100
+
+
 def test_sacn_counts_in_leds_only_when_it_has_to() -> None:
     assert ChannelLayout(4).universes == (1,)
     assert ChannelLayout(4, pre_amble=b"a").channel_positions == range(510, 515)
@@ -548,6 +616,171 @@ def test_every_picture_has_whole_frames_when_threads_fill_it(
         assert len(set(second[388:] + third[:176])) == 1
         assert len(set(third[199:349])) == 1
         assert not any(third[176:199]) and not any(third[349:])
+
+
+@PROTOCOLS
+def test_lights_come_and_go_while_others_are_filled_and_sent(
+    make: Callable[[], Output],
+) -> None:
+    output = make()
+    sender = output.sender
+    steady = output.add(300)  # to channel 388 of universe 2
+    steady.fill(b"\x01" * 900)
+    sender.send()
+    closing = threading.Event()
+    failures: list[BaseException] = []
+    rounds = Counter[int]()
+
+    def fill(level: int) -> None:
+        steady.fill(bytes([level]) * 900)
+
+    def come_and_go(universe: int, channel: int) -> Callable[[int], None]:
+        def once(level: int) -> None:
+            light = output.add(20, channel, universe)
+            light.fill(bytes([level]) * 60)
+            light.remove()
+            rounds[universe] += 1
+
+        return once
+
+    def repeat(work: Callable[[int], None]) -> None:
+        try:
+            for i in count():
+                work(i % 255 + 1)
+        except BaseException as error:  # noqa: BLE001 - shown by the test itself
+            if not (closing.is_set() and "sender closed" in str(error)):
+                failures.append(error)
+
+    threads = [
+        threading.Thread(target=repeat, args=(work,))
+        for work in (fill, come_and_go(2, 389), come_and_go(3, 1))
+    ]
+    for thread in threads:
+        thread.start()
+    try:
+        for i in count():
+            sender.send()
+            if isinstance(sender, SharedE131Sender):
+                sender.service()
+            if failures or (i > 200 and min(rounds[2], rounds[3]) > 20):
+                break
+    finally:
+        closing.set()
+        sender.close()
+        for thread in threads:
+            thread.join()
+    assert not failures
+    sent = output.levels()
+    for universe, levels in sent:
+        runs = {
+            1: [levels],
+            2: [levels[:388], levels[388:448]],
+            3: [levels[:60]],
+        }[universe]
+        assert all(len(set(run)) == 1 for run in runs)
+        assert not any(levels[sum(map(len, runs)) :])
+    # Only the close turned the steady light dark.
+    dark = [i for i, (_, levels) in enumerate(sent) if not levels[0]]
+    first = [i for i in dark if sent[i][0] == 1]
+    assert len(first) == 1
+    assert all(universe == 3 for universe, _ in (sent[i] for i in dark if i < first[0]))
+
+
+def test_a_universe_can_come_back_with_another_priority() -> None:
+    output = sacn()
+    source = output.sender
+    assert isinstance(source, SharedE131Sender)
+    numbers: list[int] = []
+    for priority in (100, 150, 100):
+        light = source.add(ChannelLayout(3), priority=priority)
+        light.fill(b"abc")
+        source.send()
+        light.remove()
+        levels = [levels[:3] for _, levels in output.levels()]
+        assert levels == [b"abc", bytes(3)]
+        data = [p for p in output.packets if len(p) == 638]
+        assert {p[108] for p in data} == {priority}
+        numbers += [p[111] for p in data]
+    assert numbers == list(range(15))
+
+
+def listen(port: int = 0) -> socket.socket:
+    receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    receiver.bind(("127.0.0.1", port))
+    receiver.settimeout(3)
+    return receiver
+
+
+def lose_the_receiver(
+    protocol: str,
+) -> tuple[SharedArtNetSender | SharedE131Sender, list[ArtNetPart | E131Part], int]:
+    """A sender whose two lights are lit, and whose next packet fails."""
+    sender: SharedArtNetSender | SharedE131Sender
+    with listen() as receiver:
+        port = receiver.getsockname()[1]
+        if protocol == "Art-Net":
+            sender = SharedArtNetSender(destination="127.0.0.1", port=port)
+        else:
+            sender = SharedE131Sender(
+                E131Destinations.unicast("127.0.0.1", port), source_name="test"
+            )
+            # Nothing may leave this computer.
+            sender._engine._test_loopback_multicast()
+        output = Output(sender)
+        lights = [output.add(1), output.add(1, channel=4)]
+        for light in lights:
+            light.fill(b"abc")
+        sender.send()
+        assert receiver.recv(2048)
+    # The OS tells of the closed port with a packet after the one that found it.
+    for _ in range(200):
+        try:
+            sender.send()
+        except ConnectionRefusedError:
+            break
+        time.sleep(0.01)
+    else:
+        pytest.fail("a closed receiver was never reported")
+    try:
+        sender.send()
+    except ConnectionRefusedError:
+        pass
+    time.sleep(0.05)
+    return sender, lights, port
+
+
+def cleanup_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    messages = [record.getMessage() for record in caplog.records]
+    return [message for message in messages if "cleanup failed" in message]
+
+
+@pytest.mark.parametrize("protocol,levels", [("Art-Net", 18), ("E1.31", 126)])
+def test_a_light_that_could_not_go_dark_does_so_with_the_next_picture(
+    protocol: str, levels: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    sender, lights, port = lose_the_receiver(protocol)
+    try:
+        lights[0].remove()
+        (warning,) = cleanup_warnings(caplog)
+        assert warning.startswith(f"{protocol} cleanup failed: ")
+        with listen(port) as receiver:
+            sender.send()
+            assert receiver.recv(2048)[levels : levels + 6] == b"\0\0\0abc"
+    finally:
+        sender.close()
+
+
+@pytest.mark.parametrize("protocol", ["Art-Net", "E1.31"])
+def test_a_close_that_fails_is_logged_once(
+    protocol: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    sender, lights, _ = lose_the_receiver(protocol)
+    sender.close()
+    assert len(cleanup_warnings(caplog)) == 1
+    for light in lights:
+        light.remove()
+    sender.close()
+    assert len(cleanup_warnings(caplog)) == 1
 
 
 def test_shared_senders_over_a_socket() -> None:

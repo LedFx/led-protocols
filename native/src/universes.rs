@@ -91,11 +91,14 @@ pub struct Universe {
     pub destination: SocketAddrV4,
     /// The number of its next or last packet, as the protocol counts them.
     pub sequence: u8,
-    /// Whether a packet went out since its first part came.
+    /// Whether a packet went out. When the last part goes, it stays so until the
+    /// receiver has been told.
     pub used: bool,
-    /// The parts that reach it, and those of them that have had a frame.
+    /// The parts that reach it, those of them that have had a frame, and those that
+    /// were in a picture that went out whole.
     parts: usize,
     filled: usize,
+    shown: usize,
 }
 impl Universe {
     /// Whether it has something to show. Nothing goes out for a part before its first
@@ -105,6 +108,15 @@ impl Universe {
     }
     pub fn taken(&self) -> bool {
         self.parts > 0
+    }
+    /// Whether its last part is gone, but the receiver doesn't know it yet.
+    pub fn left(&self) -> bool {
+        self.used && !self.live()
+    }
+    /// Whether the last picture has all that it shows. Not so after the first frame of
+    /// a part, until that went out whole: the last picture has black in its place.
+    pub fn whole(&self) -> bool {
+        self.shown == self.filled
     }
 }
 
@@ -119,6 +131,8 @@ struct Part {
     first: u16,
     placement: Placement,
     filled: bool,
+    /// Whether it was in a picture that went out whole.
+    shown: bool,
     /// Whether staging has its last frame.
     fresh: bool,
     /// Which of the banks have the channels before and after the LEDs.
@@ -194,6 +208,7 @@ impl Universes {
                             used: false,
                             parts: 1,
                             filled: 0,
+                            shown: 0,
                         },
                     );
                     self.banks[0].insert(at, template.clone());
@@ -205,6 +220,7 @@ impl Universes {
             first,
             placement,
             filled: false,
+            shown: false,
             fresh: false,
             fixed_in: [false; 2],
         }));
@@ -288,6 +304,16 @@ impl Universes {
         self.staging ^= 1;
         for part in self.parts.iter_mut().flatten() {
             part.fresh = false;
+            if part.shown || !part.filled {
+                continue;
+            }
+            let Ok(first) = self.all.binary_search_by_key(&part.first, |u| u.number) else {
+                continue;
+            };
+            part.shown = true;
+            for universe in &mut self.all[first..first + part.placement.universes] {
+                universe.shown += 1;
+            }
         }
     }
 
@@ -304,6 +330,7 @@ impl Universes {
         for universe in &mut self.all[first..first + part.placement.universes] {
             universe.parts -= 1;
             universe.filled -= usize::from(part.filled);
+            universe.shown -= usize::from(part.shown);
         }
         let first = usize::from(part.first);
         part.filled

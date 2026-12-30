@@ -46,7 +46,8 @@ class EnginePart:
         that cannot go out is counted in counters(), not raised.
         """
 
-    def remove(self, discovery: Sequence[bytes]) -> None: ...
+    def remove(self, discovery: Sequence[bytes]) -> str | None:
+        """Take the part out. Gives the error if its channels can't go dark yet."""
 
 class Engine:
     def __init__(
@@ -181,7 +182,8 @@ class ArtNetEnginePart:
         OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
         cannot be reached. A broadcast reports neither.
         """
-    def remove(self) -> None: ...
+    def remove(self) -> str | None:
+        """Take the part out. Gives the error if its channels can't go dark yet."""
 
 class ArtNetEngine:
     def __init__(
