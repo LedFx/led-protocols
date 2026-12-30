@@ -449,8 +449,8 @@ by deterministic byte normalization. Byte order conversion preserves float width
 
 The packets of a universe are numbered from 1 to 255, then from 1 again: 0 would say
 that a packet has no number. Each universe has numbers of its own, because a receiver
-looks for late packets in one universe at a time. Up to 0.9.1 all universes shared one
-count, from 0 to 255.
+looks for late packets in one universe at a time. Older versions numbered them from 0 to
+255, with one count for all universes.
 
 A light with several universes may show each as it arrives, so that a picture tears.
 With `sync=True`, off by default, an ArtSync packet follows every frame and the
