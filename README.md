@@ -297,6 +297,23 @@ opc.send(bytes(300))
 opc.close()
 ```
 
+`DDPSender` takes the color order and the white LEDs of [Art-Net](#art-net), as
+`rgb_order` and `white_mode`:
+
+```python
+sender = DDPSender(
+    300, destination="192.0.2.10", rgb_order="GRB", white_mode="Accurate"
+)
+sender.send(bytes(300))  # still red, green and blue for each of the 100 LEDs
+```
+
+With white LEDs it sends four channels for each LED, and data type 0x1B in place of
+0x0B. The [DDP specification](http://www.3waylabs.com/ddp/) has this byte
+as `C R TTT SSS`: type 3 is RGBW, type 1 RGB, and size 3 is eight bits. WLED calls the
+two `DDP_TYPE_RGBW32` and `DDP_TYPE_RGB24`. Levels become bytes first, as described
+below, and the white comes out of these bytes. A receiver that knows no RGBW reads
+them as RGB, so its colors run into each other: choose white only for one that does.
+
 Each sender owns its UDP socket and synchronously sends a complete frame under a
 single 200 ms socket deadline. DDP uses 1440-byte payload chunks, a final PUSH,
 and sequences starting at 2 and wrapping through 1–15. OPC sends one datagram;
@@ -348,6 +365,10 @@ gone while nothing changes, and lets one that missed a packet catch up. The
 default, `None`, never repeats a frame.
 `UDPRealtimeSender` supports DRGB, WARLS, DRGBW, DNRGB, adaptive and raw RGB modes;
 its `keepalive_interval` accepts the application's configured refresh threshold.
+`rgb_order` and `white_mode` are those of [Art-Net](#art-net). The order counts for all
+modes. Only DRGBW has room for white, for 364 LEDs at most; every other packet, also
+the one that DRGBW falls back to for more LEDs, has the whole color in red, green and
+blue. Without a white mode the white in DRGBW is 0.
 The default interval is half the timeout. Eligibility uses strict elapsed-time
 comparison and all chunks of a DNRGB refresh are sent together.
 

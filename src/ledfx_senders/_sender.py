@@ -8,7 +8,7 @@ from numpy.typing import NDArray
 
 from ledfx_senders import _native
 from ledfx_senders._destination import SocketDestination, socket_destination
-from ledfx_senders._validation import _integer
+from ledfx_senders._validation import _color, _integer
 from ledfx_senders.frames import Frame
 
 
@@ -69,6 +69,8 @@ class _PacketSender:
         backend: str = "batched",
         batch_size: int = 64,
         override_destination: SocketDestination | None = None,
+        rgb_order: str = "RGB",
+        white_mode: str = "None",
     ) -> None:
         opc = self._protocol == "opc"
         _integer(
@@ -81,6 +83,7 @@ class _PacketSender:
         _integer(
             identifier, "channel" if opc else "destination_id", 0 if opc else 1, 255
         )
+        _color(rgb_order, white_mode)
         address = socket_destination(destination, port)
         self.channel_count = count * 3 if opc else count
         self._engine = _native.PacketEngine(
@@ -92,6 +95,8 @@ class _PacketSender:
             backend,
             batch_size,
             override_destination,
+            rgb_order,
+            white_mode,
         )
 
     @classmethod
@@ -107,6 +112,8 @@ class _PacketSender:
         backend: str = "batched",
         batch_size: int = 64,
         override_destination: SocketDestination | None = None,
+        rgb_order: str = "RGB",
+        white_mode: str = "None",
     ) -> Self:
         sender = cls.__new__(cls)
         opc = cls._protocol == "opc"
@@ -119,6 +126,8 @@ class _PacketSender:
             backend,
             batch_size,
             override_destination,
+            rgb_order,
+            white_mode,
         )
         return sender
 
@@ -182,6 +191,8 @@ class _StatefulSender:
         backend: str,
         batch_size: int,
         override_destination: SocketDestination | None,
+        rgb_order: str = "RGB",
+        white_mode: str = "None",
     ) -> None:
         _integer(
             pixel_count,
@@ -191,6 +202,7 @@ class _StatefulSender:
         )
         _integer(port, "port", 1, 65535)
         _integer(timeout, "timeout", 1, 255)
+        _color(rgb_order, white_mode)
         self.channel_count = pixel_count * 3
         address = socket_destination(destination, port)
         self._engine = _native.StatefulEngine(
@@ -206,4 +218,6 @@ class _StatefulSender:
             backend,
             batch_size,
             override_destination,
+            rgb_order,
+            white_mode,
         )

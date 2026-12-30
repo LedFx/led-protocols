@@ -1,5 +1,6 @@
 //! Stateful OSC and WLED realtime submission over the shared deadline transport.
 use crate::{
+    color::{Color, White},
     destination::SocketDestination,
     original::Original,
     osc,
@@ -31,11 +32,19 @@ enum Layout {
         kind: u8,
         adaptive: bool,
         timeout: u8,
+        /// What the packets have room for: white LEDs only in DRGBW.
+        color: Color,
+        colored: Vec<u8>,
         packets: Vec<Vec<u8>>,
     },
 }
 impl Layout {
-    fn realtime(pixels: usize, mode: &str, timeout: u8) -> Result<Self, &'static str> {
+    fn realtime(
+        pixels: usize,
+        mode: &str,
+        timeout: u8,
+        color: Color,
+    ) -> Result<Self, &'static str> {
         if pixels > 65536 || timeout == 0 {
             return Err("invalid realtime pixel count or timeout");
         }
@@ -51,6 +60,13 @@ impl Layout {
             }
             _ => return Err("invalid realtime packet type"),
         };
+        // A packet without white leaves it in the colors, also with White::Accurate.
+        let white = match (kind, color.white) {
+            (3, White::None) => White::Zero,
+            (3, white) => white,
+            _ => White::None,
+        };
+        let color = Color { white, ..color };
         let packets = if kind == 4 {
             (0..pixels)
                 .step_by(DNRGB_PIXELS)
@@ -63,6 +79,8 @@ impl Layout {
             kind,
             adaptive: mode == "adaptive_smallest" && pixels <= 255,
             timeout,
+            color,
+            colored: vec![0; pixels * color.channels()],
             packets,
         })
     }
@@ -82,8 +100,16 @@ impl Layout {
                 kind,
                 adaptive,
                 timeout,
+                color,
+                colored,
                 packets,
             } => {
+                let bytes = if *color == Color::RGB {
+                    bytes
+                } else {
+                    color.apply(bytes, colored);
+                    colored
+                };
                 let kind = if *adaptive {
                     if changed * 4 < mask.len() * 3 { 1 } else { 2 }
                 } else {
@@ -108,7 +134,7 @@ impl Layout {
                         packet.extend_from_slice(&[kind, *timeout])
                     }
                     match kind {
-                        0 | 2 => packet.extend_from_slice(bytes),
+                        0 | 2 | 3 => packet.extend_from_slice(bytes),
                         1 => {
                             for (i, (rgb, &changed)) in
                                 bytes.as_chunks::<3>().0.iter().zip(mask).enumerate()
@@ -117,12 +143,6 @@ impl Layout {
                                     packet.push(i as u8);
                                     packet.extend_from_slice(rgb)
                                 }
-                            }
-                        }
-                        3 => {
-                            for rgb in bytes.as_chunks::<3>().0 {
-                                packet.extend_from_slice(rgb);
-                                packet.push(0)
                             }
                         }
                         _ => unreachable!(),
@@ -245,7 +265,7 @@ pub struct StatefulEngine {
 #[pymethods]
 impl StatefulEngine {
     #[new]
-    #[pyo3(signature=(protocol,pixels,destination,mode_name,paths,timeout,minimise,interval,mode="socket",backend="batched",batch_size=64,override_destination=None))]
+    #[pyo3(signature=(protocol,pixels,destination,mode_name,paths,timeout,minimise,interval,mode="socket",backend="batched",batch_size=64,override_destination=None,rgb_order="RGB",white_mode="None"))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         protocol: &str,
@@ -260,6 +280,8 @@ impl StatefulEngine {
         backend: &str,
         batch_size: usize,
         override_destination: Option<SocketDestination>,
+        rgb_order: &str,
+        white_mode: &str,
     ) -> PyResult<Self> {
         if pixels == 0
             || pixels > 1_000_000
@@ -270,7 +292,8 @@ impl StatefulEngine {
         let count = pixels * 3;
         let layout = match protocol {
             "osc" => osc::Layout::new(count, mode_name, paths).map(Layout::Osc),
-            "realtime" => Layout::realtime(pixels, mode_name, timeout),
+            "realtime" => Color::new(rgb_order, white_mode)
+                .and_then(|color| Layout::realtime(pixels, mode_name, timeout, color)),
             _ => Err("invalid protocol"),
         }
         .map_err(PyValueError::new_err)?;

@@ -21,7 +21,7 @@ fn state(pixels: usize, osc: bool) -> State<Probe> {
             .unwrap(),
         )
     } else {
-        Layout::realtime(pixels, "DNRGB", 1).unwrap()
+        Layout::realtime(pixels, "DNRGB", 1, Color::RGB).unwrap()
     };
     State {
         current: Original {

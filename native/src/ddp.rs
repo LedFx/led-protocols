@@ -1,5 +1,6 @@
 //! Whole-frame DDP/OPC engine sharing owned banks and deadline UDP transport.
-use crate::buffer::{Banks, NumericPolicy};
+use crate::buffer::{Banks, Levels, NumericPolicy};
+use crate::color::{Color, White};
 use crate::destination::SocketDestination;
 use crate::sender::Transport;
 use crate::transport::{Datagram, DatagramTransport, os_error};
@@ -16,24 +17,37 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn banks(count: usize, id: u8) -> Result<Banks, &'static str> {
-    if count == 0 || count > u32::MAX as usize || id == 0 {
+/// The data types of the DDP specification: bits 3-5 name the colors, and 3 in the
+/// lower bits is eight bits for each channel.
+const RGB: u8 = 0b00_001_011;
+const RGBW: u8 = 0b00_011_011;
+
+fn banks(count: usize, id: u8, color: Color) -> Result<Banks, &'static str> {
+    let sent = color.sent_count(count)?;
+    if sent == 0 || sent > u32::MAX as usize || id == 0 {
         return Err("invalid DDP channel count or destination ID");
     }
+    let data_type = if color.white == White::None {
+        RGB
+    } else {
+        RGBW
+    };
     let mut templates = Vec::new();
     let mut spans = Vec::new();
-    for start in (0..count).step_by(1440) {
-        let len = (count - start).min(1440);
+    // 1440 bytes are whole LEDs, with three channels and with four.
+    for start in (0..sent).step_by(1440) {
+        let len = (sent - start).min(1440);
         let mut p = vec![0; 10 + len];
-        p[0] = if start + len == count { 0x41 } else { 0x40 };
-        p[2] = 11;
+        p[0] = if start + len == sent { 0x41 } else { 0x40 };
+        p[2] = data_type;
         p[3] = id;
         p[4..8].copy_from_slice(&(start as u32).to_be_bytes());
         p[8..10].copy_from_slice(&(len as u16).to_be_bytes());
         spans.push((templates.len(), start, 0, len));
         templates.push(p);
     }
-    Banks::with_policy(templates, spans, count, 10, NumericPolicy::Wrap)
+    let levels = Levels::new(count, NumericPolicy::Wrap, color)?;
+    Banks::with_levels(templates, spans, levels, 10)
 }
 
 struct State<T: DatagramTransport> {
@@ -122,7 +136,7 @@ impl PacketEngine {
     }
 
     #[new]
-    #[pyo3(signature=(protocol,count,destination,identifier,mode="socket",backend="batched",batch_size=64,override_destination=None))]
+    #[pyo3(signature=(protocol,count,destination,identifier,mode="socket",backend="batched",batch_size=64,override_destination=None,rgb_order="RGB",white_mode="None"))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         protocol: &str,
@@ -133,9 +147,12 @@ impl PacketEngine {
         backend: &str,
         batch_size: usize,
         override_destination: Option<SocketDestination>,
+        rgb_order: &str,
+        white_mode: &str,
     ) -> PyResult<Self> {
+        let color = Color::new(rgb_order, white_mode).map_err(PyValueError::new_err)?;
         let banks = match protocol {
-            "ddp" => banks(count, identifier),
+            "ddp" => banks(count, identifier, color),
             "opc" => crate::opc::banks(count, identifier),
             _ => return Err(PyValueError::new_err("invalid protocol")),
         }
