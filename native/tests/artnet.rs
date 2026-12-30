@@ -51,6 +51,7 @@ fn state<T: DatagramTransport>(pixels: usize, transport: T) -> State<T> {
     State {
         committed: layout.packets.clone(),
         sequences: vec![0; layout.packets.len()],
+        sync: false,
         layout,
         input: Original {
             bytes: vec![31; pixels * 3],
@@ -101,6 +102,36 @@ fn accepted_prefix_sequence_atomic_commit_and_blackout_failure() {
     let calls = s.transport.deadlines.len();
     s.close(true);
     assert_eq!(s.transport.deadlines.len(), calls);
+}
+#[test]
+fn an_art_sync_only_follows_a_whole_frame_and_its_failure_fails_the_frame() {
+    let mut s = state(
+        400,
+        Probe {
+            prefix: 2,
+            fail: false,
+            closed: false,
+            deadlines: Vec::new(),
+            packets: Vec::new(),
+        },
+    );
+    s.sync = true;
+    assert!(s.send(false).is_err());
+    assert!(s.transport.packets.iter().all(|p| p != ART_SYNC));
+    s.transport.prefix = 1024;
+    s.send(false).unwrap();
+    assert_eq!(s.transport.packets.last().unwrap(), ART_SYNC);
+    let deadlines = &s.transport.deadlines;
+    assert_eq!(
+        deadlines[deadlines.len() - 2],
+        deadlines[deadlines.len() - 1]
+    );
+    let committed = s.committed.clone();
+    s.input.bytes.fill(9);
+    s.transport.fail = true;
+    assert!(s.send_sync(Instant::now()).is_err());
+    assert!(s.send(false).is_err());
+    assert_eq!(s.committed, committed);
 }
 #[test]
 fn frame_and_cleanup_each_use_one_total_budget() {

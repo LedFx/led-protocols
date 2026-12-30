@@ -25,6 +25,7 @@ def sender(
     rgb_order: str = "RGB",
     white_mode: str = "None",
     broadcast: bool = False,
+    sync: bool = False,
     mode: str = "capture",
     destination: str | IPv4Address = "127.0.0.1",
 ) -> ArtNetSender:
@@ -42,6 +43,7 @@ def sender(
         rgb_order=rgb_order,
         white_mode=white_mode,
         broadcast=broadcast,
+        sync=sync,
         mode=mode,
     )
 
@@ -148,6 +150,32 @@ def test_a_universe_counts_its_packets_from_1_to_255() -> None:
         numbers = [number for address, number, _ in receipts if address == universe]
         # 0 would say that the packet has no number.
         assert numbers == [*range(1, 256), 1, 2, 3]
+
+
+def test_an_art_sync_follows_every_frame_and_the_blackout() -> None:
+    s = sender(400, sync=True)
+    s.send(bytes([5]) * 1200)
+    s.send(bytes([6]) * 1200)
+    s.close()
+    packets = [p for p, _ in s._engine.captures()]
+    assert {to for _, to in s._engine.captures()} == {"127.0.0.1:6454"}
+    # ID, OpSync 0x5200 with the low byte first, version 14, Aux1 and Aux2.
+    sync = b"Art-Net\0" + bytes([0x00, 0x52, 0, 14, 0, 0])
+    assert packets[3::4] == [sync] * 3
+    levels = [decode(p)[2][0] for i, p in enumerate(packets) if i % 4 != 3]
+    assert levels == [5, 5, 5, 6, 6, 6, 0, 0, 0]
+    assert s._engine.counters() == (12, sum(map(len, packets)), 0)
+
+
+@pytest.mark.parametrize("sync", [False, True])
+def test_sync_changes_no_other_packet(sync: bool) -> None:
+    s = sender(400, sync=sync)
+    s.send(bytes(range(240)) * 5)
+    without = sender(400)
+    without.send(bytes(range(240)) * 5)
+    data = [c for c in s._engine.captures() if len(c[0]) > 14]
+    assert data == without._engine.captures()
+    assert len(s._engine.captures()) - len(data) == int(sync)
 
 
 def test_every_configured_universe_gets_a_blackout() -> None:

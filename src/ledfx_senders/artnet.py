@@ -18,6 +18,8 @@ class ArtNetSender:
     Logical packet_size is independent of wire padding. Odd lengths with
     even_packet_size=False retain legacy compatibility. The packets of a universe are
     numbered from 1 to 255.
+    With sync, an ArtSync packet follows each frame, to the same address, so that the
+    receiver shows all universes at once. Not every receiver knows it.
     Float conversion follows deterministic wrap AFTER original-dtype arithmetic:
     finite [-2**31, 2**31) truncates modulo256; other finite values become zero.
     Nonfinite inputs/results reject atomically. Callers must not mutate input
@@ -40,6 +42,7 @@ class ArtNetSender:
         rgb_order: str,
         white_mode: str,
         broadcast: bool,
+        sync: bool = False,
     ) -> None:
         self._setup(
             destination=destination,
@@ -55,6 +58,7 @@ class ArtNetSender:
             rgb_order=rgb_order,
             white_mode=white_mode,
             broadcast=broadcast,
+            sync=sync,
         )
 
     @staticmethod
@@ -111,6 +115,7 @@ class ArtNetSender:
         rgb_order: str,
         white_mode: str,
         broadcast: bool,
+        sync: bool = False,
         mode: str = "socket",
         backend: str = "batched",
         batch_size: int = 64,
@@ -128,8 +133,8 @@ class ArtNetSender:
             white_mode=white_mode,
         )
         _integer(port, "port", 1, 65535)
-        if type(even_packet_size) is not bool or type(broadcast) is not bool:
-            raise TypeError("even_packet_size and broadcast must be bool")
+        if not all(type(v) is bool for v in (even_packet_size, broadcast, sync)):
+            raise TypeError("even_packet_size, broadcast and sync must be bool")
         self.channel_count = pixel_count * 3
         self._indices = ["RGB".index(c) for c in rgb_order]
         self._white = white_mode
@@ -151,6 +156,7 @@ class ArtNetSender:
             backend,
             batch_size,
             override_destination,
+            sync,
         )
 
     @classmethod
@@ -170,6 +176,7 @@ class ArtNetSender:
         rgb_order: str,
         white_mode: str,
         broadcast: bool,
+        sync: bool = False,
         mode: str,
         backend: str = "batched",
         batch_size: int = 64,
@@ -190,6 +197,7 @@ class ArtNetSender:
             rgb_order=rgb_order,
             white_mode=white_mode,
             broadcast=broadcast,
+            sync=sync,
             mode=mode,
             backend=backend,
             batch_size=batch_size,

@@ -452,6 +452,15 @@ that a packet has no number. Each universe has numbers of its own, because a rec
 looks for late packets in one universe at a time. Up to 0.9.1 all universes shared one
 count, from 0 to 255.
 
+A light with several universes may show each as it arrives, so that a picture tears.
+With `sync=True`, off by default, an ArtSync packet follows every frame and the
+blackout of `close`, and the receiver shows all of them at once. It goes where the
+universes go: to the one receiver, or to the broadcast address with `broadcast`. The
+[specification](https://art-net.org.uk/downloads/art-net.pdf) wants a broadcast, but
+that would reach the lights of other senders on this computer too, in the middle of
+their frames. Not every receiver knows ArtSync, and WLED ignores it. One that does
+waits for it from then on, until none has come for four seconds.
+
 A send has one 200ms transport deadline. Accepted packets advance sequence;
 unsent packets do not, and only a complete frame replaces committed state.
 `close(blackout=True)` waits for any current frame, then uses a separate 200ms

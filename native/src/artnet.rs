@@ -210,6 +210,10 @@ fn numeric(
     }
     Ok(())
 }
+/// Asks the receiver to show the universes it has got since the last one, all at once:
+/// OpSync, protocol version 14, and two bytes without a meaning.
+const ART_SYNC: &[u8; 14] = b"Art-Net\0\x00\x52\x00\x0e\x00\x00";
+
 /// The sequence numbers of a universe go from 1 to 255, as 0 says that a packet has
 /// none.
 fn next_sequence(sequence: u8) -> u8 {
@@ -228,6 +232,7 @@ struct State<T: DatagramTransport> {
     /// The number each universe was last sent with, or 0. Receivers look for late
     /// packets in one universe at a time, so each has its own.
     sequences: Vec<u8>,
+    sync: bool,
     closed: bool,
     datagrams: u64,
     wire_bytes: u64,
@@ -294,7 +299,29 @@ impl<T: DatagramTransport> State<T> {
                 }
             }
         }
+        if self.sync {
+            self.send_sync(deadline)?;
+        }
         Ok(())
+    }
+    fn send_sync(&mut self, deadline: Instant) -> io::Result<()> {
+        let sync = Datagram {
+            bytes: ART_SYNC,
+            destination: self.destination,
+        };
+        match self.transport.send_batch(&[sync], deadline) {
+            Ok(1) => {
+                self.datagrams += 1;
+                self.wire_bytes += ART_SYNC.len() as u64;
+                Ok(())
+            }
+            result => {
+                self.errors += 1;
+                Err(result.err().unwrap_or_else(|| {
+                    io::Error::new(io::ErrorKind::TimedOut, "partial UDP frame")
+                }))
+            }
+        }
     }
     fn close(&mut self, blackout: bool) {
         if self.closed {
@@ -321,7 +348,7 @@ pub struct ArtNetEngine {
 #[pymethods]
 impl ArtNetEngine {
     #[new]
-    #[pyo3(signature=(pixels,destination,universe,packet_size,even_packet_size,dmx_start_address,pixels_per_device,pre_amble,post_amble,rgb_order,white_mode,broadcast,mode="socket",backend="batched",batch_size=64,override_destination=None))]
+    #[pyo3(signature=(pixels,destination,universe,packet_size,even_packet_size,dmx_start_address,pixels_per_device,pre_amble,post_amble,rgb_order,white_mode,broadcast,mode="socket",backend="batched",batch_size=64,override_destination=None,sync=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         pixels: usize,
@@ -340,6 +367,7 @@ impl ArtNetEngine {
         backend: &str,
         batch_size: usize,
         override_destination: Option<SocketDestination>,
+        sync: bool,
     ) -> PyResult<Self> {
         let layout = Layout::new(
             pixels,
@@ -392,6 +420,7 @@ impl ArtNetEngine {
             inner: Mutex::new(State {
                 committed: layout.packets.clone(),
                 sequences: vec![0; layout.packets.len()],
+                sync,
                 layout,
                 input: Original::default(),
                 bytes: vec![0; n],
