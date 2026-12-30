@@ -61,8 +61,12 @@ impl Color {
             .checked_mul(self.channels())
             .ok_or("too many channels")
     }
-    /// Levels that are bytes already, in this order and with this white.
+    /// Levels that are bytes already, in this order and with this white. Panics unless
+    /// `output` has the channels of exactly the LEDs in `input`.
     pub fn apply(self, input: &[u8], output: &mut [u8]) {
+        // The kernels below write without looking at the lengths.
+        assert!(input.len().is_multiple_of(3));
+        assert_eq!(input.len() / 3 * self.channels(), output.len());
         u8(input, output, self.order, self.white);
     }
 }
@@ -501,6 +505,15 @@ mod tests {
         }
         #[allow(unreachable_code)]
         scalar_u8(input, output, order, white)
+    }
+    #[test]
+    fn apply_refuses_an_output_of_another_size() {
+        let color = Color::new("GRB", "Accurate").unwrap();
+        for (input, output) in [(30, 39), (30, 41), (30, 0), (31, 40), (0, 4)] {
+            let apply = || color.apply(&vec![1; input], &mut vec![0; output]);
+            assert!(std::panic::catch_unwind(apply).is_err());
+        }
+        color.apply(&[1; 30], &mut [0; 40]);
     }
     #[test]
     fn all_orders_modes_offsets_and_tails() {
