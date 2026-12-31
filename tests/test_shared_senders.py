@@ -8,7 +8,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from itertools import count, product
+from itertools import count, permutations, product
 from uuid import UUID
 
 import numpy as np
@@ -358,36 +358,115 @@ def test_channels_of_another_light_are_refused(
 
 
 @PROTOCOLS
-def test_lights_of_a_universe_agree_on_its_size(make: Callable[[], Output]) -> None:
+@pytest.mark.parametrize("order", list(permutations(range(3))))
+def test_lights_with_other_universe_sizes_share_universes(
+    make: Callable[[], Output], order: tuple[int, ...]
+) -> None:
+    """Each goes on in the next universe at its own size, whoever joins first."""
     output = make()
-    strip = output.add(200, size=510)
-    for channel, universe in ((400, 2), (1, 1)):
-        with pytest.raises(UniverseSettingsDiffer) as refused:
-            output.add(1, channel, universe, size=512)
-        assert (refused.value.layout, refused.value.universe) == (
-            strip.layout,
-            universe,
-        )
-    output.add(1, universe=3, size=512)
-    strip.remove()
-    output.add(1, universe=1, size=512).fill(b"abc")
+    # The first light ends at channel 390 of universe 2, where the second begins. That
+    # ends at channel 266 of universe 4.
+    places = [(300, 1, 1, 510), (300, 391, 2, 512), (1, 509, 4, 511)]
+    lights = {}
+    for i in order:
+        leds, channel, universe, size = places[i]
+        lights[i] = output.add(leds, channel, universe, size)
+        lights[i].fill(b"abc"[i : i + 1] * leds * 3)
+        output.sender.send()
+
+    def shown() -> dict[int, bytes]:
+        return {number: levels.ljust(512, b"\0") for number, levels in output.levels()}
+
+    third = channels((509, b"ccc"))
+    assert shown() == {
+        1: channels((1, b"a" * 510)),
+        2: b"a" * 390 + b"b" * 122,
+        3: b"b" * 512,
+        4: b"b" * 266 + third[266:],
+    }
+    lights[1].remove()
+    assert shown() == {2: channels((1, b"a" * 390)), 3: bytes(512), 4: third}
     output.sender.send()
-    assert (1, channels((1, b"abc"))) in output.levels()
+    assert shown() == {
+        1: channels((1, b"a" * 510)),
+        2: channels((1, b"a" * 390)),
+        4: third,
+    }
 
 
-def test_lights_of_a_universe_agree_on_padding_and_priority() -> None:
-    art = SharedArtNetSender._test_sender(destination="127.0.0.1", mode="capture")
-    art.add(ArtNetLayout(pixel_count=1, packet_size=9))
-    odd = ArtNetLayout(
-        pixel_count=1, packet_size=9, dmx_start_address=4, even_packet_size=False
-    )
-    with pytest.raises(UniverseSettingsDiffer):
-        art.add(odd)
+def packet_lengths(output: Output) -> list[int]:
+    """How many channels the Art-Net packets have, which they also say themselves."""
+    lengths = [len(levels) for _, levels in output.levels()]
+    assert lengths == [int.from_bytes(p[16:18], "big") for p in output.packets]
+    return lengths
+
+
+@pytest.mark.parametrize(
+    "sizes,length",
+    [
+        # One light alone.
+        ([(1, False)], 2),
+        ([(510, True)], 510),
+        ([(511, False)], 511),
+        ([(511, True)], 512),
+        # The longest counts, and it is even if one of them wants that.
+        ([(510, True), (512, True)], 512),
+        ([(509, False), (511, False)], 511),
+        ([(510, False), (511, False)], 511),
+        ([(509, True), (511, False)], 512),
+        ([(509, True), (507, False), (511, False)], 512),
+        ([(100, False), (107, False), (511, True)], 512),
+    ],
+)
+def test_art_net_packets_are_as_long_as_the_longest_light_needs(
+    sizes: list[tuple[int, bool]], length: int
+) -> None:
+    for order in permutations(range(len(sizes))):
+        output = art_net()
+        sender = output.sender
+        assert isinstance(sender, SharedArtNetSender)
+        for i in order:
+            size, even = sizes[i]
+            layout = ArtNetLayout(
+                pixel_count=1,
+                packet_size=size,
+                even_packet_size=even,
+                dmx_start_address=1 + 3 * i,
+            )
+            sender.add(layout).fill(b"abc")
+        sender.send()
+        assert set(packet_lengths(output)) == {length}
+
+
+def test_an_art_net_packet_stays_long_until_its_last_light_goes() -> None:
+    output = art_net()
+    short = output.add(1, size=510)
+    short.fill(b"abc")
+    output.sender.send()
+    long = output.add(1, channel=510, size=512)
+    # The short light has no new frame, and the long one never had any.
+    output.sender.send()
+    long.fill(b"xyz")
+    output.sender.send()
+    assert packet_lengths(output) == [510, 512, 512]
+    # The receiver hears that the last two channels are dark again.
+    long.remove()
+    output.sender.send()
+    assert output.levels() == [(1, channels((1, b"abc")))] * 2
+    short.remove()
+    output.levels()
+    output.add(1, size=510).fill(b"abc")
+    output.sender.send()
+    assert packet_lengths(output) == [510]
+
+
+def test_lights_of_a_universe_agree_on_its_priority() -> None:
     source = sacn().sender
     assert isinstance(source, SharedE131Sender)
-    source.add(ChannelLayout(3), priority=100)
-    with pytest.raises(UniverseSettingsDiffer):
+    strip = source.add(ChannelLayout(3), priority=100)
+    with pytest.raises(UniverseSettingsDiffer) as refused:
         source.add(ChannelLayout(3, channel_offset=3), priority=101)
+    assert (refused.value.layout, refused.value.universe) == (strip.layout, 1)
     source.add(ChannelLayout(3, universe=2), priority=101).fill(b"abc")
     source.send()
     packets = [p for p, _ in source._engine.captures()]
@@ -526,7 +605,7 @@ def test_random_lights_share_exactly_when_no_channel_is_in_both() -> None:
         return ArtNetLayout(
             pixel_count=pick.randint(1, 9),
             universe=pick.randint(0, 5),
-            packet_size=pick.choice([20, 20, 20, 20, 19]),
+            packet_size=pick.choice([20, 19]),
             dmx_start_address=pick.randint(1, 50),
             pixels_per_device=pick.randint(0, 4),
             pre_amble=bytes(pick.randint(0, 3)),
@@ -534,19 +613,14 @@ def test_random_lights_share_exactly_when_no_channel_is_in_both() -> None:
             white_mode=pick.choice(["None", "Zero"]),
         )
 
-    seen: Counter[str] = Counter()
+    seen: Counter[tuple[str, bool]] = Counter()
     for _ in range(5000):
         one, other = light(), light()
         mine, theirs = channels_one_by_one(one), channels_one_by_one(other)
         first = max(one.universe, other.universe)
         meet = first <= min(max(mine)[0], max(theirs)[0])
         both = mine & theirs
-        if meet and one.packet_size != other.packet_size:
-            with pytest.raises(UniverseSettingsDiffer) as differ:
-                check_can_share(one, other)
-            assert (differ.value.layout, differ.value.universe) == (other, first)
-            seen["other size"] += 1
-        elif meet and both:
+        if both:
             with pytest.raises(ChannelsTaken) as refused:
                 check_can_share(one, other)
             error = refused.value
@@ -558,11 +632,14 @@ def test_random_lights_share_exactly_when_no_channel_is_in_both() -> None:
                 min(taken),
                 max(taken),
             )
-            seen["taken"] += 1
+            seen["taken", one.packet_size == other.packet_size] += 1
         else:
             check_can_share(one, other)
-            seen["side by side" if meet else "apart"] += 1
-    assert len(seen) == 4
+            seen[
+                "side by side" if meet else "apart",
+                one.packet_size == other.packet_size,
+            ] += 1
+    assert len(seen) == 6
     assert min(seen.values()) > 100
 
 

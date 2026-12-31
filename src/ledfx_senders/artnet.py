@@ -24,8 +24,8 @@ DEFAULT_PORT = 6454
 class ArtNetLayout:
     """The channels of one light, and what it wants in them.
 
-    The settings are those of ArtNetSender. packet_size and even_packet_size belong to
-    the universe: all lights in it need the same.
+    The settings are those of ArtNetSender. Lights in the same universe can have another
+    packet_size and even_packet_size: see SharedArtNetSender.add().
     """
 
     pixel_count: int
@@ -73,10 +73,9 @@ class ArtNetLayout:
         )
 
     @property
-    def universe_settings(self) -> tuple[int, ...]:
-        """The size of a universe, and how many channels its packets have."""
-        padding = self.packet_size % 2 if self.even_packet_size else 0
-        return self.packet_size, max(2, self.packet_size + padding)
+    def universe_size(self) -> int:
+        """packet_size, under the name that it has in sACN."""
+        return self.packet_size
 
 
 def _normalized(frame: Frame, layout: ArtNetLayout) -> tuple[Frame, int]:
@@ -239,8 +238,11 @@ class SharedArtNetSender:
     def add(self, layout: ArtNetLayout) -> ArtNetPart:
         """Add a light. It shows nothing before its first frame.
 
-        Raises ChannelsTaken if another light has some of its channels, and
-        UniverseSettingsDiffer if one has a universe with another size.
+        The packets of a universe are as long as the largest packet_size in it needs, and
+        even if one light wants that. They don't get shorter when a light goes, unless it
+        was the last one in the universe.
+
+        Raises ChannelsTaken if another light has some of its channels.
         """
         with self._lock:
             for other in self._layouts.values():

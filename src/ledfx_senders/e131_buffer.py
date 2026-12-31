@@ -85,11 +85,6 @@ class ChannelLayout:
             )
         return range(first, first + placed)
 
-    @property
-    def universe_settings(self) -> tuple[int, ...]:
-        """The size of a universe."""
-        return (self.universe_size,)
-
 
 def normalize_frame(frame: Frame, channel_count: int) -> Frame:
     """Validate uncommon formats before narrowing; common buffers pass through.

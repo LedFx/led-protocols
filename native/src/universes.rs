@@ -89,6 +89,8 @@ impl Placement {
 pub struct Universe {
     pub number: u16,
     pub destination: SocketAddrV4,
+    /// Whether one of its parts wants an even number of channels in a packet.
+    pub even: bool,
     /// The number of its next or last packet, as the protocol counts them.
     pub sequence: u8,
     /// Whether a packet went out. When the last part goes, it stays so until the
@@ -162,8 +164,9 @@ impl Universes {
     }
 
     /// Add a part, with a packet without levels for each of its universes, and where
-    /// each goes. A universe that has parts already keeps its packet. The caller has
-    /// checked that no other part has these channels.
+    /// each goes. A universe that has parts already keeps its packet, or gets the longer
+    /// one with what the others show. The caller has checked that no other part has these
+    /// channels.
     pub fn add(
         &mut self,
         first: u16,
@@ -179,11 +182,7 @@ impl Universes {
             return Err("invalid universe templates");
         }
         for &(universe, channel, n) in &placement.ranges {
-            let length = match self.find(first + universe as u16) {
-                Ok(at) if self.all[at].taken() => self.banks[0][at].len(),
-                _ => templates[universe].len(),
-            };
-            if self.header + channel + n > length {
+            if self.header + channel + n > templates[universe].len() {
                 return Err("a universe is too small for its channels");
             }
         }
@@ -193,8 +192,15 @@ impl Universes {
                 Ok(at) => {
                     if !self.all[at].taken() {
                         self.all[at].destination = destination;
+                        self.all[at].even = false;
                         self.banks[0][at].clone_from(&template);
                         self.banks[1][at] = template;
+                    } else if template.len() > self.banks[0][at].len() {
+                        for bank in &mut self.banks {
+                            let packet = &mut bank[at];
+                            packet.resize(template.len(), 0);
+                            packet[..self.header].copy_from_slice(&template[..self.header]);
+                        }
                     }
                     self.all[at].parts += 1;
                 }
@@ -204,6 +210,7 @@ impl Universes {
                         Universe {
                             number,
                             destination,
+                            even: false,
                             sequence: 0,
                             used: false,
                             parts: 1,
@@ -225,6 +232,16 @@ impl Universes {
             fixed_in: [false; 2],
         }));
         Ok(self.parts.len() - 1)
+    }
+
+    /// How many bytes the packets of a universe have, and whether they have to be even.
+    /// Nothing if no part is in it.
+    pub fn packet_size(&self, number: u16) -> Option<(usize, bool)> {
+        let at = self.find(number).ok()?;
+        let universe = &self.all[at];
+        universe
+            .taken()
+            .then(|| (self.banks[0][at].len(), universe.even))
     }
 
     fn find(&self, number: u16) -> Result<usize, usize> {

@@ -510,9 +510,11 @@ and its `add` takes a `ChannelLayout` and a `priority`.
 - A light writes only into its own channels. `add` raises `ChannelsTaken` if another
   light has some of them. The error names a universe, the other light's channels there
   (`first` to `last`, counted from 1) and its `layout`.
-- Lights in the same universe need the same size for it, for Art-Net the same
-  `even_packet_size`, and for sACN the same priority. Otherwise `add` raises
-  `UniverseSettingsDiffer`.
+- Lights in the same universe can have another size for it: each goes on in the next
+  universe at its own. An Art-Net packet is as long as the longest of them needs, and
+  even if one light has `even_packet_size`. It stays that long until the last light in
+  the universe goes.
+- In sACN they need the same priority. Otherwise `add` raises `UniverseSettingsDiffer`.
 - `remove` turns only that light dark, at once. The others show their last picture once
   more. In sACN, a universe without another light ends its stream. If this can't go out,
   it is logged, and the next `send` does it.
@@ -520,7 +522,7 @@ and its `add` takes a `ChannelLayout` and a `priority`.
   sACN CID.
 
 `ledfx_senders.sharing` can tell the same without a sender: `check_can_share(layout,
-other)` raises these errors, and `channels_in(layout, universe)` gives the channels that
+other)` raises `ChannelsTaken`, and `channels_in(layout, universe)` gives the channels that
 a light has in a universe.
 
 ## Hue Entertainment sender

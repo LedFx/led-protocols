@@ -214,7 +214,7 @@ class SharedE131Sender:
         """Add a light. It shows nothing before its first frame.
 
         Raises ChannelsTaken if another light has some of its channels, and
-        UniverseSettingsDiffer if one has a universe with another size or priority.
+        UniverseSettingsDiffer if one has a universe with another priority.
         """
         templates = [
             bytes(

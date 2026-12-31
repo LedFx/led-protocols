@@ -139,8 +139,32 @@ fn a_universe_is_live_from_its_first_frame_until_its_last_part_goes() {
     // Another size, now that nobody is left in it.
     let place = Placement::new(12, Color::RGB, 0, 0, 12, &[], &[]).unwrap();
     assert!(add(&mut all, 4, 12, place).is_ok());
-    let place = Placement::new(3, Color::RGB, 0, 12, 20, &[], &[]).unwrap();
-    assert!(add(&mut all, 4, 20, place).is_err());
+}
+
+#[test]
+fn a_packet_grows_for_a_part_that_needs_a_longer_one() {
+    let mut all = Universes::new(HEADER);
+    let place = |channel, size| Placement::new(3, Color::RGB, 0, channel, size, &[], &[]).unwrap();
+    let short = add(&mut all, 4, 6, place(0, 6)).unwrap();
+    all.fill(short, &[1, 2, 3]);
+    assert_eq!(send(&mut all), [[1, 2, 3, 0, 0, 0]]);
+    let long = add(&mut all, 4, 8, place(5, 8)).unwrap();
+    assert_eq!(all.packet_size(4), Some((HEADER + 8, false)));
+    // The first part has no new frame, and both sets of packets have its last.
+    for _ in 0..2 {
+        assert_eq!(send(&mut all), [[1, 2, 3, 0, 0, 0, 0, 0]]);
+    }
+    all.fill(long, &[4, 5, 6]);
+    assert_eq!(send(&mut all), [[1, 2, 3, 0, 0, 4, 5, 6]]);
+    // It stays long, so that the receiver hears that the last channels are dark.
+    all.remove(long);
+    assert_eq!(send(&mut all), [[1, 2, 3, 0, 0, 0, 0, 0]]);
+    all.remove(short);
+    assert_eq!(all.packet_size(4), None);
+    add(&mut all, 4, 6, place(0, 6)).unwrap();
+    assert_eq!(all.packet_size(4), Some((HEADER + 6, false)));
+    // A part doesn't fit into a packet of its own that is too short.
+    assert!(add(&mut all, 4, 6, place(4, 8)).is_err());
 }
 
 #[test]

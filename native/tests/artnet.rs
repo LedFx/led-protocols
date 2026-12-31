@@ -260,7 +260,9 @@ fn grouped(pixels: usize, start: usize, size: usize, group: usize) -> (Placement
     let color = Color::new("BRG", "Accurate").unwrap();
     let (before, after) = (&[255, 128], &[64]);
     let place = Placement::new(pixels * 3, color, group, start, size, before, after).unwrap();
-    let packets = templates(0, place.universes, size, true);
+    let packets = (0..place.universes)
+        .map(|number| template(number as u16, size, true))
+        .collect();
     (place, packets)
 }
 
