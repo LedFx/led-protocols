@@ -5,7 +5,7 @@ use crate::{
     original::Original,
     osc,
     sender::Transport,
-    transport::{Datagram, DatagramTransport, os_error},
+    transport::{Datagram, DatagramTransport, send_error},
 };
 use pyo3::{
     exceptions::{PyOSError, PyRuntimeError, PyValueError},
@@ -353,13 +353,7 @@ impl StatefulEngine {
             py.detach(|| state.send(now))
         };
         drop(view);
-        result.map_err(|e| {
-            if e.kind() == io::ErrorKind::InvalidInput {
-                PyValueError::new_err(e.to_string())
-            } else {
-                os_error(e)
-            }
-        })
+        result.map_err(send_error)
     }
     fn frame_counters(&self, py: Python<'_>) -> PyResult<(u64, u64, u64)> {
         let s = self

@@ -24,10 +24,9 @@ use crate::buffer::{Levels, NumericPolicy};
 use crate::color::Color;
 use crate::destination::SocketDestination;
 use crate::sender::{Sender, Transport};
-use crate::transport::{Destinations, MemoryTransport, SocketTransport, os_error};
+use crate::transport::{Destinations, MemoryTransport, SocketTransport, os_error, send_error};
 use crate::universes::{Bank, Placement};
 use pyo3::types::{PyDict, PyMemoryView};
-use std::io;
 use std::net::SocketAddrV4;
 
 #[pyfunction]
@@ -154,13 +153,6 @@ fn construct(
         remap,
     })
 }
-fn e131_error(error: io::Error) -> PyErr {
-    if error.kind() == io::ErrorKind::InvalidInput {
-        PyValueError::new_err(error.to_string())
-    } else {
-        os_error(error)
-    }
-}
 #[pymethods]
 impl EnginePart {
     /// Put a frame into the next picture. Sends nothing.
@@ -169,7 +161,7 @@ impl EnginePart {
     }
     /// Put a frame into the next picture and send that, with no other call in between.
     fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, now: f64) -> PyResult<()> {
-        self.put(py, frame, |sender| sender.send(now).map_err(e131_error))
+        self.put(py, frame, |sender| sender.send(now).map_err(send_error))
     }
     /// Take the part out: its channels go dark at once. `discovery` names the
     /// universes that are left. Gives the error if the dark packets can't go out.
@@ -395,7 +387,7 @@ impl Engine {
             let sender = &mut *guard;
             py.detach(|| sender.send(now))
         };
-        result.map_err(e131_error)
+        result.map_err(send_error)
     }
     fn service(&self, py: Python<'_>, now: f64) -> PyResult<()> {
         let result = {

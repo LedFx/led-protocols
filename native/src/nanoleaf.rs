@@ -3,7 +3,7 @@ use crate::{
     buffer::{Banks, NumericPolicy},
     destination::SocketDestination,
     sender::Transport,
-    transport::{Datagram, DatagramTransport, os_error},
+    transport::{Datagram, DatagramTransport, send_error},
 };
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
@@ -143,13 +143,7 @@ impl NanoleafEngine {
             py.detach(|| state.send(kind))
         };
         drop(view);
-        result.map_err(|e| {
-            if e.kind() == io::ErrorKind::InvalidInput {
-                PyValueError::new_err(e.to_string())
-            } else {
-                os_error(e)
-            }
-        })
+        result.map_err(send_error)
     }
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         let mut state = self
