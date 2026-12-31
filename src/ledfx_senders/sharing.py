@@ -15,8 +15,9 @@ class UniverseLayout(Protocol):
         ...
 
     @property
-    def universe_settings(self) -> tuple[int, ...]:
-        """What all lights in a universe have to agree on. First its size."""
+    def universe_size(self) -> int:
+        """How many channels the light uses in a universe before it goes on in the
+        next one."""
         ...
 
 
@@ -38,7 +39,7 @@ class ChannelsTaken(ValueError):
 
 
 class UniverseSettingsDiffer(ValueError):
-    """Another light has the universe with other settings, such as its size.
+    """Another light has the universe with another sACN priority.
 
     layout is the other light's, and universe the first one where the two meet.
     """
@@ -51,7 +52,7 @@ class UniverseSettingsDiffer(ValueError):
 
 def channels_in(layout: UniverseLayout, universe: int) -> range:
     """The light's channels in a universe, counted from 1. Empty if it has none."""
-    size = layout.universe_settings[0]
+    size = layout.universe_size
     before = universe * size
     positions = layout.channel_positions
     first = max(positions.start - before, 0) + 1
@@ -66,19 +67,11 @@ def shared_universes(layout: UniverseLayout, other: UniverseLayout) -> range:
 
 
 def check_can_share(layout: UniverseLayout, other: UniverseLayout) -> None:
-    """Raise ChannelsTaken or UniverseSettingsDiffer if one sender can't send both.
+    """Raise ChannelsTaken if both have a channel in common.
 
-    Two layouts without a universe in common always can.
+    Each goes on in the next universe after its own universe_size.
     """
-    shared = shared_universes(layout, other)
-    if not shared:
-        return
-    if layout.universe_settings != other.universe_settings:
-        raise UniverseSettingsDiffer(other, shared[0])
-    mine, theirs = layout.channel_positions, other.channel_positions
-    first = max(mine.start, theirs.start)
-    if first >= min(mine.stop, theirs.stop):
-        return
-    universe = first // layout.universe_settings[0]
-    taken = channels_in(other, universe)
-    raise ChannelsTaken(other, universe, taken[0], taken[-1])
+    for universe in shared_universes(layout, other):
+        mine, theirs = channels_in(layout, universe), channels_in(other, universe)
+        if max(mine.start, theirs.start) < min(mine.stop, theirs.stop):
+            raise ChannelsTaken(other, universe, theirs[0], theirs[-1])

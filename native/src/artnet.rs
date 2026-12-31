@@ -26,19 +26,15 @@ use std::{
 /// Where the levels begin in an ArtDmx packet.
 const LEVELS: usize = 18;
 
-/// One packet without levels for each universe from `first` on. A packet has at least
-/// two channels, and with `even` an even number of them.
-fn templates(first: usize, count: usize, size: usize, even: bool) -> Vec<Vec<u8>> {
+/// A packet of a universe without levels. It has at least two channels, and with `even`
+/// an even number of them.
+fn template(universe: u16, size: usize, even: bool) -> Vec<u8> {
     let wire = (size + usize::from(even && size % 2 == 1)).max(2);
-    (first..first + count)
-        .map(|universe| {
-            let mut p = vec![0; LEVELS + wire];
-            p[..12].copy_from_slice(b"Art-Net\0\x00\x50\x00\x0e");
-            p[14..16].copy_from_slice(&(universe as u16).to_le_bytes());
-            p[16..18].copy_from_slice(&(wire as u16).to_be_bytes());
-            p
-        })
-        .collect()
+    let mut p = vec![0; LEVELS + wire];
+    p[..12].copy_from_slice(b"Art-Net\0\x00\x50\x00\x0e");
+    p[14..16].copy_from_slice(&universe.to_le_bytes());
+    p[16..18].copy_from_slice(&(wire as u16).to_be_bytes());
+    p
 }
 
 /// One frame: the caller's levels as they came, and the bytes to send.
@@ -173,12 +169,26 @@ impl<T: DatagramTransport> State<T> {
         if universe + count > 32768 {
             return Err("Art-Net channel layout exceeds universe 32767");
         }
-        self.universes.add(
-            universe as u16,
-            placement,
-            templates(universe, count, universe_size, even),
-            &vec![self.destination; count],
-        )
+        let first = universe as u16;
+        let numbers = first..first + count as u16;
+        // The other parts of a universe may need a longer packet, or an even one.
+        let templates = numbers
+            .clone()
+            .map(|number| match self.universes.packet_size(number) {
+                Some((length, others_even)) => {
+                    let size = universe_size.max(length - LEVELS);
+                    template(number, size, even || others_even)
+                }
+                None => template(number, universe_size, even),
+            })
+            .collect();
+        let part =
+            self.universes
+                .add(first, placement, templates, &vec![self.destination; count])?;
+        for universe in self.universes.all() {
+            universe.even |= even && numbers.contains(&universe.number);
+        }
+        Ok(part)
     }
     /// Send one picture of all parts. One without a new frame shows its last.
     fn send(&mut self) -> io::Result<()> {
