@@ -45,6 +45,10 @@ from ledfx_senders import DDPSender
 sender = DDPSender(300, destination=IPv4Address("192.0.2.10"))
 ```
 
+Every error of the OS is raised as an `OSError` with its number, also "invalid argument"
+(`EINVAL`; on Windows `WSAEINVAL`, when the computer has lost the address that the
+socket sends from). `ValueError` means only that the sender does not take the frame.
+
 A unicast UDP sender connects its socket to its receiver, so `send` reports a
 receiver that is gone: `ConnectionRefusedError` when the receiver's port is
 closed, and `OSError` with `errno` `EHOSTUNREACH` or `ENETUNREACH` when its

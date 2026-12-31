@@ -3,7 +3,7 @@ use crate::buffer::{Banks, Levels, NumericPolicy};
 use crate::color::{Color, White};
 use crate::destination::SocketDestination;
 use crate::sender::Transport;
-use crate::transport::{Datagram, DatagramTransport, os_error};
+use crate::transport::{Datagram, DatagramTransport, send_error};
 use pyo3::{
     exceptions::{PyOSError, PyOverflowError, PyRuntimeError, PyValueError},
     prelude::*,
@@ -204,10 +204,8 @@ impl PacketEngine {
         result.map_err(|e| {
             if e.to_string() == "infinite channel level" {
                 PyOverflowError::new_err(e.to_string())
-            } else if e.kind() == io::ErrorKind::InvalidInput {
-                PyValueError::new_err(e.to_string())
             } else {
-                os_error(e)
+                send_error(e)
             }
         })
     }

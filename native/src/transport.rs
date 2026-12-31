@@ -1,5 +1,8 @@
 //! Protocol-independent, deadline-bounded UDP transport.
-use pyo3::{PyErr, exceptions::PyOSError};
+use pyo3::{
+    PyErr,
+    exceptions::{PyOSError, PyValueError},
+};
 use std::cell::Cell;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
@@ -415,6 +418,18 @@ pub fn os_error(error: io::Error) -> PyErr {
             PyOSError::new_err((code, description))
         }
         None => PyOSError::new_err(error),
+    }
+}
+
+/// What a failed send raises in Python: `ValueError` for a frame that the sender's
+/// own checks refuse, and `OSError` for the rest. The OS can say "invalid argument"
+/// too (EINVAL, WSAEINVAL), which says nothing about the frame: only its error has a
+/// number.
+pub fn send_error(error: io::Error) -> PyErr {
+    if error.kind() == io::ErrorKind::InvalidInput && error.raw_os_error().is_none() {
+        PyValueError::new_err(error.to_string())
+    } else {
+        os_error(error)
     }
 }
 
