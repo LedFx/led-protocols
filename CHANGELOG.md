@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.11.0](https://github.com/LedFx/ledfx-senders/compare/v0.10.0...v0.11.0) (2026-12-31)
+
+
+### Features
+
+* let lights with different universe sizes share a universe ([#96](https://github.com/LedFx/ledfx-senders/issues/96)) ([15a20f9](https://github.com/LedFx/ledfx-senders/commit/15a20f90472f010e83d2b8da2f46cc3e37d9addb))
+
+
+### Bug Fixes
+
+* raise every error of the system as an OSError ([#94](https://github.com/LedFx/ledfx-senders/issues/94)) ([8041b39](https://github.com/LedFx/ledfx-senders/commit/8041b39a369216d2c1b5afda62ca8346c7f44668))
+
 ## [0.10.0](https://github.com/LedFx/ledfx-senders/compare/v0.9.2...v0.10.0) (2026-12-30)
 
 
