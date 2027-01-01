@@ -203,6 +203,8 @@ jobs:
           rustup toolchain install "$CHANNEL" --profile minimal --component clippy --component rustfmt
           echo "RUSTUP_TOOLCHAIN=$CHANNEL" >> "$GITHUB_ENV"
           uv python install 3.12
+      - name: Check that LICENSE-THIRD-PARTY.txt is current
+        run: uv run --no-project --python 3.12 python ci/third_party_licenses.py --check
       - name: Check formatting, lints and native contracts
         working-directory: native
         run: |

@@ -157,6 +157,20 @@ The oldest macOS for a wheel comes from both Rust and Python: on Intel 10.12 for
 10.13 for 3.12 and 3.13, and 10.15 from 3.14 on, and on ARM64 11.0. These are what the build aims
 at. NumPy may need a newer one.
 
+### Licenses of the crates
+
+`LICENSE-THIRD-PARTY.txt` has the licenses of the Rust crates, and of the parts of Rust's standard
+library, that are compiled into a wheel on any platform. It is in every wheel and in the source
+distribution. CI fails if it is not current: when a crate comes or goes, when a license text
+changes, or sometimes with a new version of Rust. Then run
+
+```sh
+mise run licenses                        # or: uv run --no-project --python 3.12 python ci/third_party_licenses.py
+```
+
+and look at what changed: a crate under a new kind of license needs a decision. If a crate is
+published without its license file, take the file from its repository into `ci/licenses/`.
+
 ## Releases
 
 Renovate keeps the locked versions up to date, with the settings in `LedFx/renovate-config`.
