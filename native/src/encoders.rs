@@ -129,7 +129,7 @@ impl RGBGather {
     }
 }
 
-fn encode<F>(
+pub(crate) fn encode<F>(
     py: Python<'_>,
     frame: &Bound<'_, PyAny>,
     kind: u8,
@@ -277,7 +277,7 @@ fn pack_openrgb(rgb: &[u8], count: usize, device_id: u32) -> Vec<u8> {
 
 /// A frame of the Adalight family: three letters, the LED count less one with its
 /// check, and every LED's channels. There is room for `more` bytes after them.
-fn pack_serial(letters: &[u8; 3], rgb: &[u8], color: Color, more: usize) -> Vec<u8> {
+pub(crate) fn pack_serial(letters: &[u8; 3], rgb: &[u8], color: Color, more: usize) -> Vec<u8> {
     let count = rgb.len() / 3;
     let [high, low] = ((count - 1) as u16).to_be_bytes();
     let size = 6 + count * color.channels();

@@ -9,7 +9,8 @@ sender.
 | `white_mode` | yes | yes | yes | `DRGBW` only |
 | groups, `pre_amble`, `post_amble` | no | yes | yes | no |
 
-`rgb_order` is one of `RGB`, `RBG`, `GRB`, `GBR`, `BRG` and `BGR`.
+`rgb_order` is one of `RGB`, `RBG`, `GRB`, `GBR`, `BRG` and `BGR`. The encoders for Adalight and
+AWA call it `color_order`, and [AWA](protocols/awa.md#white-leds-sk6812) has a `white_mode` too.
 
 `white_mode` says what the white LED of an RGBW light shows. White is the fourth channel of
 an LED:
@@ -21,7 +22,7 @@ an LED:
 | `Brighter` | 4 | the least of the three | as they are |
 | `Accurate` | 4 | the least of the three | less by the white |
 
-With DDP, E1.31 and UDP realtime the levels become bytes first, and the white comes out of
+With DDP, E1.31, UDP realtime and AWA the levels become bytes first, and the white comes out of
 these bytes. [Art-Net](protocols/artnet.md#levels) takes the white out of the original
 levels.
 

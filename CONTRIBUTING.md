@@ -215,7 +215,7 @@ portable code.
 
 Packing has faster routes too, all plain Rust: Art-Net copies groups of up to 32 channels
 with a route of its own on x86-64. OpenRGB fills a buffer made in advance from 128 LEDs on, on the
-platforms where that was measured (x86-64 without Intel macOS, and ARM64). Adalight uses
+platforms where that was measured (x86-64 without Intel macOS, and ARM64). Adalight and AWA use
 `color.rs`, and one copy for RGB. Everything else uses the plain version.
 
 A new kernel needs a portable version, a test that compares the two over many lengths and

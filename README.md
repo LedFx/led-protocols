@@ -2,7 +2,7 @@
 
 Sends LED frames from Python to lights on the network: to WLED, sACN and Art-Net
 controllers, Hue, LIFX, Nanoleaf and Twinkly, and as OSC or Open Pixel Control. It also makes
-the bytes for Adalight, Govee and OpenRGB. You give it the red, green and blue of every LED,
+the bytes for Adalight, AWA, Govee and OpenRGB. You give it the red, green and blue of every LED,
 and it makes the packets and sends them.
 
 The work is done in Rust, without Python's global lock. NumPy is the only dependency. The
@@ -47,6 +47,7 @@ program sends them.
 | --- | --- | --- | --- |
 | [Adalight](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/adalight.md) | `encode_adalight` | Arduino and others on a serial port | 65,536 |
 | [Art-Net](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/artnet.md) | `ArtNetSender`, `SharedArtNetSender` | WLED, Art-Net nodes, stage lights | 5,592,405 |
+| [AWA](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/awa.md) | `encode_awa` | HyperSerial on an ESP32, ESP8266 or Pico. Not yet tested on a real one. | 4,096 |
 | [DDP](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/ddp.md) | `DDPSender` | WLED and other LED controllers | 1,431,655,765 |
 | [E1.31 (sACN)](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/e131.md) | `E131Sender`, `SharedE131Sender` | WLED, sACN nodes, stage lights | 10,922,496 |
 | [Govee](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/govee.md) | `encode_govee` | Govee lights with local control | 255 segments |
