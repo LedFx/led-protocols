@@ -1,5 +1,6 @@
 //! Owned channel snapshots and two reusable packet banks. No transport policy.
 use crate::color::Color;
+use crate::convert::to_bytes;
 use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -58,70 +59,20 @@ impl Levels {
     /// Validate and convert a snapshot of `kind` into the bytes to send. Scratch may
     /// change on failure, so nothing may read it then.
     pub fn convert(&mut self, kind: u8) -> Result<&[u8], &'static str> {
-        match kind {
-            0 => {}
+        // For OPC. E1.31 and DDP raise a ValueError for every invalid level.
+        let names_infinity = matches!(self.policy, NumericPolicy::Clip);
+        let bytes = &mut self.channels;
+        let channels = match kind {
+            0 => &self.bytes,
             1 => {
-                // Accumulate validation without an early-exit dependency so LLVM
-                // can vectorize validation. NaN and infinities fail these bounds.
-                // Scratch may change on failure, but neither packet bank does.
-                let invalid = match self.policy {
-                    NumericPolicy::Wrap => {
-                        crate::convert::wrap_f32(&self.floats, &mut self.channels)
-                    }
-                    NumericPolicy::Strict => {
-                        crate::convert::strict_f32(&self.floats, &mut self.channels)
-                    }
-                    NumericPolicy::Clip => {
-                        crate::convert::clip_f32(&self.floats, &mut self.channels)
-                    }
-                };
-                if invalid {
-                    if matches!(self.policy, NumericPolicy::Clip)
-                        && self
-                            .floats
-                            .iter()
-                            .find(|v| !v.is_finite())
-                            .is_some_and(|v| v.is_infinite())
-                    {
-                        return Err("infinite channel level");
-                    }
-                    return Err("invalid channel level");
-                }
+                to_bytes(self.policy, &self.floats, bytes, names_infinity)?;
+                &self.channels
             }
             2 => {
-                // Accumulate validation without an early-exit dependency so LLVM
-                // can vectorize validation. NaN and infinities fail these bounds.
-                // Scratch may change on failure, but neither packet bank does.
-                let invalid = match self.policy {
-                    NumericPolicy::Wrap => {
-                        crate::convert::wrap_f64(&self.doubles, &mut self.channels)
-                    }
-                    NumericPolicy::Strict => {
-                        crate::convert::strict_f64(&self.doubles, &mut self.channels)
-                    }
-                    NumericPolicy::Clip => {
-                        crate::convert::clip_f64(&self.doubles, &mut self.channels)
-                    }
-                };
-                if invalid {
-                    if matches!(self.policy, NumericPolicy::Clip)
-                        && self
-                            .doubles
-                            .iter()
-                            .find(|v| !v.is_finite())
-                            .is_some_and(|v| v.is_infinite())
-                    {
-                        return Err("infinite channel level");
-                    }
-                    return Err("invalid channel level");
-                }
+                to_bytes(self.policy, &self.doubles, bytes, names_infinity)?;
+                &self.channels
             }
             _ => return Err("unsupported snapshot kind"),
-        }
-        let channels = if kind == 0 {
-            &self.bytes
-        } else {
-            &self.channels
         };
         if self.color == Color::RGB {
             return Ok(channels);

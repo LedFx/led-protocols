@@ -1,6 +1,7 @@
 //! Vendor byte encoding only. The caller retains its serial/SDK/DTLS transport.
 use crate::{
     buffer::NumericPolicy,
+    convert::to_bytes,
     hue::{self, HueLayout},
     original::Original,
     transport::os_error,
@@ -41,48 +42,15 @@ impl Channels {
         if input.kind == 0 {
             return Ok(&input.bytes);
         }
-        let count = if input.kind == 1 {
-            input.floats.len()
+        // For Hue. The others raise a ValueError for every invalid level.
+        let names_infinity = matches!(policy, NumericPolicy::Strict);
+        let bytes = &mut self.converted;
+        if input.kind == 1 {
+            bytes.resize(input.floats.len(), 0);
+            to_bytes(policy, &input.floats, bytes, names_infinity)?;
         } else {
-            input.doubles.len()
-        };
-        self.converted.resize(count, 0);
-        let invalid = match (input.kind, policy) {
-            (1, NumericPolicy::Wrap) => {
-                crate::convert::wrap_f32(&input.floats, &mut self.converted)
-            }
-            (1, NumericPolicy::Clip) => {
-                crate::convert::clip_f32(&input.floats, &mut self.converted)
-            }
-            (1, NumericPolicy::Strict) => {
-                crate::convert::strict_f32(&input.floats, &mut self.converted)
-            }
-            (_, NumericPolicy::Wrap) => {
-                crate::convert::wrap_f64(&input.doubles, &mut self.converted)
-            }
-            (_, NumericPolicy::Clip) => {
-                crate::convert::clip_f64(&input.doubles, &mut self.converted)
-            }
-            (_, NumericPolicy::Strict) => {
-                crate::convert::strict_f64(&input.doubles, &mut self.converted)
-            }
-        };
-        if invalid {
-            if matches!(policy, NumericPolicy::Strict) {
-                let first = if input.kind == 1 {
-                    input
-                        .floats
-                        .iter()
-                        .find(|x| !x.is_finite())
-                        .map(|x| *x as f64)
-                } else {
-                    input.doubles.iter().find(|x| !x.is_finite()).copied()
-                };
-                if first.is_some_and(|x| x.is_infinite()) {
-                    return Err("infinite channel level");
-                }
-            }
-            return Err("invalid channel level");
+            bytes.resize(input.doubles.len(), 0);
+            to_bytes(policy, &input.doubles, bytes, names_infinity)?;
         }
         Ok(&self.converted)
     }

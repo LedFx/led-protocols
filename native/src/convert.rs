@@ -1,6 +1,7 @@
 //! Checked channel conversion, specialized at compile time by numeric policy.
 //! 0 = DDP wrapping, 1 = E1.31 strict (-1, 256), 2 = OPC clamp/truncate.
 //! Scratch output is never published until the entire frame is valid.
+use crate::buffer::NumericPolicy;
 
 #[inline]
 fn scalar(value: f64) -> u8 {
@@ -73,6 +74,50 @@ fn dispatch_f64<const POLICY: u8>(input: &[f64], output: &mut [u8]) -> bool {
     }
     scalar_f64::<POLICY>(input, output)
 }
+/// A format of levels that has kernels.
+pub trait Level: Copy + Into<f64> {
+    /// The kernel of a policy. It says whether some level is invalid.
+    fn kernel(policy: NumericPolicy) -> fn(&[Self], &mut [u8]) -> bool;
+}
+impl Level for f32 {
+    fn kernel(policy: NumericPolicy) -> fn(&[Self], &mut [u8]) -> bool {
+        match policy {
+            NumericPolicy::Wrap => wrap_f32,
+            NumericPolicy::Strict => strict_f32,
+            NumericPolicy::Clip => clip_f32,
+        }
+    }
+}
+impl Level for f64 {
+    fn kernel(policy: NumericPolicy) -> fn(&[Self], &mut [u8]) -> bool {
+        match policy {
+            NumericPolicy::Wrap => wrap_f64,
+            NumericPolicy::Strict => strict_f64,
+            NumericPolicy::Clip => clip_f64,
+        }
+    }
+}
+
+/// Convert a whole frame, or refuse it. The bytes may change then, so nothing may read
+/// them. `names_infinity` is for what raises Python's OverflowError, as its int() does,
+/// if the first level that isn't finite is infinite.
+pub fn to_bytes<L: Level>(
+    policy: NumericPolicy,
+    levels: &[L],
+    bytes: &mut [u8],
+    names_infinity: bool,
+) -> Result<(), &'static str> {
+    if !L::kernel(policy)(levels, bytes) {
+        return Ok(());
+    }
+    let mut levels = levels.iter().map(|&level| level.into());
+    let not_finite = levels.find(|level: &f64| !level.is_finite());
+    if names_infinity && not_finite.is_some_and(f64::is_infinite) {
+        return Err("infinite channel level");
+    }
+    Err("invalid channel level")
+}
+
 pub fn wrap_f32(input: &[f32], output: &mut [u8]) -> bool {
     dispatch_f32::<0>(input, output)
 }
