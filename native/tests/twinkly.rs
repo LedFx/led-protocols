@@ -52,9 +52,7 @@ fn a_frame_that_goes_out_in_part_is_an_error() {
     let mut state = State {
         datagrams: strip(3, 301, RGB).unwrap(),
         channels: Channels::default(),
-        transport: AcceptsOne,
-        destination: "127.0.0.1:7777".parse().unwrap(),
-        closed: false,
+        output: Output::new(AcceptsOne, "127.0.0.1:7777".parse().unwrap()),
     };
     state.channels.test_bytes(vec![0; 903]);
     assert!(matches!(

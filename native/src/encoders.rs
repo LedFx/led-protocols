@@ -1,5 +1,11 @@
 //! Vendor byte encoding only. The caller retains its serial/SDK/DTLS transport.
-use crate::{buffer::NumericPolicy, original::Original, transport::os_error};
+use crate::{
+    buffer::NumericPolicy,
+    convert::to_bytes,
+    hue::{self, HueLayout},
+    original::Original,
+    transport::os_error,
+};
 use pyo3::{
     exceptions::{PyOverflowError, PyValueError},
     prelude::*,
@@ -36,48 +42,15 @@ impl Channels {
         if input.kind == 0 {
             return Ok(&input.bytes);
         }
-        let count = if input.kind == 1 {
-            input.floats.len()
+        // For Hue. The others raise a ValueError for every invalid level.
+        let names_infinity = matches!(policy, NumericPolicy::Strict);
+        let bytes = &mut self.converted;
+        if input.kind == 1 {
+            bytes.resize(input.floats.len(), 0);
+            to_bytes(policy, &input.floats, bytes, names_infinity)?;
         } else {
-            input.doubles.len()
-        };
-        self.converted.resize(count, 0);
-        let invalid = match (input.kind, policy) {
-            (1, NumericPolicy::Wrap) => {
-                crate::convert::wrap_f32(&input.floats, &mut self.converted)
-            }
-            (1, NumericPolicy::Clip) => {
-                crate::convert::clip_f32(&input.floats, &mut self.converted)
-            }
-            (1, NumericPolicy::Strict) => {
-                crate::convert::strict_f32(&input.floats, &mut self.converted)
-            }
-            (_, NumericPolicy::Wrap) => {
-                crate::convert::wrap_f64(&input.doubles, &mut self.converted)
-            }
-            (_, NumericPolicy::Clip) => {
-                crate::convert::clip_f64(&input.doubles, &mut self.converted)
-            }
-            (_, NumericPolicy::Strict) => {
-                crate::convert::strict_f64(&input.doubles, &mut self.converted)
-            }
-        };
-        if invalid {
-            if matches!(policy, NumericPolicy::Strict) {
-                let first = if input.kind == 1 {
-                    input
-                        .floats
-                        .iter()
-                        .find(|x| !x.is_finite())
-                        .map(|x| *x as f64)
-                } else {
-                    input.doubles.iter().find(|x| !x.is_finite()).copied()
-                };
-                if first.is_some_and(|x| x.is_infinite()) {
-                    return Err("infinite channel level");
-                }
-            }
-            return Err("invalid channel level");
+            bytes.resize(input.doubles.len(), 0);
+            to_bytes(policy, &input.doubles, bytes, names_infinity)?;
         }
         Ok(&self.converted)
     }
@@ -243,15 +216,12 @@ pub fn encode_hue(
     ids: Vec<u8>,
     sequence: u8,
 ) -> PyResult<Py<PyBytes>> {
-    if !(1..=256).contains(&count)
-        || identifier.len() != 36
-        || ids.len() != count
-        || ids.iter().enumerate().any(|(i, id)| ids[..i].contains(id))
-    {
+    let layout = HueLayout::new(&identifier, &ids, sequence).map_err(hue::error)?;
+    if ids.len() != count {
         return Err(PyValueError::new_err("invalid Hue metadata"));
     }
     encode(py, frame, kind, count, NumericPolicy::Strict, |rgb| {
-        pack_hue(rgb, count, &identifier, &ids, sequence)
+        layout.into_packet(rgb)
     })
 }
 
@@ -354,30 +324,6 @@ fn pack_openrgb_reference(rgb: &[u8], count: usize, device_id: u32) -> Vec<u8> {
         out.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 0]);
     }
     out
-}
-
-fn pack_hue(rgb: &[u8], count: usize, identifier: &[u8], ids: &[u8], sequence: u8) -> Vec<u8> {
-    let mut out = Vec::with_capacity(52 + count * 7);
-    out.extend_from_slice(b"HueStream");
-    out.extend_from_slice(&[2, 0, sequence, 0, 0, 0, 0]);
-    out.extend_from_slice(identifier);
-    for id in ids {
-        out.extend_from_slice(&[*id, 0, 0, 0, 0, 0, 0]);
-    }
-    fill_hue_rgb(&mut out, rgb);
-    out
-}
-
-/// Fill only RGB slots in an already validated HueStream template.
-pub(crate) fn fill_hue_rgb(out: &mut [u8], rgb: &[u8]) {
-    for (channel, pixel) in out[52..]
-        .as_chunks_mut::<7>()
-        .0
-        .iter_mut()
-        .zip(rgb.as_chunks::<3>().0)
-    {
-        channel[1..].copy_from_slice(&[pixel[0], pixel[0], pixel[1], pixel[1], pixel[2], pixel[2]]);
-    }
 }
 
 fn pack_govee(rgb: &[u8], count: usize, stretch: bool) -> Vec<u8> {
@@ -591,6 +537,8 @@ mod tests {
                         continue;
                     }
                     let ids: Vec<u8> = (0..pixels.min(256)).map(|i| i as u8).collect();
+                    let id = b"12345678-1234-1234-1234-123456789abc";
+                    let layout = HueLayout::new(id, &ids, 0).unwrap();
                     let started = Instant::now();
                     for _ in 0..repeats {
                         match operation {
@@ -610,13 +558,7 @@ mod tests {
                                 black_box(pack_govee(black_box(&input), pixels, false));
                             }
                             _ => {
-                                black_box(pack_hue(
-                                    black_box(&input),
-                                    pixels,
-                                    b"12345678-1234-1234-1234-123456789abc",
-                                    &ids,
-                                    0,
-                                ));
+                                black_box(layout.pack(black_box(&input)));
                             }
                         }
                     }

@@ -293,7 +293,8 @@ class StrictOracle:
         )
         self._reader.start()
         try:
-            line = self._readline().decode("ascii")
+            # A program just built can take long to start, on a fresh Windows above all.
+            line = self._readline(timeout=30).decode("ascii")
             assert line.startswith("READY "), "oracle startup failed"
             self.port = int(line.split()[1])
         except BaseException:
@@ -333,10 +334,11 @@ class StrictOracle:
         assert self._process.stdout is not None
         for line in self._process.stdout:
             self._lines.put(line)
+        self._lines.put(b"")  # It ended: nobody has to wait for another line.
 
-    def _readline(self) -> bytes:
+    def _readline(self, timeout: float = 2) -> bytes:
         try:
-            return self._lines.get(timeout=2).replace(b"\r\n", b"\n")
+            return self._lines.get(timeout=timeout).replace(b"\r\n", b"\n")
         except queue.Empty as exc:
             raise AssertionError("oracle output was not acknowledged") from exc
 

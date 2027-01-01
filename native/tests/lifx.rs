@@ -41,9 +41,7 @@ fn state(shape: Shape, leds: usize) -> State<Light> {
         },
         next_sequence: 0,
         channels: Channels::default(),
-        transport: Light::default(),
-        destination: "127.0.0.1:56700".parse().unwrap(),
-        closed: false,
+        output: Output::new(Light::default(), "127.0.0.1:56700".parse().unwrap()),
     };
     state.channels.test_bytes(vec![0; leds * 3]);
     state
@@ -63,7 +61,7 @@ fn a_light_that_is_behind_gets_no_frame_until_it_answers() {
     assert!(state.send(now).unwrap());
     assert!(!state.send(now).unwrap());
     // Two packets a frame, and none for the dropped one.
-    assert_eq!(state.transport.sent.len(), 4);
+    assert_eq!(state.output.transport.sent.len(), 4);
     assert_eq!(state.next_sequence, 4);
 
     // The first packet of each frame asks for an answer: 0 and 2.
@@ -74,11 +72,11 @@ fn a_light_that_is_behind_gets_no_frame_until_it_answers() {
         answer(ACKNOWLEDGEMENT, SOURCE_ID, 0)[..35].to_vec(),
         Vec::new(),
     ] {
-        state.transport.answers.push_back(wrong);
+        state.output.transport.answers.push_back(wrong);
         assert!(!state.send(now).unwrap());
     }
     let right = answer(ACKNOWLEDGEMENT, SOURCE_ID, 0);
-    state.transport.answers.push_back(right);
+    state.output.transport.answers.push_back(right);
     assert!(state.send(now).unwrap());
     assert!(!state.send(now).unwrap());
 }
@@ -88,9 +86,9 @@ fn a_light_that_is_back_need_not_answer_for_the_frames_before() {
     let mut state = state(Shape::Strip, 1);
     let now = Instant::now();
     assert!(state.send(now).unwrap());
-    state.transport.is_gone = true;
+    state.output.transport.is_gone = true;
     assert!(state.send(now).is_err());
-    state.transport.is_gone = false;
+    state.output.transport.is_gone = false;
     assert!(state.send(now).unwrap());
     assert!(state.send(now).unwrap());
     assert!(!state.send(now).unwrap());
@@ -116,7 +114,13 @@ fn the_numbers_start_again_after_255() {
     state.next_sequence = 255;
     let now = Instant::now();
     assert!(state.send(now).unwrap());
-    let numbers: Vec<u8> = state.transport.sent.iter().map(|p| p[SEQUENCE]).collect();
+    let numbers: Vec<u8> = state
+        .output
+        .transport
+        .sent
+        .iter()
+        .map(|p| p[SEQUENCE])
+        .collect();
     assert_eq!(numbers, [255, 0]);
     // One still waiting under the same number is replaced, not counted twice.
     state.in_flight.add(255, now);

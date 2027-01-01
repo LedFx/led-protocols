@@ -1,11 +1,10 @@
 //! Owned channel snapshots and two reusable packet banks. No transport policy.
 use crate::color::Color;
+use crate::convert::to_bytes;
 use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::sync::MutexExt;
-use pyo3::types::{PyBytes, PyMemoryView, PyTuple};
-use std::sync::Mutex;
+use pyo3::types::PyMemoryView;
 
 pub type Span = (usize, usize, usize, usize);
 
@@ -16,17 +15,18 @@ pub enum NumericPolicy {
     Clip,
 }
 
-/// The channels of one frame: an owned copy of the caller's, and the bytes to send.
+/// The channels of one frame: an owned copy of the caller's, and the bytes to send. Each
+/// buffer is as long as a frame, and as a boxed slice it never grows or moves.
 pub struct Levels {
     policy: NumericPolicy,
     color: Color,
-    bytes: Vec<u8>,
-    floats: Vec<f32>,
-    doubles: Vec<f64>,
+    bytes: Box<[u8]>,
+    floats: Box<[f32]>,
+    doubles: Box<[f64]>,
     /// The floats as bytes.
-    channels: Vec<u8>,
+    channels: Box<[u8]>,
     /// The bytes in the color order, with white. Empty while the color changes nothing.
-    colored: Vec<u8>,
+    colored: Box<[u8]>,
 }
 
 impl Levels {
@@ -39,11 +39,11 @@ impl Levels {
         Ok(Self {
             policy,
             color,
-            bytes: vec![0; count],
-            floats: vec![0.0; count],
-            doubles: vec![0.0; count],
-            channels: vec![0; count],
-            colored: vec![0; colored],
+            bytes: vec![0; count].into(),
+            floats: vec![0.0; count].into(),
+            doubles: vec![0.0; count].into(),
+            channels: vec![0; count].into(),
+            colored: vec![0; colored].into(),
         })
     }
 
@@ -59,70 +59,20 @@ impl Levels {
     /// Validate and convert a snapshot of `kind` into the bytes to send. Scratch may
     /// change on failure, so nothing may read it then.
     pub fn convert(&mut self, kind: u8) -> Result<&[u8], &'static str> {
-        match kind {
-            0 => {}
+        // For OPC. E1.31 and DDP raise a ValueError for every invalid level.
+        let names_infinity = matches!(self.policy, NumericPolicy::Clip);
+        let bytes = &mut self.channels;
+        let channels = match kind {
+            0 => &self.bytes,
             1 => {
-                // Accumulate validation without an early-exit dependency so LLVM
-                // can vectorize validation. NaN and infinities fail these bounds.
-                // Scratch may change on failure, but neither packet bank does.
-                let invalid = match self.policy {
-                    NumericPolicy::Wrap => {
-                        crate::convert::wrap_f32(&self.floats, &mut self.channels)
-                    }
-                    NumericPolicy::Strict => {
-                        crate::convert::strict_f32(&self.floats, &mut self.channels)
-                    }
-                    NumericPolicy::Clip => {
-                        crate::convert::clip_f32(&self.floats, &mut self.channels)
-                    }
-                };
-                if invalid {
-                    if matches!(self.policy, NumericPolicy::Clip)
-                        && self
-                            .floats
-                            .iter()
-                            .find(|v| !v.is_finite())
-                            .is_some_and(|v| v.is_infinite())
-                    {
-                        return Err("infinite channel level");
-                    }
-                    return Err("invalid channel level");
-                }
+                to_bytes(self.policy, &self.floats, bytes, names_infinity)?;
+                &self.channels
             }
             2 => {
-                // Accumulate validation without an early-exit dependency so LLVM
-                // can vectorize validation. NaN and infinities fail these bounds.
-                // Scratch may change on failure, but neither packet bank does.
-                let invalid = match self.policy {
-                    NumericPolicy::Wrap => {
-                        crate::convert::wrap_f64(&self.doubles, &mut self.channels)
-                    }
-                    NumericPolicy::Strict => {
-                        crate::convert::strict_f64(&self.doubles, &mut self.channels)
-                    }
-                    NumericPolicy::Clip => {
-                        crate::convert::clip_f64(&self.doubles, &mut self.channels)
-                    }
-                };
-                if invalid {
-                    if matches!(self.policy, NumericPolicy::Clip)
-                        && self
-                            .doubles
-                            .iter()
-                            .find(|v| !v.is_finite())
-                            .is_some_and(|v| v.is_infinite())
-                    {
-                        return Err("infinite channel level");
-                    }
-                    return Err("invalid channel level");
-                }
+                to_bytes(self.policy, &self.doubles, bytes, names_infinity)?;
+                &self.channels
             }
             _ => return Err("unsupported snapshot kind"),
-        }
-        let channels = if kind == 0 {
-            &self.bytes
-        } else {
-            &self.channels
         };
         if self.color == Color::RGB {
             return Ok(channels);
@@ -171,17 +121,6 @@ pub struct Banks {
 }
 
 impl Banks {
-    pub fn new(
-        templates: Vec<Vec<u8>>,
-        spans: Vec<Span>,
-        count: usize,
-    ) -> Result<Self, &'static str> {
-        if templates.iter().any(|p| p.len() != 638) {
-            return Err("invalid E1.31 templates");
-        }
-        Self::with_policy(templates, spans, count, 126, NumericPolicy::Strict)
-    }
-
     pub fn with_policy(
         templates: Vec<Vec<u8>>,
         spans: Vec<Span>,
@@ -257,80 +196,6 @@ impl Banks {
 
     pub fn commit(&mut self) {
         std::mem::swap(&mut self.committed, &mut self.staging);
-    }
-}
-
-#[pyclass]
-pub struct PacketBanks {
-    pub inner: Mutex<Banks>,
-}
-
-#[pymethods]
-impl PacketBanks {
-    #[new]
-    fn new(templates: Vec<Vec<u8>>, spans: Vec<Span>, count: usize) -> PyResult<Self> {
-        Ok(Self {
-            inner: Mutex::new(Banks::new(templates, spans, count).map_err(PyValueError::new_err)?),
-        })
-    }
-
-    fn update(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<()> {
-        // The owning envelope acquires/releases callback-capable exporters only
-        // outside the bank mutex, including all early-return error paths.
-        let view = PyMemoryView::from(frame)?;
-        let result = {
-            let mut guard = self
-                .inner
-                .lock_py_attached(py)
-                .map_err(|_| PyValueError::new_err("buffer lock poisoned"))?;
-            let kind = guard.snapshot_input(py, &view)?;
-            let banks = &mut *guard;
-            py.detach(|| {
-                banks.prepare(kind)?;
-                banks.commit();
-                Ok::<(), &'static str>(())
-            })
-        };
-        drop(view);
-        result.map_err(PyValueError::new_err)
-    }
-
-    #[pyo3(signature = (staging=false))]
-    fn snapshot<'py>(&self, py: Python<'py>, staging: bool) -> PyResult<Bound<'py, PyTuple>> {
-        let packets = {
-            let banks = self
-                .inner
-                .lock_py_attached(py)
-                .map_err(|_| PyValueError::new_err("buffer lock poisoned"))?;
-            if staging {
-                banks.staging.clone()
-            } else {
-                banks.committed.clone()
-            }
-        };
-        // Python allocation may run GC/finalizers which can re-enter this object.
-        PyTuple::new(py, packets.iter().map(|packet| PyBytes::new(py, packet)))
-    }
-
-    fn capacities(&self, py: Python<'_>) -> PyResult<Vec<usize>> {
-        let banks = self
-            .inner
-            .lock_py_attached(py)
-            .map_err(|_| PyValueError::new_err("buffer lock poisoned"))?;
-        let mut values = vec![
-            banks.levels.bytes.capacity(),
-            banks.levels.floats.capacity(),
-            banks.levels.doubles.capacity(),
-            banks.levels.channels.capacity(),
-        ];
-        values.extend(
-            banks
-                .committed
-                .iter()
-                .chain(&banks.staging)
-                .map(Vec::capacity),
-        );
-        Ok(values)
     }
 }
 

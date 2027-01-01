@@ -1,4 +1,4 @@
-"""Owned frame buffers and explicit E1.31 channel conversion policy."""
+"""Channel layouts of E1.31 and the frames that it takes."""
 
 from dataclasses import dataclass, field
 from typing import cast
@@ -6,12 +6,10 @@ from typing import cast
 import numpy as np
 from numpy.typing import NDArray
 
-from led_protocols import _native as _e131
 from led_protocols._validation import _color, _placed_channels, _placement
-from led_protocols.e131_packet import data_template
 from led_protocols.frames import Frame
 
-__all__ = ["ChannelLayout", "Frame", "PacketBanks", "normalize_frame"]
+__all__ = ["ChannelLayout", "Frame", "normalize_frame"]
 
 
 @dataclass(frozen=True)
@@ -23,9 +21,6 @@ class ChannelLayout:
     pre_amble and post_amble stand before and after each pixels_per_device LEDs, or all
     of them with 0. An incomplete last group of LEDs is left out. These, rgb_order and
     white_mode count in LEDs, so a frame has three channels for each: red, green, blue.
-
-    spans has the runs of a frame's bytes, in the color order and with white: which of
-    the universes, the first byte, the slot it goes to, and how many bytes.
     """
 
     channel_count: int
@@ -38,7 +33,6 @@ class ChannelLayout:
     rgb_order: str = "RGB"
     white_mode: str = "None"
     universes: tuple[int, ...] = field(init=False)
-    spans: tuple[tuple[int, int, int, int], ...] = field(init=False)
 
     def __post_init__(self) -> None:
         for name in ("channel_count", "universe", "universe_size", "channel_offset"):
@@ -56,18 +50,7 @@ class ChannelLayout:
         last = (self.channel_positions.stop - 1) // self.universe_size
         if last > 63999:
             raise ValueError("layout exceeds E1.31 universe range")
-        spans = _e131.channel_spans(
-            self.channel_count,
-            self.rgb_order,
-            self.white_mode,
-            min(self.pixels_per_device, self.channel_count),
-            self.channel_offset,
-            self.universe_size,
-            self.pre_amble,
-            self.post_amble,
-        )
         object.__setattr__(self, "universes", tuple(range(self.universe, last + 1)))
-        object.__setattr__(self, "spans", tuple(spans))
 
     @property
     def channel_positions(self) -> range:
@@ -125,31 +108,3 @@ def normalize_frame(frame: Frame, channel_count: int) -> Frame:
     if not np.all(valid):
         raise ValueError("channels must be finite and strictly between -1 and 256")
     return np.ascontiguousarray(frame, dtype=np.uint8)
-
-
-class PacketBanks:
-    """Setup facade; native storage is exposed for the subsequent sender engine."""
-
-    def __init__(self, layout: ChannelLayout, *, fill: int = 0) -> None:
-        self.layout = layout
-        templates = []
-        for universe in layout.universes:
-            packet = data_template(
-                universe,
-                cid=bytes(16),
-                source_name="LedFx",
-                priority=100,
-                sync_universe=0,
-            )
-            packet[126:] = bytes([fill]) * 512
-            templates.append(bytes(packet))
-        self.native = _e131.PacketBanks(templates, layout.spans, layout.channel_count)
-
-    def update(self, frame: Frame) -> None:
-        self.native.update(normalize_frame(frame, self.layout.channel_count))
-
-    def snapshot(self) -> tuple[bytes, ...]:
-        return self.native.snapshot()
-
-    def capacities(self) -> tuple[int, ...]:
-        return tuple(self.native.capacities())

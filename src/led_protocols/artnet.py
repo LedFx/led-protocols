@@ -11,7 +11,13 @@ from numpy.typing import NDArray
 
 from led_protocols import _native
 from led_protocols._destination import SocketDestination, socket_destination
-from led_protocols._validation import _color, _integer, _placed_channels, _placement
+from led_protocols._validation import (
+    _color,
+    _integer,
+    _placed_channels,
+    _placement,
+    _wrapped,
+)
 from led_protocols.frames import Frame
 from led_protocols.sharing import check_can_share
 
@@ -109,15 +115,7 @@ def _normalized(frame: Frame, layout: ArtNetLayout) -> tuple[Frame, int]:
                     )
             if not np.isfinite(rgb).all():
                 raise ValueError("nonfinite channel level after RGBW arithmetic")
-            wide = rgb.astype(np.longdouble)
-            valid = (wide >= np.longdouble(-2147483648)) & (
-                wide < np.longdouble(2147483648)
-            )
-            encoded = np.remainder(
-                np.where(valid, np.trunc(wide), np.longdouble(0)),
-                np.longdouble(256),
-            ).astype(np.uint8)
-            return np.ascontiguousarray(encoded), 6
+            return np.ascontiguousarray(_wrapped(rgb)), 6
     if (
         isinstance(frame, np.ndarray)
         and frame.dtype.char in "fd"
@@ -343,32 +341,6 @@ class ArtNetSender:
         self._sender = sender
         self._engine = sender._engine
         self._part = sender.add(layout)._native
-
-    @staticmethod
-    def validate_layout(
-        *,
-        pixel_count: int,
-        universe: int,
-        packet_size: int,
-        dmx_start_address: int,
-        pixels_per_device: int,
-        pre_amble: bytes,
-        post_amble: bytes,
-        rgb_order: str,
-        white_mode: str,
-    ) -> None:
-        """Raise ValueError or TypeError for a layout that ArtNetLayout refuses."""
-        ArtNetLayout(
-            pixel_count=pixel_count,
-            universe=universe,
-            packet_size=packet_size,
-            dmx_start_address=dmx_start_address,
-            pixels_per_device=pixels_per_device,
-            pre_amble=pre_amble,
-            post_amble=post_amble,
-            rgb_order=rgb_order,
-            white_mode=white_mode,
-        )
 
     @classmethod
     def _test_sender(

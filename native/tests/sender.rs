@@ -1,5 +1,6 @@
 use super::*;
 use crate::color::Color;
+use crate::transport::{MemoryTransport, Transport};
 use crate::universes::Placement;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -113,7 +114,7 @@ fn prefixes_failure_preserves_commit_and_replays_committed() {
         send(&mut s, &[1, 2, 3], 0.0).unwrap();
         s.service(0.0).unwrap();
         let before = committed(&mut s);
-        let counters = s.datagrams;
+        let counters = s.counters.datagrams;
         s.transport.steps = if prefix == 0 {
             VecDeque::from([Err(io::Error::other("failed"))])
         } else {
@@ -121,7 +122,7 @@ fn prefixes_failure_preserves_commit_and_replays_committed() {
         };
         assert!(send(&mut s, &[9, 8, 7], 0.1).is_err());
         assert_eq!(committed(&mut s), before);
-        assert_eq!(s.datagrams, counters + prefix as u64);
+        assert_eq!(s.counters.datagrams, counters + prefix as u64);
         s.transport.steps.clear();
         let start = s.transport.packets.len();
         s.service(1.0).unwrap();
@@ -154,9 +155,9 @@ fn deadline_stops_shutdown_and_releases_transport() {
     let clock = time.clone();
     s.native_clock = Box::new(move || *clock.lock().unwrap());
     s.transport.time = Some(time);
-    let start = s.datagrams;
+    let start = s.counters.datagrams;
     s.close(true, 0.0);
-    assert!(s.datagrams - start <= 7);
+    assert!(s.counters.datagrams - start <= 7);
     assert!(s.transport.closed);
 }
 #[test]
@@ -164,9 +165,9 @@ fn zero_progress_and_expired_deadline_are_errors() {
     let mut s = sender();
     s.transport.steps = VecDeque::from([Ok(0)]);
     assert!(send(&mut s, &[1, 2, 3], 0.0).is_err());
-    assert_eq!(s.datagrams, 0);
+    assert_eq!(s.counters.datagrams, 0);
     send(&mut s, &[1, 2, 3], 0.0).unwrap();
-    let before = s.datagrams;
+    let before = s.counters.datagrams;
     let clock = Arc::new(Mutex::new(Instant::now()));
     let c = clock.clone();
     s.native_clock = Box::new(move || {
@@ -176,7 +177,7 @@ fn zero_progress_and_expired_deadline_are_errors() {
     });
     // Discovery's missed deadline is counted; the refresh's fails service.
     assert!(s.service(1.0).is_err());
-    assert_eq!(s.datagrams, before);
+    assert_eq!(s.counters.datagrams, before);
 }
 
 #[test]
@@ -215,9 +216,9 @@ fn no_discovery_or_refresh_without_complete_first_frame() {
         sender.transport.steps = VecDeque::from([Ok(prefix), Err(io::Error::other("failure"))]);
         assert!(send(&mut sender, &[1, 2, 3], 0.0).is_err());
         assert!(sender.last_data.is_none());
-        let before = sender.datagrams;
+        let before = sender.counters.datagrams;
         sender.service(100.0).unwrap();
-        assert_eq!(sender.datagrams, before);
+        assert_eq!(sender.counters.datagrams, before);
         assert_eq!(sender.transport.packets.len(), prefix);
         sender.transport.steps.clear();
         let start = sender.transport.packets.len();
@@ -267,7 +268,7 @@ fn unicast_without_a_multicast_route_sends_every_frame() {
         send(&mut s, &[1, 2, 3], f64::from(frame)).unwrap();
     }
     assert_eq!(addresses(&s.transport.destinations), vec![RECEIVER; 12]);
-    assert_eq!(s.errors, 0);
+    assert_eq!(s.counters.errors, 0);
 }
 #[test]
 fn failed_discovery_never_fails_service_and_waits_its_interval() {
@@ -277,7 +278,7 @@ fn failed_discovery_never_fails_service_and_waits_its_interval() {
     let sent = s.transport.destinations.len();
     // Discovery fails, and the refresh that is due still goes out.
     s.service(1.0).unwrap();
-    assert_eq!(s.errors, 1);
+    assert_eq!(s.counters.errors, 1);
     assert_eq!(
         addresses(&s.transport.destinations[sent..]),
         vec![RECEIVER; 4]
@@ -294,7 +295,7 @@ fn failed_discovery_never_fails_service_and_waits_its_interval() {
     assert!(!discovered(&s));
     s.service(11.0).unwrap();
     assert!(discovered(&s));
-    assert_eq!(s.errors, 1);
+    assert_eq!(s.counters.errors, 1);
 }
 #[test]
 fn multicast_discovery_that_cannot_go_out_is_counted_not_raised() {
@@ -302,7 +303,7 @@ fn multicast_discovery_that_cannot_go_out_is_counted_not_raised() {
     send(&mut s, &[1, 2, 3], 0.0).unwrap();
     s.transport.steps = VecDeque::from([Err(io::ErrorKind::NetworkUnreachable.into())]);
     s.service(0.0).unwrap();
-    assert_eq!(s.errors, 1);
+    assert_eq!(s.counters.errors, 1);
 }
 #[test]
 fn multicast_data_that_cannot_go_out_fails_the_frame() {
@@ -318,7 +319,7 @@ fn multicast_sync_that_cannot_go_out_is_counted_not_raised() {
     s.transport.steps = VecDeque::from([Ok(3), Err(io::ErrorKind::NetworkUnreachable.into())]);
     send(&mut s, &[1, 2, 3], 0.0).unwrap();
     assert!(s.last_data.is_some());
-    assert_eq!(s.errors, 1);
+    assert_eq!(s.counters.errors, 1);
     // The sync that did not go out keeps its sequence number for the next.
     send(&mut s, &[1, 2, 3], 0.1).unwrap();
     assert_eq!(s.transport.packets.last().unwrap()[44], 0);

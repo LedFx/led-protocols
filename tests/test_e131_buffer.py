@@ -1,24 +1,60 @@
+"""The frames that E1.31 takes, by what an E131Sender sends for them."""
+
 from collections.abc import Callable
 
 import numpy as np
 import pytest
 from numpy.typing import DTypeLike
 
-from led_protocols import Frame
-from led_protocols.e131_buffer import ChannelLayout, PacketBanks
+from led_protocols import E131Sender, Frame
+from led_protocols.e131 import E131Destinations
+from led_protocols.e131_buffer import ChannelLayout, normalize_frame
+
+
+def make_sender(layout: ChannelLayout) -> E131Sender:
+    return E131Sender._test_sender(
+        layout,
+        E131Destinations.multicast(),
+        source_name="test",
+        mode="capture",
+        sync_universe=63999,
+    )
+
+
+def pictures(sender: E131Sender) -> list[list[bytes]]:
+    """The levels of each picture that went out, universe by universe."""
+    sent: list[list[bytes]] = [[]]
+    for packet, _ in sender._engine.captures():
+        if len(packet) == 638:
+            sent[-1].append(packet[126:])
+        else:  # The sync packet ends a picture.
+            sent.append([])
+    assert sent.pop() == []
+    return sent
+
+
+def assert_refused(
+    sender: E131Sender,
+    frame: Frame,
+    errors: tuple[type[Exception], ...] = (ValueError,),
+) -> None:
+    """The frame is refused, sends nothing, and leaves no trace in the next picture."""
+    engine = sender._engine
+    before = engine.captures(), engine.counters(), engine.committed_copy()
+    with pytest.raises(errors):
+        sender.send(frame)
+    assert (engine.captures(), engine.counters(), engine.committed_copy()) == before
+    sender._sender.send()
+    *_, last, repeated = pictures(sender)
+    assert repeated == last
 
 
 def test_owned_atomic_conversion() -> None:
-    banks = PacketBanks(ChannelLayout(3))
-    banks.update(np.array([-0.9, 255.9, 1.9]))
-    assert banks.snapshot()[0][126:129] == bytes([0, 255, 1])
-    before = banks.snapshot()
-    staging = banks.native.snapshot(True)
+    sender = make_sender(ChannelLayout(3))
+    sender.send(np.array([-0.9, 255.9, 1.9]))
+    assert pictures(sender)[0][0][:3] == bytes([0, 255, 1])
     for bad in (np.nan, np.inf, -1, 256):
-        with pytest.raises(ValueError):
-            banks.update(np.array([0, 0, bad]))
-        assert banks.snapshot() == before
-        assert banks.native.snapshot(True) == staging
+        assert_refused(sender, np.array([0, 0, bad]))
 
 
 @pytest.mark.parametrize("pixels", [1, 170, 171, 1000, 50000])
@@ -31,14 +67,15 @@ def test_every_wire_slot(pixels: int, size: int, offset: int) -> None:
             ChannelLayout(count, universe_size=size, channel_offset=offset)
         return
     layout = ChannelLayout(count, universe_size=size, channel_offset=offset)
-    banks = PacketBanks(layout, fill=93)
-    frame = np.arange(count, dtype=np.uint32).astype(np.uint8)
-    expected = [bytearray([93]) * 512 for _ in layout.universes]
+    # Without a 0, so that a slot nobody wrote can't pass for one of the frame's.
+    frame = (np.arange(count, dtype=np.uint32) % 255 + 1).astype(np.uint8)
+    expected = [bytearray(512) for _ in layout.universes]
     for index, value in enumerate(frame):
         packet, slot = divmod(offset + index, size)
         expected[packet][slot] = value
-    banks.update(frame)
-    assert [packet[126:] for packet in banks.snapshot()] == expected
+    sender = make_sender(layout)
+    sender.send(frame)
+    assert pictures(sender) == [expected]
 
 
 @pytest.mark.parametrize(
@@ -67,16 +104,16 @@ def test_formats(dtype: DTypeLike, order: str) -> None:
     frame = np.array([[0, 1], [1, 0]], dtype=dtype, order="F" if order == "F" else "C")
     if order == "strided":
         frame = np.repeat(frame, 2, axis=1)[:, ::2]
-    banks = PacketBanks(ChannelLayout(4))
-    banks.update(frame)
-    assert banks.snapshot()[0][126:130] == bytes([0, 1, 1, 0])
+    sender = make_sender(ChannelLayout(4))
+    sender.send(frame)
+    assert pictures(sender)[0][0][:4] == bytes([0, 1, 1, 0])
 
 
 @pytest.mark.parametrize("factory", [bytes, bytearray, memoryview])
 def test_byte_buffers(factory: Callable[[bytes], Frame]) -> None:
-    banks = PacketBanks(ChannelLayout(3))
-    banks.update(factory(bytes([0, 128, 255])))
-    assert banks.snapshot()[0][126:129] == bytes([0, 128, 255])
+    sender = make_sender(ChannelLayout(3))
+    sender.send(factory(bytes([0, 128, 255])))
+    assert pictures(sender)[0][0][:3] == bytes([0, 128, 255])
 
 
 @pytest.mark.parametrize(
@@ -95,55 +132,47 @@ def test_byte_buffers(factory: Callable[[bytes], Frame]) -> None:
     ],
 )
 def test_rejected_inputs_atomic(frame: Frame) -> None:
-    banks = PacketBanks(ChannelLayout(1), fill=93)
-    before = banks.snapshot()
-    with pytest.raises((ValueError, TypeError)):
-        banks.update(frame)
-    assert banks.snapshot() == before
+    sender = make_sender(ChannelLayout(1))
+    sender.send(bytes([93]))
+    assert_refused(sender, frame, (ValueError, TypeError))
 
 
 def test_released_view() -> None:
     frame = memoryview(b"a")
     frame.release()
     with pytest.raises(ValueError):
-        PacketBanks(ChannelLayout(1)).update(frame)
+        make_sender(ChannelLayout(1)).send(frame)
 
 
 def test_uncommon_precision_before_narrowing() -> None:
-    banks = PacketBanks(ChannelLayout(1))
+    sender = make_sender(ChannelLayout(1))
     for dtype in (np.float16, np.longdouble, ">f8"):
         for value in (-1, 256, np.inf, np.nan):
             with pytest.raises(ValueError):
-                banks.update(np.array([value], dtype=dtype))
+                sender.send(np.array([value], dtype=dtype))
     if np.finfo(np.longdouble).eps < np.finfo(np.float64).eps:
-        banks.update(
+        sender.send(
             np.array(
                 [np.longdouble(256) - np.finfo(np.longdouble).eps * 128],
                 dtype=np.longdouble,
             )
         )
-        assert banks.snapshot()[0][126] == 255
+        assert pictures(sender)[0][0][0] == 255
 
 
-def test_storage_reuse_and_no_aliases() -> None:
-    banks = PacketBanks(ChannelLayout(513), fill=93)
-    frame = np.full(513, 12, dtype=np.float32)
-    banks.update(frame)
-    capacity = banks.capacities()
-    before = banks.snapshot()
-    frame[:] = 99
-    assert banks.snapshot() == before
+def test_a_sender_keeps_no_part_of_the_callers_frame() -> None:
+    sender = make_sender(ChannelLayout(513))
     for dtype in (np.uint8, np.float32, np.float64):
-        value = np.full(513, 12, dtype=dtype)
-        for _ in range(100):
-            banks.update(value)
-        assert banks.capacities() == capacity
-    assert isinstance(before[0], bytes)
+        frame = np.full(513, 12, dtype=dtype)
+        sender.send(frame)
+        frame[:] = 99
+        sender._sender.send()
+    assert (
+        pictures(sender) == [[b"\x0c" * 510 + bytes(2), b"\x0c" * 3 + bytes(509)]] * 6
+    )
 
 
 def test_common_inputs_pass_through() -> None:
-    from led_protocols.e131_buffer import normalize_frame
-
     for frame in (
         b"abc",
         bytearray(b"abc"),
@@ -160,29 +189,23 @@ def test_unaligned_numpy_buffer(dtype: DTypeLike) -> None:
     frame = np.ndarray((3,), dtype=dtype, buffer=bytearray(25), offset=1)
     frame[:] = [1.9, 255.9, -0.9]
     assert not frame.flags.aligned
-    banks = PacketBanks(ChannelLayout(3))
-    banks.update(frame)
-    assert banks.snapshot()[0][126:129] == bytes([1, 255, 0])
+    sender = make_sender(ChannelLayout(3))
+    sender.send(frame)
+    assert pictures(sender)[0][0][:3] == bytes([1, 255, 0])
 
 
 @pytest.mark.parametrize("value", [np.nan, np.inf, -1, 256])
-def test_longdouble_late_invalid_preserves_both_banks(value: float) -> None:
-    banks = PacketBanks(ChannelLayout(513), fill=93)
+def test_longdouble_late_invalid_leaves_the_picture(value: float) -> None:
+    sender = make_sender(ChannelLayout(513))
     frame = np.full(513, 12, dtype=np.longdouble)
-    banks.update(frame)
-    committed, staging = banks.snapshot(), banks.native.snapshot(True)
+    sender.send(frame)
     frame[-1] = value
-    with pytest.raises(ValueError):
-        banks.update(frame)
-    assert banks.snapshot() == committed
-    assert banks.native.snapshot(True) == staging
+    assert_refused(sender, frame)
 
 
 def test_longdouble_buffer_identity_even_when_dtype_compares_as_float64(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from led_protocols.e131_buffer import normalize_frame
-
     # Emulate the dtype-comparison alias present on macOS ARM/Windows even
     # when this host's longdouble is wider. Its actual buffer still exports g.
     frame = np.array([-0.9, 1.9, 255.9], dtype=np.longdouble)
@@ -198,6 +221,6 @@ def test_longdouble_buffer_identity_even_when_dtype_compares_as_float64(
         normalized = normalize_frame(frame, 3)
     assert memoryview(normalized).format == "B"
     assert bytes(normalized) == bytes([0, 1, 255])
-    banks = PacketBanks(ChannelLayout(3))
-    banks.update(normalized)
-    assert banks.snapshot()[0][126:129] == bytes([0, 1, 255])
+    sender = make_sender(ChannelLayout(3))
+    sender.send(normalized)
+    assert pictures(sender)[0][0][:3] == bytes([0, 1, 255])

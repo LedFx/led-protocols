@@ -3,17 +3,12 @@
 import struct
 from ipaddress import IPv4Address
 
+from led_protocols._validation import _integer
+
 DEFAULT_PORT = 5568
 DATA_PACKET_SIZE = 638
 PAYLOAD_OFFSET = 126
 DISCOVERY_ADDRESS = "239.255.250.214"
-
-
-def _integer(value: int, minimum: int, maximum: int, name: str) -> None:
-    if type(value) is not int:
-        raise TypeError(f"{name} must be an integer")
-    if not minimum <= value <= maximum:
-        raise ValueError(f"{name} must be between {minimum} and {maximum}")
 
 
 def _name(source_name: str) -> bytes:
@@ -49,9 +44,9 @@ def data_template(
     universe: int, *, cid: bytes, source_name: str, priority: int, sync_universe: int
 ) -> bytearray:
     """Create a full 512-slot level packet with zero sequence/options/payload."""
-    _integer(universe, 1, 63999, "universe")
-    _integer(priority, 0, 200, "priority")
-    _integer(sync_universe, 0, 63999, "sync_universe")
+    _integer(universe, "universe", 1, 63999)
+    _integer(priority, "priority", 0, 200)
+    _integer(sync_universe, "sync_universe", 0, 63999)
     name = _name(source_name)
     packet = _root(DATA_PACKET_SIZE, cid, 4)
     struct.pack_into(
@@ -72,7 +67,7 @@ def data_template(
 
 
 def sync_template(*, cid: bytes, sync_universe: int) -> bytearray:
-    _integer(sync_universe, 1, 63999, "sync_universe")
+    _integer(sync_universe, "sync_universe", 1, 63999)
     packet = _root(49, cid, 8)
     struct.pack_into("!HIBHH", packet, 38, 0x700B, 1, 0, sync_universe, 0)
     return packet
@@ -84,7 +79,7 @@ def discovery_packets(
     """Announce unique sorted universes, at most 512 entries per page."""
     name = _name(source_name)
     for universe in universes:
-        _integer(universe, 1, 63999, "universe")
+        _integer(universe, "universe", 1, 63999)
     ordered = sorted(set(universes))
     pages = max(1, (len(ordered) + 511) // 512)
     packets = []
@@ -104,5 +99,5 @@ def discovery_packets(
 
 def multicast_address(universe: int) -> IPv4Address:
     """The universe's E1.31 multicast group, 239.255.<high byte>.<low byte>."""
-    _integer(universe, 1, 63999, "universe")
+    _integer(universe, "universe", 1, 63999)
     return IPv4Address(f"239.255.{universe >> 8}.{universe & 255}")

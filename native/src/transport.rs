@@ -1,6 +1,6 @@
 //! Protocol-independent, deadline-bounded UDP transport.
 use pyo3::{
-    PyErr,
+    PyErr, PyResult,
     exceptions::{PyOSError, PyValueError},
 };
 use std::cell::Cell;
@@ -9,7 +9,7 @@ use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::time::{Duration, Instant};
 
 /// How long the datagrams of one frame may take to go out.
-const FRAME_TIMEOUT: Duration = Duration::from_millis(200);
+pub const FRAME_TIMEOUT: Duration = Duration::from_millis(200);
 
 pub struct Datagram<'a> {
     pub bytes: &'a [u8],
@@ -24,22 +24,102 @@ pub trait DatagramTransport: Send {
     fn receive(&mut self, _each: &mut dyn FnMut(&[u8])) -> io::Result<()> {
         Ok(())
     }
-    /// Send every packet of one frame to the receiver, or fail.
-    fn send_frame(&mut self, packets: &[Vec<u8>], destination: SocketAddrV4) -> io::Result<()> {
-        let datagrams: Vec<Datagram<'_>> = packets
-            .iter()
-            .map(|bytes| Datagram { bytes, destination })
-            .collect();
-        let accepted = self.send_batch(&datagrams, Instant::now() + FRAME_TIMEOUT)?;
-        if accepted < datagrams.len() {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "frame not completely accepted",
-            ));
-        }
-        Ok(())
-    }
     fn close(&mut self);
+}
+
+/// Backend, batch size, submissions to the OS, and waits until it took more.
+pub type TransportInfo = (&'static str, usize, u64, u64);
+
+/// What an engine sends with. Only tests choose: users get a batched socket.
+pub enum Transport {
+    Socket(SocketTransport),
+    Memory(MemoryTransport),
+}
+impl Transport {
+    /// The mode is "socket", or for tests "capture", which keeps the datagrams, or
+    /// "discard". The backend is "batched", or "portable" for one datagram at a time, as
+    /// every system but Linux sends.
+    pub fn open(
+        destinations: Destinations,
+        broadcast: bool,
+        mode: &str,
+        backend: &str,
+        batch_size: usize,
+    ) -> PyResult<Self> {
+        if !["portable", "batched"].contains(&backend) || !(1..=1024).contains(&batch_size) {
+            return Err(PyValueError::new_err("invalid transport settings"));
+        }
+        match mode {
+            "socket" => {
+                let socket = SocketTransport::new(destinations, backend == "batched", batch_size)
+                    .map_err(os_error)?;
+                if broadcast {
+                    socket.set_broadcast(true).map_err(os_error)?;
+                }
+                Ok(Self::Socket(socket))
+            }
+            "capture" | "discard" => Ok(Self::Memory(MemoryTransport {
+                capture: mode == "capture",
+                packets: Vec::new(),
+            })),
+            _ => Err(PyValueError::new_err("invalid transport mode")),
+        }
+    }
+
+    pub fn info(&self) -> TransportInfo {
+        match self {
+            Self::Socket(socket) => (
+                if socket.batched && cfg!(target_os = "linux") {
+                    "batched"
+                } else {
+                    "portable"
+                },
+                socket.batch_size,
+                socket.syscalls.get(),
+                socket.readiness_waits.get(),
+            ),
+            Self::Memory(memory) => {
+                let mode = if memory.capture { "capture" } else { "discard" };
+                (mode, 0, 0, 0)
+            }
+        }
+    }
+
+    /// The datagrams that "capture" kept, each with where it went.
+    pub fn captures(&self) -> Vec<(Vec<u8>, String)> {
+        match self {
+            Self::Socket(_) => Vec::new(),
+            Self::Memory(memory) => memory.packets.clone(),
+        }
+    }
+
+    /// For tests of the socket's own settings.
+    pub fn socket(&self) -> PyResult<&SocketTransport> {
+        match self {
+            Self::Socket(socket) => Ok(socket),
+            Self::Memory(_) => Err(PyValueError::new_err("requires socket transport")),
+        }
+    }
+}
+impl DatagramTransport for Transport {
+    fn send_batch(&mut self, packets: &[Datagram<'_>], deadline: Instant) -> io::Result<usize> {
+        match self {
+            Self::Socket(socket) => socket.send_batch(packets, deadline),
+            Self::Memory(memory) => memory.send_batch(packets, deadline),
+        }
+    }
+    fn receive(&mut self, each: &mut dyn FnMut(&[u8])) -> io::Result<()> {
+        match self {
+            Self::Socket(socket) => socket.receive(each),
+            Self::Memory(memory) => memory.receive(each),
+        }
+    }
+    fn close(&mut self) {
+        match self {
+            Self::Socket(socket) => socket.close(),
+            Self::Memory(memory) => memory.close(),
+        }
+    }
 }
 
 /// Where a socket transport's datagrams go, which decides the sockets it opens.

@@ -4,23 +4,22 @@ use crate::{
     color::{Color, White},
     destination::SocketDestination,
     original::Original,
-    sender::Transport,
+    output::{Output, lock, poisoned},
     transport::{
-        Datagram, DatagramTransport, Destinations, MemoryTransport, SocketTransport, os_error,
+        Datagram, DatagramTransport, Destinations, FRAME_TIMEOUT, Transport, TransportInfo,
+        os_error,
     },
     universes::{Bank, Placement, Universe, Universes},
 };
 use pyo3::{
-    exceptions::{PyOSError, PyRuntimeError, PyValueError},
+    exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
-    sync::MutexExt,
-    types::{PyBytes, PyMemoryView},
+    types::PyMemoryView,
 };
 use std::{
     io,
-    net::SocketAddrV4,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 /// Where the levels begin in an ArtDmx packet.
@@ -135,26 +134,16 @@ struct State<T: DatagramTransport> {
     /// The `sequence` of a universe is the number it was last sent with, or 0. Receivers
     /// look for late packets in one universe at a time, so each has its own.
     universes: Universes,
-    transport: T,
-    destination: SocketAddrV4,
+    output: Output<T>,
     sync: bool,
-    closed: bool,
-    datagrams: u64,
-    wire_bytes: u64,
-    errors: u64,
     cleanup_error: Option<String>,
 }
 impl<T: DatagramTransport> State<T> {
-    fn new(transport: T, destination: SocketAddrV4, sync: bool) -> Self {
+    fn new(output: Output<T>, sync: bool) -> Self {
         Self {
             universes: Universes::new(LEVELS),
-            transport,
-            destination,
+            output,
             sync,
-            closed: false,
-            datagrams: 0,
-            wire_bytes: 0,
-            errors: 0,
             cleanup_error: None,
         }
     }
@@ -182,9 +171,10 @@ impl<T: DatagramTransport> State<T> {
                 None => template(number, universe_size, even),
             })
             .collect();
-        let part =
-            self.universes
-                .add(first, placement, templates, &vec![self.destination; count])?;
+        let destinations = vec![self.output.destination; count];
+        let part = self
+            .universes
+            .add(first, placement, templates, &destinations)?;
         for universe in self.universes.all() {
             universe.even |= even && numbers.contains(&universe.number);
         }
@@ -210,7 +200,8 @@ impl<T: DatagramTransport> State<T> {
     /// Send the packets of the universes that `which` picks, and then an ArtSync if it
     /// is on.
     fn transmit(&mut self, bank: Bank, which: impl Fn(&Universe) -> bool) -> io::Result<()> {
-        let deadline = Instant::now() + Duration::from_millis(200);
+        let deadline = Instant::now() + FRAME_TIMEOUT;
+        let output = &mut self.output;
         let (universes, packets) = self.universes.packets(bank);
         for (universe, p) in universes.iter().zip(packets.iter_mut()) {
             p[12] = next_sequence(universe.sequence);
@@ -221,7 +212,7 @@ impl<T: DatagramTransport> State<T> {
             let mut indices = [0usize; 1024];
             let mut datagrams: [Datagram<'_>; 1024] = std::array::from_fn(|_| Datagram {
                 bytes: &[],
-                destination: self.destination,
+                destination: output.destination,
             });
             let mut count = 0;
             while next < packets.len() && count < 1024 {
@@ -236,54 +227,35 @@ impl<T: DatagramTransport> State<T> {
                 continue;
             }
             picked = true;
-            match self.transport.send_batch(&datagrams[..count], deadline) {
+            match output.transport.send_batch(&datagrams[..count], deadline) {
                 Ok(n) => {
                     for &i in &indices[..n] {
                         universes[i].sequence = packets[i][12];
                         universes[i].used = true;
-                        self.wire_bytes += packets[i].len() as u64;
+                        output.counters.bytes += packets[i].len() as u64;
                     }
-                    self.datagrams += n as u64;
+                    output.counters.datagrams += n as u64;
                     if n != count {
-                        self.errors += 1;
+                        output.counters.errors += 1;
                         return Err(io::Error::new(io::ErrorKind::TimedOut, "partial UDP frame"));
                     }
                 }
                 Err(e) => {
-                    self.errors += 1;
+                    output.counters.errors += 1;
                     return Err(e);
                 }
             }
         }
         if self.sync && picked {
-            self.send_sync(deadline)?;
+            output.send_before(deadline, &[ART_SYNC])?;
         }
         Ok(())
-    }
-    fn send_sync(&mut self, deadline: Instant) -> io::Result<()> {
-        let sync = Datagram {
-            bytes: ART_SYNC,
-            destination: self.destination,
-        };
-        match self.transport.send_batch(&[sync], deadline) {
-            Ok(1) => {
-                self.datagrams += 1;
-                self.wire_bytes += ART_SYNC.len() as u64;
-                Ok(())
-            }
-            result => {
-                self.errors += 1;
-                Err(result.err().unwrap_or_else(|| {
-                    io::Error::new(io::ErrorKind::TimedOut, "partial UDP frame")
-                }))
-            }
-        }
     }
     /// Take a part out. Its channels go dark at once; the others keep the picture that
     /// went out last. If that fails, it gives the error, and the next send does it.
     fn remove(&mut self, part: usize) -> Option<String> {
         let numbers = self.universes.remove(part)?;
-        if self.closed {
+        if self.output.closed {
             return None;
         }
         let of_part = |u: &Universe| u.used && numbers.contains(&usize::from(u.number));
@@ -292,7 +264,7 @@ impl<T: DatagramTransport> State<T> {
             .map(|e| e.to_string())
     }
     fn close(&mut self, blackout: bool) {
-        if self.closed {
+        if self.output.closed {
             return;
         }
         if blackout {
@@ -301,8 +273,7 @@ impl<T: DatagramTransport> State<T> {
                 self.cleanup_error = Some(e.to_string());
             }
         }
-        self.transport.close();
-        self.closed = true;
+        self.output.close();
     }
 }
 /// One Art-Net output: a socket, and the universes that its parts share.
@@ -313,7 +284,7 @@ pub struct ArtNetEngine {
 /// The channels of one light in the universes of an `ArtNetEngine`.
 #[pyclass]
 pub struct ArtNetEnginePart {
-    output: Arc<Mutex<State<Transport>>>,
+    engine: Arc<Mutex<State<Transport>>>,
     part: usize,
     frame: Mutex<Frame>,
     /// Channels in a frame of red, green and blue, and in one to send.
@@ -332,10 +303,7 @@ impl ArtNetEnginePart {
     }
     /// Take the part out: its channels go dark at once. Gives the error if that failed.
     fn remove(&self, py: Python<'_>) -> PyResult<Option<String>> {
-        let mut state = self
-            .output
-            .lock_py_attached(py)
-            .map_err(|_| PyOSError::new_err("engine lock poisoned"))?;
+        let mut state = lock(py, &self.engine)?;
         let state = &mut *state;
         Ok(py.detach(|| state.remove(self.part)))
     }
@@ -355,10 +323,7 @@ impl ArtNetEnginePart {
         let ready = kind == 6;
         let view = PyMemoryView::from(frame)?;
         let result = {
-            let mut frame = self
-                .frame
-                .lock_py_attached(py)
-                .map_err(|_| PyOSError::new_err("part lock poisoned"))?;
+            let mut frame = lock(py, &self.frame)?;
             let (kind, count) = if ready {
                 (0, self.sent_count)
             } else {
@@ -369,13 +334,8 @@ impl ArtNetEnginePart {
             py.detach(|| {
                 // Only the part is locked for the conversion, so the others go on.
                 let bytes = frame.convert(ready).map_err(PyValueError::new_err)?;
-                let mut state = self
-                    .output
-                    .lock()
-                    .map_err(|_| PyOSError::new_err("engine lock poisoned"))?;
-                if state.closed {
-                    return Err(PyRuntimeError::new_err("sender closed"));
-                }
+                let mut state = self.engine.lock().map_err(poisoned)?;
+                state.output.check_open()?;
                 if !state.universes.fill(self.part, bytes) {
                     return Err(PyRuntimeError::new_err("part removed"));
                 }
@@ -399,40 +359,17 @@ impl ArtNetEngine {
         batch_size: usize,
         override_destination: Option<SocketDestination>,
     ) -> PyResult<Self> {
-        let mut destination = destination.ipv4("invalid IPv4 destination")?;
-        if let Some(address) = override_destination {
-            destination = address.ipv4("invalid override")?;
-            if !destination.ip().is_loopback() {
-                return Err(PyValueError::new_err("override must be loopback"));
-            }
-        }
-        if destination.port() == 0
-            || !["portable", "batched"].contains(&backend)
-            || !(1..=1024).contains(&batch_size)
-        {
-            return Err(PyValueError::new_err("invalid transport settings"));
-        }
-        let transport = match mode {
-            "socket" => {
-                // A broadcast has no one receiver to report gone.
-                let destinations = if broadcast {
-                    Destinations::Groups
-                } else {
-                    Destinations::Receiver(destination)
-                };
-                let t = SocketTransport::new(destinations, backend == "batched", batch_size)
-                    .map_err(os_error)?;
-                t.set_broadcast(broadcast).map_err(PyOSError::new_err)?;
-                Transport::Socket(t)
-            }
-            "capture" | "discard" => Transport::Memory(MemoryTransport {
-                capture: mode == "capture",
-                packets: Vec::new(),
-            }),
-            _ => return Err(PyValueError::new_err("invalid transport mode")),
+        let receiver = destination.receiver(override_destination)?;
+        // A broadcast has no one receiver to report gone.
+        let destinations = if broadcast {
+            Destinations::Groups
+        } else {
+            Destinations::Receiver(receiver)
         };
+        let transport = Transport::open(destinations, broadcast, mode, backend, batch_size)?;
+        let output = Output::new(transport, receiver);
         Ok(Self {
-            inner: Arc::new(Mutex::new(State::new(transport, destination, sync))),
+            inner: Arc::new(Mutex::new(State::new(output, sync))),
         })
     }
     /// Add a part. The caller has checked that no other part has its channels.
@@ -471,18 +408,13 @@ impl ArtNetEngine {
             &post_amble,
         )
         .map_err(PyValueError::new_err)?;
-        let mut state = self
-            .inner
-            .lock_py_attached(py)
-            .map_err(|_| PyOSError::new_err("engine lock poisoned"))?;
-        if state.closed {
-            return Err(PyRuntimeError::new_err("sender closed"));
-        }
+        let mut state = lock(py, &self.inner)?;
+        state.output.check_open()?;
         let part = state
             .add(universe, packet_size, even_packet_size, placement)
             .map_err(PyValueError::new_err)?;
         Ok(ArtNetEnginePart {
-            output: Arc::clone(&self.inner),
+            engine: Arc::clone(&self.inner),
             part,
             count: pixels * 3,
             sent_count: pixels * color.channels(),
@@ -492,13 +424,8 @@ impl ArtNetEngine {
     /// Send one picture of all parts.
     fn send(&self, py: Python<'_>) -> PyResult<()> {
         let result = {
-            let mut state = self
-                .inner
-                .lock_py_attached(py)
-                .map_err(|_| PyOSError::new_err("engine lock poisoned"))?;
-            if state.closed {
-                return Err(PyRuntimeError::new_err("sender closed"));
-            }
+            let mut state = lock(py, &self.inner)?;
+            state.output.check_open()?;
             let state = &mut *state;
             py.detach(|| state.send())
         };
@@ -506,122 +433,47 @@ impl ArtNetEngine {
     }
     #[pyo3(signature=(blackout=true))]
     fn close(&self, py: Python<'_>, blackout: bool) -> PyResult<()> {
-        let mut s = self
-            .inner
-            .lock_py_attached(py)
-            .map_err(|_| PyOSError::new_err("engine lock poisoned"))?;
+        let mut s = lock(py, &self.inner)?;
         let s = &mut *s;
         py.detach(|| s.close(blackout));
         Ok(())
     }
     fn cleanup_error(&self, py: Python<'_>) -> PyResult<Option<String>> {
-        Ok(self
-            .inner
-            .lock_py_attached(py)
-            .map_err(|_| PyOSError::new_err("engine lock poisoned"))?
-            .cleanup_error
-            .clone())
+        Ok(lock(py, &self.inner)?.cleanup_error.clone())
     }
     fn _test_broadcast(&self, py: Python<'_>) -> PyResult<bool> {
-        let s = self
-            .inner
-            .lock_py_attached(py)
-            .map_err(|_| PyOSError::new_err("engine lock poisoned"))?;
-        match &s.transport {
-            Transport::Socket(t) => t.broadcast().map_err(PyOSError::new_err),
-            _ => Err(PyValueError::new_err("requires socket transport")),
-        }
+        let state = lock(py, &self.inner)?;
+        state
+            .output
+            .transport
+            .socket()?
+            .broadcast()
+            .map_err(os_error)
     }
     fn _test_hold_lock(
         &self,
         py: Python<'_>,
         gate: &crate::test_gate::TestLockGate,
     ) -> PyResult<()> {
-        let shared = std::sync::Arc::clone(&gate.shared);
-        // Only Rust state is used detached. Drop the real engine guard before
-        // reattaching even on timeout, so a broken GIL-held waiter cannot wedge
-        // the diagnostic helper itself. No production path checks this gate.
-        py.detach(|| {
-            let guard = self
-                .inner
-                .try_lock()
-                .map_err(|_| "engine must be idle before installing the test gate")?;
-            let result = shared.hold();
-            drop(guard);
-            result
-        })
-        .map_err(PyRuntimeError::new_err)
+        gate.hold_lock(py, &self.inner)
     }
 
     #[getter]
     fn closed(&self, py: Python<'_>) -> PyResult<bool> {
-        Ok(self
-            .inner
-            .lock_py_attached(py)
-            .map_err(|_| PyOSError::new_err("engine lock poisoned"))?
-            .closed)
+        Ok(lock(py, &self.inner)?.output.closed)
     }
     fn counters(&self, py: Python<'_>) -> PyResult<(u64, u64, u64)> {
-        let s = self
-            .inner
-            .lock_py_attached(py)
-            .map_err(|_| PyOSError::new_err("engine lock poisoned"))?;
-        Ok((s.datagrams, s.wire_bytes, s.errors))
+        Ok(lock(py, &self.inner)?.output.counters.all())
     }
-    fn captures(&self, py: Python<'_>) -> PyResult<Vec<(Py<PyBytes>, String)>> {
-        let packets = {
-            let s = self
-                .inner
-                .lock_py_attached(py)
-                .map_err(|_| PyOSError::new_err("engine lock poisoned"))?;
-            match &s.transport {
-                Transport::Memory(t) => t.packets.clone(),
-                _ => Vec::new(),
-            }
-        };
-        Ok(packets
-            .into_iter()
-            .map(|(p, d)| (PyBytes::new(py, &p).unbind(), d))
-            .collect())
+    fn captures(&self, py: Python<'_>) -> PyResult<Vec<(Vec<u8>, String)>> {
+        Ok(lock(py, &self.inner)?.output.transport.captures())
     }
-    fn transport_info(&self, py: Python<'_>) -> PyResult<(String, usize, u64, u64)> {
-        let s = self
-            .inner
-            .lock_py_attached(py)
-            .map_err(|_| PyOSError::new_err("engine lock poisoned"))?;
-        Ok(match &s.transport {
-            Transport::Socket(t) => (
-                if t.batched && cfg!(target_os = "linux") {
-                    "batched"
-                } else {
-                    "portable"
-                }
-                .to_owned(),
-                t.batch_size,
-                t.syscalls.get(),
-                t.readiness_waits.get(),
-            ),
-            Transport::Memory(t) => (
-                if t.capture { "capture" } else { "discard" }.to_owned(),
-                0,
-                0,
-                0,
-            ),
-        })
+    fn transport_info(&self, py: Python<'_>) -> PyResult<TransportInfo> {
+        Ok(lock(py, &self.inner)?.output.transport.info())
     }
-    fn committed_copy(&self, py: Python<'_>) -> PyResult<Vec<Py<PyBytes>>> {
-        let packets = self
-            .inner
-            .lock_py_attached(py)
-            .map_err(|_| PyOSError::new_err("engine lock poisoned"))?
-            .universes
-            .packets(Bank::Committed)
-            .1
-            .to_vec();
-        Ok(packets
-            .iter()
-            .map(|p| PyBytes::new(py, p).unbind())
-            .collect())
+    fn committed_copy(&self, py: Python<'_>) -> PyResult<Vec<Vec<u8>>> {
+        let mut state = lock(py, &self.inner)?;
+        Ok(state.universes.packets(Bank::Committed).1.to_vec())
     }
 }
 
