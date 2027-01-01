@@ -207,3 +207,24 @@ fn realtime_keepalive_restores_successful_values_after_failed_changed_frame() {
     assert_eq!(s.frames, 2);
     assert_eq!(s.last, Some(2.0));
 }
+
+#[test]
+fn a_failed_whole_refresh_stays_due() {
+    for minimise in [true, false] {
+        let mut s = state(4, false);
+        s.layout = Layout::realtime(4, "WARLS", 1, Color::RGB).unwrap();
+        s.committed = s.layout.packets().to_vec();
+        s.minimise = minimise;
+        s.send(0.0).unwrap();
+        let whole = s.committed.clone();
+        assert_eq!(whole[0].len(), 2 + 4 * 4);
+        s.current.bytes = vec![42; 12];
+        s.transport.prefix = 0;
+        assert!(s.send(0.6).is_err());
+        assert_eq!(s.last, Some(0.0));
+        s.transport.prefix = 1024;
+        s.send(0.61).unwrap();
+        assert_eq!((s.last, s.frames), (Some(0.61), 2));
+        assert_eq!(s.committed, whole);
+    }
+}

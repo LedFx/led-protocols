@@ -29,7 +29,7 @@ class _Sender(Protocol):
 
 
 # A sender, and a function that sends it a frame distinct for each number.
-Opened: TypeAlias = tuple[_Sender, Callable[[int], None]]
+Opened: TypeAlias = tuple[_Sender, Callable[[int], object]]
 
 
 def _frame(value: int) -> NDArray[np.uint8]:
@@ -154,7 +154,7 @@ def _receiver(port: int) -> socket.socket:
     return receiver
 
 
-def _refused(send: Callable[[int], None]) -> ConnectionRefusedError:
+def _refused(send: Callable[[int], object]) -> ConnectionRefusedError:
     """Send until the OS reports the closed port.
 
     The ICMP port-unreachable that answers one send is reported by a later one.

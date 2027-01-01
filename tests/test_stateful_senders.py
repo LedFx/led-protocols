@@ -1,6 +1,8 @@
 """Literal OSC/realtime wire and original numeric state contracts."""
 
 import struct
+import time
+from collections.abc import Callable
 from ipaddress import IPv4Address
 from typing import cast
 
@@ -31,14 +33,17 @@ def osc(
 
 
 def realtime(
-    mode: str = "DRGB", pixels: int = 2, minimise: bool = True
+    mode: str = "DRGB",
+    pixels: int = 2,
+    minimise: bool = True,
+    keepalive_interval: float = 0.975,
 ) -> UDPRealtimeSender:
     return UDPRealtimeSender._test_sender(
         destination="127.0.0.1",
         pixel_count=pixels,
         packet_type=mode,
         timeout=2,
-        keepalive_interval=0.975,
+        keepalive_interval=keepalive_interval,
         minimise_traffic=minimise,
         mode="capture",
     )
@@ -211,7 +216,74 @@ def test_realtime_caps_and_whole_frame_refresh(
     sender.send(frame, now=0.975)
     assert len(sender._engine.captures()) == chunks
     sender.send(frame, now=0.976)
-    assert len(sender._engine.captures()) == chunks * 2
+    assert [p for p, _ in sender._engine.captures()] == first * 2
+
+
+class WledLight:
+    """The LEDs of a WLED light, as its wled00/udp.cpp sets them from WARLS and DRGB."""
+
+    def __init__(self, pixels: int) -> None:
+        self.leds = bytearray(pixels * 3)
+
+    def receive(self, packet: bytes) -> None:
+        if packet[0] == 1 and len(packet) > 5:
+            for at in range(2, len(packet) - 3, 4):
+                led = packet[at] * 3
+                self.leds[led : led + 3] = packet[at + 1 : at + 4]
+        elif packet[0] == 2 and len(packet) > 4:
+            self.leds[: len(packet) - 2] = packet[2:]
+
+
+WARLS_WHOLE = bytes([1, 2, 0, 1, 2, 3, 1, 4, 5, 6, 2, 70, 80, 90, 3, 10, 11, 12])
+DRGB_WHOLE = bytes([2, 2, 1, 2, 3, 4, 5, 6, 70, 80, 90, 10, 11, 12])
+
+
+@pytest.mark.parametrize(
+    "mode,whole", [("WARLS", WARLS_WHOLE), ("adaptive_smallest", DRGB_WHOLE)]
+)
+def test_a_due_refresh_carries_every_led(mode: str, whole: bytes) -> None:
+    sender = realtime(mode, 4)
+    frame = np.arange(1, 13, dtype=np.uint8).reshape(4, 3)
+    sender.send(frame, now=0)
+    frame[2] = 70, 80, 90
+    sender.send(frame, now=0.1)
+    sender.send(frame, now=0.2)
+    sender.send(frame, now=5)
+    sender.send(frame, now=10)
+    _, changed, *refreshes = [p for p, _ in sender._engine.captures()]
+    assert changed == bytes([1, 2, 2, 70, 80, 90])
+    assert refreshes == [whole, whole]
+    restarted = WledLight(4)
+    restarted.receive(refreshes[0])
+    assert restarted.leds == frame.tobytes()
+    # The next change is small again.
+    frame[3] = 0
+    sender.send(frame, now=10.1)
+    assert sender._engine.captures()[-1][0] == bytes([1, 2, 3, 0, 0, 0])
+
+
+@pytest.mark.parametrize(
+    "mode,whole", [("WARLS", WARLS_WHOLE), ("adaptive_smallest", DRGB_WHOLE)]
+)
+def test_sending_every_frame_carries_every_led_once_per_interval(
+    mode: str, whole: bytes
+) -> None:
+    sender = realtime(mode, 4, minimise=False)
+    frame = np.arange(1, 13, dtype=np.uint8).reshape(4, 3)
+    sender.send(frame, now=0)
+    frame[2] = 70, 80, 90
+    # The interval runs from the last whole picture, not from the last packet.
+    for now in (0.5, 0.9, 1.0, 1.1, 1.9, 2.0):
+        sender.send(frame, now=now)
+    renewal = bytes([1, 2])
+    assert [p for p, _ in sender._engine.captures()][1:] == [
+        bytes([1, 2, 2, 70, 80, 90]),
+        renewal,
+        whole,
+        renewal,
+        renewal,
+        whole,
+    ]
 
 
 def test_adaptive_tie_and_original_delta() -> None:
@@ -224,6 +296,38 @@ def test_adaptive_tie_and_original_delta() -> None:
     data[3] = 0.1
     sender.send(data, now=0.2)
     assert sender._engine.captures()[-1][0] == bytes([1, 2, 3, 0, 0, 0])
+
+
+@pytest.mark.parametrize("make", [osc, realtime])
+def test_send_tells_whether_the_frame_was_sent(
+    make: Callable[..., OSCSender | UDPRealtimeSender],
+) -> None:
+    sender = make(keepalive_interval=1.0)
+    assert sender.send(bytes(6), now=0) is True
+    assert sender.send(bytes(6), now=0.5) is False
+    assert sender.send(np.zeros((2, 3)), now=0.6) is False
+    assert sender.send(bytes([0, 0, 0, 0, 0, 1]), now=0.7) is True
+    assert sender.send(bytes([0, 0, 0, 0, 0, 1]), now=1.8) is True
+    assert sender._engine.frame_counters() == (5, 2, 3)
+
+
+def test_send_is_true_for_a_packet_without_leds() -> None:
+    sender = realtime("WARLS", minimise=False)
+    assert sender.send(bytes(6), now=0) is True
+    assert sender.send(bytes(6), now=0.5) is True
+    assert sender._engine.captures()[-1][0] == bytes([1, 2])
+
+
+@pytest.mark.parametrize("make", [osc, realtime])
+def test_send_reads_the_monotonic_clock(
+    make: Callable[..., OSCSender | UDPRealtimeSender],
+) -> None:
+    sender = make(keepalive_interval=1000.0)
+    sender.send(bytes(6), now=time.monotonic() - 1001)
+    assert sender.send(bytes(6))
+    assert not sender.send(bytes(6))
+    assert not sender.send(bytes(6), now=time.monotonic())
+    assert sender.send(bytes(6), now=time.monotonic() + 1001)
 
 
 def test_osc_i64_boundaries() -> None:
