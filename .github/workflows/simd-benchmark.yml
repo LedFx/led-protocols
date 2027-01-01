@@ -1,6 +1,15 @@
 name: Manual SIMD validation and measurements
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Where to measure
+        type: choice
+        default: all
+        options: [all, ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025]
+      control:
+        description: The commit to compare whole calls with
+        default: 12d9030a181a828b0738b04134e4dc5608f6d7a8
   push:
     branches: [feat/native-packet-senders]
     paths:
@@ -23,7 +32,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025]
+        runner: >-
+          ${{ fromJSON(inputs.runner && inputs.runner != 'all'
+          && format('["{0}"]', inputs.runner)
+          || '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "macos-15-intel", "windows-2025"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -38,7 +50,7 @@ jobs:
       - name: Native platform and runtime
         shell: bash
         run: |
-          # For the control: its commit pins 1.94.0. The candidate is built with
+          # For the usual control: its commit pins 1.94.0. The candidate is built with
           # this checkout's rust-toolchain.toml, so the whole-call comparison is
           # of two compilers as well as two sources. The profiles differ too: only
           # the control's has `debug = 1`.
@@ -51,7 +63,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: 12d9030a181a828b0738b04134e4dc5608f6d7a8
+          ref: ${{ inputs.control || '12d9030a181a828b0738b04134e4dc5608f6d7a8' }}
           path: .benchmark-control-source
       - name: Build immutable control and candidate wheels
         shell: bash

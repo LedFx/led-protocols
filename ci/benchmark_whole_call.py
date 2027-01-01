@@ -214,7 +214,7 @@ def run(control: str, candidate: str, check_only: bool = False) -> None:
         cases: list[Case] = []
         for protocol in ("adalight", "openrgb"):
             for pixels in (1, 30, 127, 128, 129, 170, 1024, 50000):
-                for dtype in ("uint8", "float64"):
+                for dtype in ("uint8", "float32", "float64"):
                     cases.append(
                         {
                             "protocol": protocol,
@@ -223,9 +223,9 @@ def run(control: str, candidate: str, check_only: bool = False) -> None:
                             **({"order": "BRG"} if protocol == "adalight" else {}),
                         }
                     )
-        # Actual default order: retain BRG controls and add only four RGB cases.
+        # Actual default order: retain BRG controls and add only six RGB cases.
         for pixels in (170, 50000):
-            for dtype in ("uint8", "float64"):
+            for dtype in ("uint8", "float32", "float64"):
                 cases.append(
                     {
                         "protocol": "adalight",

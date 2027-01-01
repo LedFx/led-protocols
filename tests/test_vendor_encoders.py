@@ -3,6 +3,7 @@
 import base64
 import json
 import struct
+from typing import cast
 
 import numpy as np
 import pytest
@@ -51,6 +52,55 @@ def test_adalight_back_to_back_stream_receiver() -> None:
                 pending.clear()
     assert delivered == [b"\1\2\3", b"\4\5\6\7\10\11"]
     assert not pending
+
+
+@pytest.mark.parametrize("order", ["RGB", "GBR"])
+def test_awa_is_adalight_with_check_bytes(order: str) -> None:
+    for dtype in (np.uint8, np.int16, np.float32, np.float64, np.longdouble, ">f4"):
+        frame = np.arange(-300, 300).astype(dtype).reshape(-1, 3)[::-2]
+        packet = vendor.encode_awa(frame, order)
+        assert packet[:3] == b"Awa"
+        assert packet[3:-3] == vendor.encode_adalight(frame, order)[3:]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        b"",
+        b"1234",
+        np.zeros((2, 4)),
+        np.zeros(3),
+        np.zeros((2, 3), dtype=complex),
+        np.array([[0, np.nan, 0]]),
+        np.array([[0, np.nan, 0]], dtype=np.float32),
+        np.array([[0, np.nan, 0]], dtype=np.float16),
+        memoryview(b"123456")[::2],
+        [[1, 2, 3]],
+    ],
+    ids=str,
+)
+def test_awa_refuses_the_frames_that_adalight_refuses(bad: object) -> None:
+    errors = []
+    for encode in (vendor.encode_adalight, vendor.encode_awa):
+        with pytest.raises((TypeError, ValueError)) as caught:
+            encode(cast(Frame, bad), "RGB")
+        errors.append((caught.type, str(caught.value)))
+    assert errors[0] == errors[1]
+
+
+def test_awa_refuses_settings_that_no_board_takes() -> None:
+    led, calibration = bytes(3), vendor.AwaCalibration(255, 160, 160, 160)
+    for order in ("", "rgb", "RGBW"):
+        with pytest.raises(ValueError, match="invalid RGB order"):
+            vendor.encode_awa(led, order)
+    with pytest.raises(ValueError, match="invalid white mode"):
+        vendor.encode_awa(led, "RGB", white_mode="White")
+    with pytest.raises(ValueError, match="white that the receiver makes"):
+        vendor.encode_awa(led, "RGB", white_mode="Zero", calibration=calibration)
+    with pytest.raises(ValueError, match="gain must be between 0 and 255"):
+        vendor.AwaCalibration(256, 0, 0, 0)
+    with pytest.raises(TypeError, match="blue must be an integer"):
+        vendor.AwaCalibration(0, 0, 0, cast(int, 1.5))
 
 
 def test_openrgb_literal_v3_packet() -> None:
@@ -123,11 +173,12 @@ def test_strided_rgb_is_ordered_and_owned(dtype: DTypeLike) -> None:
 
 
 @pytest.mark.parametrize(
-    "name,limit", [("adalight", 65536), ("openrgb", 65535), ("govee", 255)]
+    "name,limit",
+    [("adalight", 65536), ("awa", 4096), ("openrgb", 65535), ("govee", 255)],
 )
 def test_vendor_count_limits(name: str, limit: int) -> None:
     encode = getattr(vendor, "encode_" + name)
-    arg = {"adalight": "RGB", "openrgb": 0, "govee": False}[name]
+    arg = {"adalight": "RGB", "awa": "RGB", "openrgb": 0, "govee": False}[name]
     packet = encode(np.zeros((limit, 3), dtype=np.uint8), arg)
     assert isinstance(packet, bytes)
     for count in (0, limit + 1):

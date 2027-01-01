@@ -12,6 +12,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+LICENSES = ROOT / "LICENSE-THIRD-PARTY.txt"
 FORBIDDEN = re.compile(
     r"(?:lib)?(?:ssl|crypto)[\w.-]*(?:\.so|\.dylib|\.dll)|mbedtls|mbedcrypto|mbedx509|aws[-_]lc|oracle|openssl_psk_server",
     re.IGNORECASE,
@@ -71,6 +72,13 @@ def audit(wheel: Path) -> dict[str, str]:
         ]
         if len(native) != 1:
             raise RuntimeError("wheel must contain exactly one native extension")
+        licenses = [
+            archive.read(member)
+            for member in members
+            if member.endswith(f".dist-info/licenses/{LICENSES.name}")
+        ]
+        if licenses != [LICENSES.read_bytes()]:
+            raise RuntimeError(f"wheel must contain this checkout's {LICENSES.name}")
         tool = platform_tool()
         with tempfile.TemporaryDirectory(prefix="sender-wheel-audit-") as directory:
             if sys.platform == "win32":

@@ -18,15 +18,19 @@ from led_protocols import (
     OSCSender,
     TwinklySender,
     UDPRealtimeSender,
+    WizSender,
 )
+from led_protocols.dmx_usb_pro import DmxUsbProEncoder, DmxUsbProLayout
 from led_protocols.e131 import ChannelLayout, E131Destinations, E131Sender
 from led_protocols.encoders import (
     RGBGather,
     encode_adalight,
+    encode_awa,
     encode_govee,
     encode_hue,
     encode_nanoleaf_anim_data,
     encode_openrgb,
+    encode_yeelight,
 )
 
 AREA = "12345678-1234-1234-1234-123456789abc"
@@ -134,6 +138,7 @@ SENDERS = {
         pixel_count=2,
         source_pixels=(0, 1),
     ),
+    "wiz": lambda: WizSender._test_sender(run_widths=(1, 1)),
 }
 
 
@@ -156,8 +161,20 @@ def packets_of(name: str) -> Packets:
     return packets
 
 
+def dmx_usb_pro(frame: NDArray[np.generic]) -> list[bytes]:
+    encoder = DmxUsbProEncoder()
+    encoder.add(DmxUsbProLayout(pixel_count=2)).fill(frame)
+    return [encoder.encode()]
+
+
 ENCODERS: dict[str, Packets] = {
     "adalight": lambda frame: [encode_adalight(frame, "GRB")],
+    "awa": lambda frame: [encode_awa(frame, "GRB", white_mode="Accurate")],
+    "dmx_usb_pro": dmx_usb_pro,
+    # It has one LED. The sender takes its frames in the same way.
+    "yeelight": lambda frame: [
+        encode_yeelight(led, "set_scene") for led in (frame[:1], frame[1:])
+    ],
     "openrgb": lambda frame: [encode_openrgb(frame, 0)],
     "hue": lambda frame: [encode_hue(frame, AREA, (0, 1), 0)],
     "govee": lambda frame: [encode_govee(frame, True)],
