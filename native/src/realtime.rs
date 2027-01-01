@@ -93,9 +93,13 @@ impl Layout {
             Self::Realtime { packets, .. } => packets,
         }
     }
-    fn pack(&mut self, bytes: &[u8], floats: &[f32], mask: &[bool], changed: usize) {
+    /// Fill the packets. True when they carry every LED, also those that didn't change.
+    fn pack(&mut self, bytes: &[u8], floats: &[f32], mask: &[bool], changed: usize) -> bool {
         match self {
-            Self::Osc(l) => l.pack(floats),
+            Self::Osc(l) => {
+                l.pack(floats);
+                true
+            }
             Self::Realtime {
                 kind,
                 adaptive,
@@ -148,6 +152,7 @@ impl Layout {
                         _ => unreachable!(),
                     }
                 }
+                kind != 1 || changed == mask.len()
             }
         }
     }
@@ -164,8 +169,10 @@ struct State<T: DatagramTransport> {
     transport: T,
     destination: SocketAddrV4,
     minimise: bool,
-    /// Seconds before an unchanged frame is sent again: infinite for never.
+    /// Seconds before an unchanged frame is sent again, whole: infinite for never.
     interval: f64,
+    /// When the interval began: with the last frame sent, or if none is suppressed,
+    /// with the last one that carried every LED.
     last: Option<f64>,
     closed: bool,
     datagrams: u64,
@@ -176,14 +183,16 @@ struct State<T: DatagramTransport> {
     frames: u64,
 }
 impl<T: DatagramTransport> State<T> {
-    fn send(&mut self, now: f64) -> io::Result<()> {
+    /// False when the frame was suppressed as unchanged.
+    fn send(&mut self, now: f64) -> io::Result<bool> {
         if !now.is_finite() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "nonfinite timestamp",
             ));
         }
-        let repeat_due = !self.minimise || self.last.is_none_or(|last| now > last + self.interval);
+        let refresh_due = self.last.is_none_or(|last| now > last + self.interval);
+        let suppress = self.minimise && !refresh_due;
         // Equality to a successfully validated same-dtype common snapshot proves
         // OSC domain validity. Snapshot shape/export validation already ran under
         // the GIL. Rare/cross-dtype and realtime routes retain validation first.
@@ -196,24 +205,31 @@ impl<T: DatagramTransport> State<T> {
         } else {
             None
         };
-        if typed_osc_change == Some(0) && !repeat_due {
+        if typed_osc_change == Some(0) && suppress {
             self.attempts += 1;
             self.suppressed += 1;
-            return Ok(());
+            return Ok(false);
         }
         self.current
             .encode(self.layout.is_osc(), &mut self.bytes, &mut self.floats)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-        let changed = typed_osc_change.unwrap_or_else(|| {
+        let mut changed = typed_osc_change.unwrap_or_else(|| {
             self.current
                 .changed(&self.previous, self.initialized, &mut self.mask)
         });
         self.attempts += 1;
-        if changed == 0 && !repeat_due {
+        if changed == 0 && suppress {
             self.suppressed += 1;
-            return Ok(());
+            return Ok(false);
         }
-        self.layout
+        if changed == 0 && refresh_due {
+            // No LED at all would only renew WLED's realtime lock, and a light that
+            // lost a packet or restarted would stay wrong.
+            self.mask.fill(true);
+            changed = self.mask.len();
+        }
+        let whole = self
+            .layout
             .pack(&self.bytes, &self.floats, &self.mask, changed);
         let deadline = Instant::now() + Duration::from_millis(200);
         let mut accepted = 0;
@@ -252,9 +268,11 @@ impl<T: DatagramTransport> State<T> {
         }
         std::mem::swap(&mut self.current, &mut self.previous);
         self.initialized = true;
-        self.last = Some(now);
+        if self.minimise || whole {
+            self.last = Some(now);
+        }
         self.frames += 1;
-        Ok(())
+        Ok(true)
     }
 }
 #[pyclass]
@@ -338,7 +356,7 @@ impl StatefulEngine {
             }),
         })
     }
-    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8, now: f64) -> PyResult<()> {
+    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8, now: f64) -> PyResult<bool> {
         let view = PyMemoryView::from(frame)?;
         let result = {
             let mut state = self
