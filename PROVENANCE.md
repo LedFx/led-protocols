@@ -6,7 +6,7 @@ It contains the independently reviewed Task 6 E1.31 library, tests and fixtures.
 The package was named `ledfx-senders` until version 0.11.0.
 DDP/OPC work in progress was excluded from that historical extraction baseline.
 The current repository subsequently added DDP/OPC, Art-Net, stateful senders,
-Nanoleaf, vendor encoders, Twinkly and LIFX as independently reviewed changes. The
+Nanoleaf, vendor encoders, Hue, Twinkly and LIFX as independently reviewed changes. The
 Twinkly sender is written from the published protocol description; it holds no
 code of another project. The LIFX sender follows the packets and the pacing of
 lifx-async 7.11.2 (UPL-1.0) and holds none of its code; recorded packets of it
