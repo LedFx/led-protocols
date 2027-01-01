@@ -1,0 +1,131 @@
+"""What an OSC server gets, read after the specification."""
+
+import struct
+
+import pytest
+from colors import DTYPES, frame_of, sent, shown
+from reference.osc.simulator import OscServer
+
+from led_protocols import OSCSender
+
+MODES = ("One_Argument", "Three_Arguments", "Three_Addresses", "All_To_One")
+
+
+def osc(pixels: int, mode: str, path: str = "/led/{address}") -> OSCSender:
+    return OSCSender._test_sender(
+        destination="127.0.0.1",
+        pixel_count=pixels,
+        path=path,
+        send_type=mode,
+        starting_addr=5,
+        mode="capture",
+    )
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("pixels", [1, 2, 9, 200])
+def test_every_led_gets_its_level(pixels: int, mode: str, dtype: str) -> None:
+    addresses = {"Three_Addresses": pixels * 3, "All_To_One": 1}.get(mode, pixels)
+    names = [f"/led/{5 + i}" for i in range(addresses)]
+    server, sender = OscServer(names), osc(pixels, mode)
+    for number in range(3):
+        before = len(sent(sender))
+        frame = frame_of(pixels, dtype, number)
+        sender.send(frame, now=number)
+        for packet in sent(sender)[before:]:
+            server.receive(packet)
+        assert server.leds == [led[:3] for led in shown(frame)]
+    assert not server.refused
+    assert server.invoked == names * 3
+
+
+@pytest.mark.parametrize("length", range(1, 10))
+def test_an_address_of_any_length(length: int) -> None:
+    """Its zeros fill it to four bytes, at least one of them."""
+    path = "/" + "x" * length
+    server = OscServer([path])
+    sender = osc(1, "Three_Arguments", path)
+    sender.send(bytes([0, 51, 255]), now=0)
+    server.receive(sent(sender)[0])
+    assert server.methods[path] == [
+        0.0,
+        struct.unpack("f", struct.pack("f", 0.2))[0],
+        1.0,
+    ]
+
+
+def test_the_simulator_reads_the_examples_of_the_specification() -> None:
+    server = OscServer(["/oscillator/4/frequency", "/foo"])
+    server.receive(
+        bytes.fromhex(
+            "2f6f7363 696c6c61 746f722f 342f6672 65717565 6e637900 2c660000 43dc0000"
+        )
+    )
+    assert server.methods["/oscillator/4/frequency"] == [440.0]
+    server.receive(
+        bytes.fromhex(
+            "2f666f6f 00000000 2c696973 66660000 000003e8 ffffffff 68656c6c 6f000000"
+            "3f9df3b6 40b5b22d"
+        )
+    )
+    *exact, first, second = server.methods["/foo"]
+    assert exact == [1000, -1, "hello"]
+    assert (first, second) == (pytest.approx(1.234), pytest.approx(5.678))
+    assert not server.refused
+
+
+def message(address: str) -> bytes:
+    text = address.encode() + b"\0"
+    return text + bytes(-len(text) % 4) + b",\0\0\0"
+
+
+def test_a_bundle_invokes_the_methods_in_its_order() -> None:
+    """The example of the specification, where any order within a pattern is right."""
+    third = ["/third/a", "/third/b", "/third/c"]
+    server = OscServer([*third, "/second/1", "/second/2", "/first/this/one"])
+    bundle = b"#bundle\0" + bytes(7) + b"\1"
+    for address in ("/first/this/one", "/second/[1-2]", "/third/*"):
+        part = message(address)
+        bundle += len(part).to_bytes(4, "big") + part
+    server.receive(bundle)
+    assert server.invoked == ["/first/this/one", "/second/1", "/second/2", *third]
+
+
+@pytest.mark.parametrize(
+    "pattern,matches",
+    [
+        ("/a/?", ["/a/b", "/a/c", "/a/-"]),
+        ("/a/[!b]", ["/a/c", "/a/-"]),
+        ("/a/[b-]", ["/a/b", "/a/-"]),
+        ("/{a,bc}/b", ["/a/b", "/bc/b"]),
+        ("/*/b", ["/a/b", "/bc/b"]),
+        ("/a", []),
+    ],
+)
+def test_the_simulator_matches_patterns(pattern: str, matches: list[str]) -> None:
+    server = OscServer(["/a/b", "/a/c", "/a/-", "/bc/b"])
+    server.receive(message(pattern))
+    assert server.invoked == matches
+
+
+def test_the_simulator_refuses_broken_packets() -> None:
+    server, sender = OscServer(["/led/5"]), osc(1, "One_Argument")
+    sender.send(bytes([1, 2, 3]), now=0)
+    packet = sent(sender)[0]
+    for broken in (
+        b"",
+        packet[:-1],
+        packet[:-4],
+        packet + bytes(4),
+        b"x" + packet[1:],
+        packet.replace(b",", b"f"),
+        packet.replace(b"]", b"f"),
+        packet.replace(b"f]", b"z]"),
+        packet.replace(b"]\0", b"\0\0"),
+        packet.replace(b"]\0", b"]\1"),
+        packet.replace(b"/led/5", b"/led/6"),
+        packet.replace(b"/led/5", b"/led/\xff"),
+    ):
+        server.receive(broken)
+    assert len(server.refused) == 12 and not server.invoked
