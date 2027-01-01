@@ -1,0 +1,31 @@
+[project]
+name = "benchmark"
+version = "0.0.1"
+description = "Compares senders of LED protocols"
+requires-python = "==3.13.*"
+dependencies = [
+  "aioddp==0.1.0",
+  "aqtinstall",
+  "numpy>=2.0.0,<3.0.0",
+  "oscpy==0.6.0",
+  "pyartnet==2.0",
+  "pyliblo3==0.17.0",
+  "pyperf==2.11.0",
+  "python-osc",
+  "sacn==1.11.0",
+  "stupidartnet==1.6.0",
+]
+
+[project.scripts]
+senders = "benchmark.command:senders"
+releases = "benchmark.command:releases"
+prepare = "benchmark.command:prepare"
+tables = "benchmark.command:tables"
+
+[build-system]
+requires = ["uv_build>=0.12.3,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv]
+required-version = ">=0.12.12"
+exclude-newer = "14 days"

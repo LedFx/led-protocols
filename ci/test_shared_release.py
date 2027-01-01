@@ -492,6 +492,7 @@ def test_every_built_wheel_is_tested_on_its_python(tmp_path: Path) -> None:
         [("tests/fixtures/e131/data.bin", None), ("ci/install-native-rust.sh", None)],
         [(".github/workflows/ci.yml", None)],
         [("mise.toml", None), ("mise.lock", None)],
+        [("BENCHMARKS.md", None), ("scripts/benchmark/uv.lock", None)],
     ],
 )
 def test_a_pull_request_without_native_or_packaging_code_leaves_intel_macos_out(
@@ -519,6 +520,7 @@ def test_a_pull_request_without_native_or_packaging_code_leaves_intel_macos_out(
         "a-new-file",
         "ci/audit_native_wheels.py",
         "tools/new.py",
+        "scripts/new.py",
     ],
 )
 def test_intel_macos_runs_when_native_or_packaging_code_may_change(

@@ -5,8 +5,9 @@ controllers, Hue, LIFX, Nanoleaf and Twinkly, and as OSC or Open Pixel Control. 
 the bytes for Adalight, AWA, DMX USB Pro, Govee and OpenRGB. You give it the red, green and
 blue of every LED, and it makes the packets and sends them.
 
-The work is done in Rust, without Python's global lock. NumPy is the only dependency. The
-library comes from [LedFx](https://github.com/LedFx/LedFx) and doesn't need it.
+The work is done in Rust, without Python's global lock. NumPy is the only dependency.
+[BENCHMARKS.md](https://github.com/LedFx/led-protocols/blob/main/BENCHMARKS.md) compares it with
+other libraries. The library comes from [LedFx](https://github.com/LedFx/LedFx) and doesn't need it.
 
 ## Install
 

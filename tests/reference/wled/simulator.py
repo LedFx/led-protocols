@@ -36,7 +36,12 @@ BEHIND = bytes(66000)
 
 
 class Wled:
-    """One WLED light. ``port`` is where receive() takes its datagrams."""
+    """One WLED light. ``port`` is where receive() takes its datagrams.
+
+    WLED takes DDP, E1.31 and Art-Net in a task of their own, and shows them when its
+    loop comes by the next time. Here that is at once, so that a test need not wait.
+    With ``busy`` it is in wait(), as on a light whose packets come close together.
+    """
 
     def __init__(
         self,
@@ -48,8 +53,10 @@ class Wled:
         universe: int = 1,
         skip_out_of_sequence: bool = False,
         priority: int = 0,
+        busy: bool = False,
     ) -> None:
         self.port = port
+        self.busy = busy
         self.dmx_mode = dmx_mode
         self.dmx_address = dmx_address
         self.universe = universe
@@ -83,7 +90,8 @@ class Wled:
             self._loop()
         elif port in (DDP_PORT, SACN_PORT, ART_NET_PORT):
             self._parse_packet(port, data)
-            self._loop()
+            if not self.busy:
+                self._loop()
         else:
             self._loop()
             self._handle_notifications(port, data[:UDP_READS])

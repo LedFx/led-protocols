@@ -43,8 +43,8 @@ and `fix` don't work: use the uv commands, and leave the other checks to CI. Mos
 from [LedFx/.github](https://github.com/LedFx/.github#checks). `hk.pkl` names its commit and
 adds Pyrefly.
 
-Types are strict in every Python file and stub: the package, tests, `ci/`, the build hook and
-the receiver's checks. There is no baseline and no explicit `Any`. Ruff's ANN rules want
+Types are strict in every Python file and stub: the package, tests, `ci/`, `scripts/`, the build
+hook and the receiver's checks. There is no baseline and no explicit `Any`. Ruff's ANN rules want
 annotations on all parameters and returns. A test puts untyped files into these folders and
 checks that both tools refuse them. NumPy and setuptools-rust are in the dev group so that the
 types resolve without a build of the native library.
@@ -223,6 +223,11 @@ A new kernel needs a portable version, a test that compares the two over many le
 alignments, and a benchmark. Keep it only where it is measured faster.
 
 ## Benchmarks
+
+[BENCHMARKS.md](BENCHMARKS.md) compares whole senders with other libraries. `scripts/benchmark` makes
+it, and its [README](scripts/benchmark/README.md) has the commands. After a change to a sender,
+`uv run --locked releases 0.12.0 .` in that folder compares it with a release. Measure both on the
+same computer at the same time: numbers of another day or computer can't be compared.
 
 The benchmarks of the kernels are tests that are left out by default:
 
