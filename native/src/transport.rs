@@ -1141,8 +1141,10 @@ fn drive_batch(
     mut wait: impl FnMut(Instant) -> io::Result<()>,
 ) -> io::Result<usize> {
     let mut accepted = 0;
+    // A submission never waits, so the first needs no look at the clock.
+    let mut first = true;
     while accepted < count {
-        if now() >= deadline {
+        if !std::mem::take(&mut first) && now() >= deadline {
             return if accepted > 0 {
                 Ok(accepted)
             } else {

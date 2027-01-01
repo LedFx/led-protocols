@@ -84,6 +84,13 @@ impl Layout {
     fn is_osc(&self) -> bool {
         matches!(self, Self::Osc(_))
     }
+    /// Whether a packet can have only the LEDs that changed.
+    fn sends_changes(&self) -> bool {
+        matches!(
+            self,
+            Self::Realtime { kind: 1, .. } | Self::Realtime { adaptive: true, .. }
+        )
+    }
     fn packets(&self) -> &[Vec<u8>] {
         match self {
             Self::Osc(l) => &l.packets,
@@ -192,6 +199,7 @@ impl<T: DatagramTransport> State<T> {
         // OSC domain validity. Snapshot shape/export validation already ran under
         // the GIL. Rare/cross-dtype and realtime routes retain validation first.
         let typed_osc_change = if self.layout.is_osc()
+            && suppress
             && self.initialized
             && self.current.kind <= 4
             && self.current.kind == self.previous.kind
@@ -200,7 +208,7 @@ impl<T: DatagramTransport> State<T> {
         } else {
             None
         };
-        if typed_osc_change == Some(0) && suppress {
+        if typed_osc_change == Some(0) {
             self.attempts += 1;
             self.suppressed += 1;
             return Ok(false);
@@ -208,10 +216,14 @@ impl<T: DatagramTransport> State<T> {
         self.current
             .encode(self.layout.is_osc(), &mut self.bytes, &mut self.floats)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-        let mut changed = typed_osc_change.unwrap_or_else(|| {
-            self.current
-                .changed(&self.previous, self.initialized, &mut self.mask)
-        });
+        let mut changed = match typed_osc_change {
+            Some(changed) => changed,
+            // Nobody asks what changed.
+            None if !suppress && !self.layout.sends_changes() => self.mask.len(),
+            None => self
+                .current
+                .changed(&self.previous, self.initialized, &mut self.mask),
+        };
         self.attempts += 1;
         if changed == 0 && suppress {
             self.suppressed += 1;

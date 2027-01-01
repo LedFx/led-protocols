@@ -62,6 +62,8 @@ struct Datagrams {
     pixel_count: usize,
     sources: Vec<usize>,
     order: ChannelOrder,
+    /// Whether the LEDs are the frame as it is.
+    copied: bool,
 }
 impl Datagrams {
     fn new(
@@ -109,11 +111,16 @@ impl Datagrams {
                 packet
             })
             .collect();
+        let in_order = match order {
+            ChannelOrder::Three(order) => order == [0, 1, 2],
+            ChannelOrder::Four(order) => order == [0, 1, 2, 3],
+        };
         Ok(Self {
             packets,
             header_bytes,
             leds_per_packet: packet_bytes / order.channels(),
             pixel_count,
+            copied: in_order && sources.iter().copied().eq(0..pixel_count),
             sources,
             order,
         })
@@ -124,6 +131,14 @@ impl Datagrams {
         }
     }
     fn fill(&mut self, pixels: &[u8]) {
+        if self.copied {
+            let bodies = self.packets.iter_mut();
+            let pieces = pixels.chunks(self.leds_per_packet * self.order.channels());
+            for (packet, piece) in bodies.zip(pieces) {
+                packet[self.header_bytes..].copy_from_slice(piece);
+            }
+            return;
+        }
         let fragments = self.sources.chunks(self.leds_per_packet);
         for (packet, sources) in self.packets.iter_mut().zip(fragments) {
             let leds = &mut packet[self.header_bytes..];

@@ -2,6 +2,7 @@
 //! Wire padding never changes the logical stride.
 use crate::{
     color::{Color, White},
+    convert::{wrap_f32, wrap_f64},
     destination::SocketDestination,
     original::Original,
     output::{Output, lock, poisoned, with_descriptors},
@@ -57,16 +58,27 @@ impl Frame {
     }
     /// The bytes to send. `ready` says that the input is in color order, with white.
     fn convert(&mut self, ready: bool) -> Result<&[u8], &'static str> {
-        if ready || (self.input.kind == 0 && self.color == Color::RGB) {
+        let as_it_is = self.color == Color::RGB;
+        if ready || (self.input.kind == 0 && as_it_is) {
             return Ok(&self.input.bytes);
         }
-        numeric(
-            &self.input,
-            self.color,
-            &mut self.bytes,
-            &mut self.floats,
-            &mut self.doubles,
-        )?;
+        let invalid = match self.input.kind {
+            1 if as_it_is => wrap_f32(&self.input.floats, &mut self.bytes),
+            2 if as_it_is => wrap_f64(&self.input.doubles, &mut self.bytes),
+            _ => {
+                numeric(
+                    &self.input,
+                    self.color,
+                    &mut self.bytes,
+                    &mut self.floats,
+                    &mut self.doubles,
+                )?;
+                false
+            }
+        };
+        if invalid {
+            return Err("nonfinite channel level");
+        }
         Ok(&self.bytes)
     }
 }
@@ -105,7 +117,7 @@ fn numeric(
                 return Err("nonfinite channel level");
             }
             crate::color::$transform($values, $output, order, white);
-            if crate::convert::$wrap($output, bytes) {
+            if $wrap($output, bytes) {
                 return Err("nonfinite channel level after RGBW arithmetic");
             }
         }};

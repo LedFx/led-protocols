@@ -210,8 +210,8 @@ of the build computer.
 | White of Art-Net floats (`color.rs`) | the compiler's loop | NEON on Linux | portable |
 
 "The compiler's loop" means plain Rust that was measured at least as fast there. ARMv7 uses the
-portable code. Rare types (`float16`, `longdouble`, other integers) go through NumPy or exact
-portable code.
+portable code. `float32` levels for OSC become `float64` first. Rare types (`float16`,
+`longdouble`, other integers) go through NumPy or exact portable code.
 
 Packing has faster routes too, all plain Rust: Art-Net copies groups of up to 32 channels
 with a route of its own on x86-64. Adalight with an order other than RGB and OpenRGB fill a buffer

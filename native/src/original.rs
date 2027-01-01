@@ -1,5 +1,17 @@
 //! Exact owned numeric snapshots; dyadics are used only for mixed/rare formats.
+use crate::change_mask;
 use pyo3::{buffer::PyBuffer, exceptions::PyValueError, prelude::*, types::PyMemoryView};
+
+/// What OSC sends for each byte.
+const OSC_LEVELS: [f32; 256] = {
+    let mut levels = [0.0; 256];
+    let mut n = 0;
+    while n < 256 {
+        levels[n] = (n as f64 / 255.0) as f32;
+        n += 1;
+    }
+    levels
+};
 
 #[derive(Default)]
 pub struct Original {
@@ -146,34 +158,18 @@ impl Original {
             mask.fill(true);
             return mask.len();
         }
-        macro_rules! compare {
-            ($a:expr,$b:expr) => {
-                for ((a, b), changed) in $a
-                    .chunks_exact(3)
-                    .zip($b.chunks_exact(3))
-                    .zip(mask.iter_mut())
-                {
-                    *changed = a != b;
-                }
-            };
-        }
         if self.kind == previous.kind {
             match self.kind {
-                0 => compare!(self.bytes, previous.bytes),
-                1 => compare!(self.floats, previous.floats),
-                2 => return crate::change_mask::compare(&self.doubles, &previous.doubles, mask),
-                3 => compare!(self.signed, previous.signed),
-                4 => compare!(self.unsigned, previous.unsigned),
-                _ => {
-                    for (i, changed) in mask.iter_mut().enumerate() {
-                        *changed = (i * 3..i * 3 + 3).any(|j| self.dyadic(j) != previous.dyadic(j));
-                    }
-                }
+                0 => return change_mask::scalar(&self.bytes, &previous.bytes, mask),
+                1 => return change_mask::scalar(&self.floats, &previous.floats, mask),
+                2 => return change_mask::compare(&self.doubles, &previous.doubles, mask),
+                3 => return change_mask::scalar(&self.signed, &previous.signed, mask),
+                4 => return change_mask::scalar(&self.unsigned, &previous.unsigned, mask),
+                _ => {}
             }
-        } else {
-            for (i, changed) in mask.iter_mut().enumerate() {
-                *changed = (i * 3..i * 3 + 3).any(|j| self.dyadic(j) != previous.dyadic(j));
-            }
+        }
+        for (i, changed) in mask.iter_mut().enumerate() {
+            *changed = (i * 3..i * 3 + 3).any(|j| self.dyadic(j) != previous.dyadic(j));
         }
         mask.iter().filter(|&&v| v).count()
     }
@@ -192,6 +188,12 @@ impl Original {
                 Ok(())
             };
         }
+        if osc && self.kind == 0 {
+            for (out, &v) in floats.iter_mut().zip(&self.bytes) {
+                *out = OSC_LEVELS[usize::from(v)];
+            }
+            return Ok(());
+        }
 
         if self.kind == 5
             && self.rare.as_chunks::<3>().0.iter().any(|token| {
@@ -202,19 +204,36 @@ impl Original {
             return Err("invalid extended numeric token");
         }
 
-        if self.kind == 1 && self.floats.iter().any(|x| !x.is_finite())
-            || self.kind == 2 && self.doubles.iter().any(|x| !x.is_finite())
-        {
-            return Err("nonfinite channel level");
+        if osc && self.kind == 1 {
+            // By way of the kernel for float64, a piece at a time.
+            let mut wide = [0.0; 64];
+            for (levels, out) in self.floats.chunks(64).zip(floats.chunks_mut(64)) {
+                let wide = &mut wide[..levels.len()];
+                for (wide, &level) in wide.iter_mut().zip(levels) {
+                    *wide = f64::from(level);
+                }
+                if crate::osc_numeric::convert(wide, out) {
+                    return Err(if self.floats.iter().all(|level| level.is_finite()) {
+                        "OSC level outside signed 64-bit range"
+                    } else {
+                        "nonfinite channel level"
+                    });
+                }
+            }
+            return Ok(());
         }
         if !osc {
             match self.kind {
                 0 => bytes.copy_from_slice(&self.bytes),
                 1 => {
-                    crate::convert::wrap_f32(&self.floats, bytes);
+                    if crate::convert::wrap_f32(&self.floats, bytes) {
+                        return Err("nonfinite channel level");
+                    }
                 }
                 2 => {
-                    crate::convert::wrap_f64(&self.doubles, bytes);
+                    if crate::convert::wrap_f64(&self.doubles, bytes) {
+                        return Err("nonfinite channel level");
+                    }
                 }
                 3 => {
                     for (out, &v) in bytes.iter_mut().zip(&self.signed) {
@@ -235,18 +254,6 @@ impl Original {
         } else {
             for (i, out) in floats.iter_mut().enumerate().take(count) {
                 let n = match self.kind {
-                    0 => self.bytes[i] as i64,
-                    1 | 2 => {
-                        let v = if self.kind == 1 {
-                            self.floats[i] as f64
-                        } else {
-                            self.doubles[i]
-                        };
-                        if !(-9223372036854775808.0..9223372036854775808.0).contains(&v) {
-                            return Err("OSC level outside signed 64-bit range");
-                        }
-                        v as i64
-                    }
                     3 => self.signed[i],
                     4 => i64::try_from(self.unsigned[i])
                         .map_err(|_| "OSC level outside signed 64-bit range")?,
@@ -319,6 +326,41 @@ mod tests {
             9223372036854775808.0,
         ] {
             assert!(compiler_osc(&[bad], &mut [0.0]))
+        }
+    }
+    fn osc(source: &Original, count: usize) -> Result<Vec<f32>, &'static str> {
+        let mut floats = vec![f32::NAN; count];
+        source.encode(true, &mut vec![0; count], &mut floats)?;
+        Ok(floats)
+    }
+    #[test]
+    fn osc_from_bytes_and_float32_matches_i64_oracle() {
+        let expected = |n: i64| ((n as f64 / 255.0) as f32).to_bits();
+        let source = Original {
+            bytes: (0..=255).collect(),
+            ..Original::default()
+        };
+        for (n, level) in (0..).zip(osc(&source, 256).unwrap()) {
+            assert_eq!(level.to_bits(), expected(n));
+        }
+        for count in [1, 63, 64, 65, 200] {
+            let mut source = Original {
+                kind: 1,
+                floats: (0..count)
+                    .map(|i| (i as f32 - 20.0) * 1234567.9 - 0.7)
+                    .collect(),
+                ..Original::default()
+            };
+            for (&v, level) in source.floats.iter().zip(osc(&source, count).unwrap()) {
+                assert_eq!(level.to_bits(), expected(v as i64));
+            }
+            source.floats[count - 1] = 1e30;
+            let error = "OSC level outside signed 64-bit range";
+            assert_eq!(osc(&source, count), Err(error));
+            // One that isn't finite is named before one that is too large.
+            source.floats[0] = f32::NAN;
+            source.floats.push(1e30);
+            assert_eq!(osc(&source, count + 1), Err("nonfinite channel level"));
         }
     }
     #[test]
