@@ -1,3 +1,5 @@
+from library_e131_oracle import decode_packet
+
 from led_protocols import E131Sender
 from led_protocols.e131 import ChannelLayout, E131Destinations
 
@@ -7,6 +9,7 @@ def test_capture_sequence_and_close() -> None:
         ChannelLayout(513, universe_size=512),
         E131Destinations.unicast("127.0.0.1"),
         source_name="test",
+        sync_universe=63999,
         mode="capture",
         clock=lambda: 0.0,
     )
@@ -39,6 +42,7 @@ def make_sender(count: int = 3) -> E131Sender:
         ChannelLayout(count, universe_size=1),
         E131Destinations.multicast(),
         source_name="test",
+        sync_universe=63999,
         mode="capture",
         clock=lambda: 0.0,
     )
@@ -102,6 +106,7 @@ def test_real_loopback_all_packets_use_same_state_machine(backend: str) -> None:
             ChannelLayout(3, universe_size=1),
             E131Destinations.multicast(),
             source_name="test",
+            sync_universe=63999,
             mode="socket",
             backend=backend,
             override_destination=f"127.0.0.1:{receiver.getsockname()[1]}",
@@ -191,7 +196,9 @@ def test_real_multicast_production_sender() -> None:
                 socket.IP_ADD_MEMBERSHIP,
                 socket.inet_aton(group) + socket.inet_aton("127.0.0.1"),
             )
-        sender = E131Sender.multicast(ChannelLayout(3), source_name="test")
+        sender = E131Sender.multicast(
+            ChannelLayout(3), source_name="test", sync_universe=63999
+        )
         sender._engine._test_loopback_multicast()
         sender.send(bytes([12, 13, 14]))
         datagrams = [receiver.recvfrom(2048) for _ in range(2)]
@@ -424,6 +431,7 @@ def test_unicast_sends_every_universe_to_its_receiver(
             ChannelLayout(3, universe_size=1),
             destination,
             source_name="test",
+            sync_universe=63999,
             port=int(receiver.getsockname()[1]),
         )
         # Discovery still goes to its group: keep it on loopback.
@@ -440,6 +448,7 @@ def test_multicast_sends_each_universe_to_its_derived_group() -> None:
         ChannelLayout(3, universe=255, universe_size=1),
         E131Destinations.multicast(),
         source_name="test",
+        sync_universe=63999,
         mode="capture",
         clock=lambda: 0.0,
     )
@@ -458,6 +467,7 @@ def test_unicast_capture_addresses_the_receiver_and_port() -> None:
         ChannelLayout(3, universe_size=1),
         E131Destinations.unicast(IPv4Address("192.0.2.1"), port=6000),
         source_name="test",
+        sync_universe=63999,
         mode="capture",
         clock=lambda: 0.0,
     )
@@ -486,6 +496,39 @@ def test_multicast_sync_goes_to_its_sync_universes_group() -> None:
         "239.255.3.232:5568",
     ]
     sender.close(False)
+
+
+@pytest.mark.parametrize(
+    "destinations",
+    [
+        E131Destinations.unicast("192.0.2.1"),
+        E131Destinations.broadcast("192.0.2.255"),
+        E131Destinations.multicast(),
+    ],
+    ids=["unicast", "broadcast", "multicast"],
+)
+def test_without_a_sync_universe_there_is_no_sync(
+    destinations: E131Destinations,
+) -> None:
+    sender = E131Sender._test_sender(
+        ChannelLayout(3, universe_size=1),
+        destinations,
+        source_name="test",
+        mode="capture",
+        clock=lambda: 0.0,
+    )
+    sender.send(bytes([1, 2, 3]))
+    sender.service(1.0)  # discovery, and the frame again
+    sender.close()
+    frames = [decode_packet(p) for p, _ in sender._engine.captures()]
+    assert [f["kind"] for f in frames[:7]] == ["data"] * 3 + ["discovery"] + [
+        "data"
+    ] * 3
+    assert "sync" not in [f["kind"] for f in frames]
+    data = [p for p, _ in sender._engine.captures() if len(p) == 638]
+    assert {p[109:111] for p in data} == {bytes(2)}
+    # Force_Synchronization, and the three times three packets that end the streams.
+    assert [p[112] for p in data] == [0x20] * 9 + [0x40] * 9
 
 
 def test_the_old_destination_keyword_is_gone() -> None:

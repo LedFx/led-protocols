@@ -225,6 +225,7 @@ def test_e131_unicast_to_a_typed_address() -> None:
         ChannelLayout(3),
         E131Destinations.unicast(IPv4Address("127.0.0.1")),
         source_name="typed",
+        sync_universe=63999,
         mode="capture",
         clock=lambda: 0.0,
     )
@@ -245,6 +246,7 @@ def test_e131_typed_override_sends_over_loopback(backend: str) -> None:
             ChannelLayout(3),
             E131Destinations.unicast(IPv4Address("192.0.2.1")),
             source_name="typed",
+            sync_universe=63999,
             mode="socket",
             backend=backend,
             override_destination=(

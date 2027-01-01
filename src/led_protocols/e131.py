@@ -143,6 +143,8 @@ class SharedE131Sender:
     add() gives each light a part of its own to fill. send() then sends all of them as
     one picture, with one packet for each universe. Lights come and go, and the source
     keeps its CID and its sequence numbers.
+
+    sync_universe is that of E131Sender.
     """
 
     def __init__(
@@ -151,7 +153,7 @@ class SharedE131Sender:
         *,
         source_name: str,
         cid: UUID | None = None,
-        sync_universe: int = 63999,
+        sync_universe: int | None = None,
         clock: Callable[[], float] = time.monotonic,
         _open_engine: Callable[
             [E131Destinations, bytes], _e131.Engine
@@ -165,14 +167,21 @@ class SharedE131Sender:
         self._destinations = destinations
         self._source_name = source_name
         self._cid = (cid or uuid4()).bytes
-        self._sync_universe = sync_universe
+        # 0 in a data packet tells the receivers not to wait for a sync packet.
+        self._sync_universe = 0 if sync_universe is None else sync_universe
         self._clock = clock
         # For adding and removing. The engine has a lock of its own.
         self._lock = threading.Lock()
         # The layout and the priority of each light.
         self._lights: dict[_e131.EnginePart, tuple[ChannelLayout, int]] = {}
-        sync = e131_packet.sync_template(cid=self._cid, sync_universe=sync_universe)
-        self._engine = _open_engine(destinations, bytes(sync))
+        sync = (
+            b""
+            if sync_universe is None
+            else bytes(
+                e131_packet.sync_template(cid=self._cid, sync_universe=sync_universe)
+            )
+        )
+        self._engine = _open_engine(destinations, sync)
 
     @classmethod
     def _test_sender(
@@ -185,7 +194,7 @@ class SharedE131Sender:
         batch_size: int = 64,
         override_destination: SocketDestination | None = None,
         cid: UUID | None = None,
-        sync_universe: int = 63999,
+        sync_universe: int | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> Self:
         def open_test_engine(
@@ -297,6 +306,11 @@ class E131Sender:
     E131Sender.unicast(), E131Sender.broadcast() and E131Sender.multicast()
     build the destinations and the sender together. For several lights in the same
     universes there is SharedE131Sender.
+
+    sync_universe: with a universe here, such as 63999, a sync packet follows each frame,
+    and receivers that know it show all universes at once. They may stop showing new
+    frames while only the sync packets get lost. None, the default, sends none, and a
+    receiver shows each universe as it comes.
     """
 
     def __init__(
@@ -307,7 +321,7 @@ class E131Sender:
         source_name: str,
         priority: int = 100,
         cid: UUID | None = None,
-        sync_universe: int = 63999,
+        sync_universe: int | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._use(
@@ -340,7 +354,7 @@ class E131Sender:
         port: int = DEFAULT_PORT,
         priority: int = 100,
         cid: UUID | None = None,
-        sync_universe: int = 63999,
+        sync_universe: int | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> Self:
         """Send every universe to one receiver. See E131Destinations.unicast()."""
@@ -364,7 +378,7 @@ class E131Sender:
         port: int = DEFAULT_PORT,
         priority: int = 100,
         cid: UUID | None = None,
-        sync_universe: int = 63999,
+        sync_universe: int | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> Self:
         """Send every universe to a broadcast address, such as 192.0.2.255."""
@@ -386,7 +400,7 @@ class E131Sender:
         source_name: str,
         priority: int = 100,
         cid: UUID | None = None,
-        sync_universe: int = 63999,
+        sync_universe: int | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> Self:
         """Send each universe to its own group, 239.255.<high byte>.<low byte>."""
@@ -413,7 +427,7 @@ class E131Sender:
         override_destination: SocketDestination | None = None,
         priority: int = 100,
         cid: UUID | None = None,
-        sync_universe: int = 63999,
+        sync_universe: int | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> Self:
         sender = cls.__new__(cls)
@@ -435,7 +449,7 @@ class E131Sender:
         return sender
 
     def send(self, frame: Frame) -> None:
-        """Send one frame, then a sync packet.
+        """Send one frame, then a sync packet unless sync_universe is None.
 
         A unicast sender sends the sync to its receiver, a broadcast sender to
         its broadcast address, and a multicast sender to the sync universe's
