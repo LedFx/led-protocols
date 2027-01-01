@@ -27,7 +27,7 @@ python=/opt/sender-venv/bin/python
 # runner's kernel is AArch64, like 32-bit Raspberry Pi OS on its default 64-bit
 # kernel, so the machine name printed above can be aarch64 or armv8l.
 "$python" -m pip install -q --no-index --only-binary :all: --find-links "$src/wheelhouse" \
-  "${deps[@]}" ledfx-senders
+  "${deps[@]}" led-protocols
 "$python" -m pip list
 
 cd /tmp
@@ -41,10 +41,10 @@ import sysconfig
 
 (native,) = [
     f
-    for f in importlib.metadata.files("ledfx-senders") or ()
+    for f in importlib.metadata.files("led-protocols") or ()
     if f.name.startswith("_native.") and f.name.endswith(".so")
 ]
-spec = importlib.util.spec_from_file_location("ledfx_senders._native", native.locate())
+spec = importlib.util.spec_from_file_location("led_protocols._native", native.locate())
 assert spec and spec.loader
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)

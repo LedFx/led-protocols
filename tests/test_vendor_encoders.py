@@ -8,8 +8,8 @@ import numpy as np
 import pytest
 from numpy.typing import DTypeLike, NDArray
 
-from ledfx_senders import Frame, NanoleafSender
-from ledfx_senders import encoders as vendor
+from led_protocols import Frame, NanoleafSender
+from led_protocols import encoders as vendor
 
 
 @pytest.mark.parametrize(

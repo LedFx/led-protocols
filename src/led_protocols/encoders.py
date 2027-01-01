@@ -15,9 +15,9 @@ from uuid import UUID
 import numpy as np
 from numpy.typing import NDArray
 
-from ledfx_senders import _native
-from ledfx_senders._validation import _integer
-from ledfx_senders.frames import Frame
+from led_protocols import _native
+from led_protocols._validation import _integer
+from led_protocols.frames import Frame
 
 Policy = Literal["wrap", "strict", "clip"]
 

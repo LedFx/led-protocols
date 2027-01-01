@@ -3,15 +3,15 @@
 import pytest
 from network_namespace import run_in_network_namespace
 
-from ledfx_senders import E131Sender
-from ledfx_senders.e131 import ChannelLayout, E131Destinations
+from led_protocols import E131Sender
+from led_protocols.e131 import ChannelLayout, E131Destinations
 
 
 def test_every_receiver_on_the_network_gets_the_frame_and_its_sync() -> None:
     result = run_in_network_namespace(
         """
-from ledfx_senders import E131Sender
-from ledfx_senders.e131 import ChannelLayout
+from led_protocols import E131Sender
+from led_protocols.e131 import ChannelLayout
 
 receivers = []
 for _ in range(2):

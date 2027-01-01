@@ -11,7 +11,7 @@ import pytest
 from busy_engine import assert_waits_without_the_gil
 from numpy.typing import NDArray
 
-from ledfx_senders import LifxSender
+from led_protocols import LifxSender
 
 FIXTURES = Path(__file__).parent / "fixtures" / "lifx"
 SERIAL = bytes.fromhex("d073d5010203")

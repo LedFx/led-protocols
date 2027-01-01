@@ -8,7 +8,7 @@ import pytest
 from busy_engine import SECONDS, assert_waits_without_the_gil
 from numpy.typing import NDArray
 
-from ledfx_senders import ArtNetSender
+from led_protocols import ArtNetSender
 
 
 def sender(
@@ -216,7 +216,7 @@ def test_reentrant_exporter_cleanup(failure: str) -> None:
     script = """
 import sys
 from array import array
-from ledfx_senders import ArtNetSender
+from led_protocols import ArtNetSender
 failure=sys.argv[1]
 sender=ArtNetSender._test_sender(destination="127.0.0.1",port=6454,universe=0,packet_size=510,even_packet_size=True,dmx_start_address=1,pixel_count=1,pixels_per_device=0,pre_amble=b"",post_amble=b"",rgb_order="RGB",white_mode="None",broadcast=False,mode="capture")
 events=[]
@@ -348,7 +348,7 @@ def test_concurrent_send_close_orders_blackout_after_any_accepted_frame() -> Non
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
-    from ledfx_senders import _native
+    from led_protocols import _native
 
     s = sender(3, packet_size=2, pre_amble=b"x", post_amble=b"y")
     gate = _native._TestLockGate()

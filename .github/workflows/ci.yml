@@ -79,14 +79,14 @@ jobs:
       - id: version_scope
         uses: LedFx/release-ci/actions/version-scope@1bed663727b7594455291a8c983126d02c821aa5 # v0.6.0
         with:
-          package-name: ledfx-senders
+          package-name: led-protocols
           versioned-manifests: |
             pyproject.toml
             uv.lock
             native/Cargo.toml
             native/Cargo.lock
           simple-version-files: |
-            src/ledfx_senders/__init__.py
+            src/led_protocols/__init__.py
       # GitHub has few Intel Macs. A pull request runs their jobs only for
       # native or packaging code. The list is of what does NOT count, so that a
       # new path runs everything: documentation, release and bot settings, the
@@ -413,7 +413,7 @@ jobs:
           cd "$RUNNER_TEMP"
           uv venv --python "$python" "$venv"
           uv pip install --python "$venv" pytest hypothesis numpy
-          uv pip install --python "$venv" --no-index --find-links "$GITHUB_WORKSPACE/wheelhouse" ledfx-senders
+          uv pip install --python "$venv" --no-index --find-links "$GITHUB_WORKSPACE/wheelhouse" led-protocols
           if [[ "$TARGET" == linux-x86_64 && "$python" == 3.12 ]]; then
             mkdir hue-installed-types
             cp "$GITHUB_WORKSPACE/ci/hue_typing_probe.py" hue-installed-types/
@@ -468,7 +468,7 @@ jobs:
           $python = Join-Path $venv 'Scripts/python.exe'
           Invoke-Checked uv venv --python $version $venv
           Invoke-Checked uv pip install --python $venv pytest hypothesis numpy
-          Invoke-Checked uv pip install --python $venv --no-index --find-links $wheels ledfx-senders
+          Invoke-Checked uv pip install --python $venv --no-index --find-links $wheels led-protocols
           if ($version.EndsWith('t')) { $env:LEDFX_REQUIRE_FREE_THREADING = '1' }
           Invoke-Checked $python -I $smoke
           Invoke-Checked $python -I $hueSmoke
@@ -673,7 +673,7 @@ jobs:
   publish-release:
     name: Publish verified package release
     needs: [plan, ci-passed]
-    if: github.repository == 'LedFx/ledfx-senders' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.plan.outputs.release == 'true'
+    if: github.repository == 'LedFx/led-protocols' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.plan.outputs.release == 'true'
     environment: pypi
     runs-on: ubuntu-latest
     timeout-minutes: 30

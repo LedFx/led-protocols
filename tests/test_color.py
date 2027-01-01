@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from ledfx_senders import ArtNetSender, DDPSender, UDPRealtimeSender
+from led_protocols import ArtNetSender, DDPSender, UDPRealtimeSender
 
 ORDERS = ("RGB", "RBG", "GRB", "GBR", "BRG", "BGR")
 WHITES = ("None", "Zero", "Brighter", "Accurate")

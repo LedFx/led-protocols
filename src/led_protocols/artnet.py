@@ -9,11 +9,11 @@ from typing import Self, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from ledfx_senders import _native
-from ledfx_senders._destination import SocketDestination, socket_destination
-from ledfx_senders._validation import _color, _integer, _placed_channels, _placement
-from ledfx_senders.frames import Frame
-from ledfx_senders.sharing import check_can_share
+from led_protocols import _native
+from led_protocols._destination import SocketDestination, socket_destination
+from led_protocols._validation import _color, _integer, _placed_channels, _placement
+from led_protocols.frames import Frame
+from led_protocols.sharing import check_can_share
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -80,7 +80,7 @@ class ArtNetLayout:
 
 def _normalized(frame: Frame, layout: ArtNetLayout) -> tuple[Frame, int]:
     """The frame as the native engine takes it, and which kind that is."""
-    from ledfx_senders.original import original
+    from led_protocols.original import original
 
     if isinstance(frame, np.ndarray):
         white = layout.white_mode

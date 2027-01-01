@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from ledfx_senders import (
+from led_protocols import (
     ArtNetSender,
     DDPSender,
     E131Sender,
@@ -21,7 +21,7 @@ from ledfx_senders import (
     TwinklySender,
     UDPRealtimeSender,
 )
-from ledfx_senders.e131 import ChannelLayout
+from led_protocols.e131 import ChannelLayout
 
 
 class _Sender(Protocol):

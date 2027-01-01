@@ -14,7 +14,7 @@ import pytest
 from busy_engine import assert_waits_without_the_gil
 from numpy.typing import NDArray
 
-from ledfx_senders import TwinklySender
+from led_protocols import TwinklySender
 
 TOKEN = bytes.fromhex("a1a2a3a4a5a6a7a8")
 OTHER_TOKEN = bytes.fromhex("b1b2b3b4b5b6b7b8")

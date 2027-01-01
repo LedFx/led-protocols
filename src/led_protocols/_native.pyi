@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from ipaddress import IPv4Address, IPv6Address
 from typing import TypeAlias
 
-from ledfx_senders._destination import SocketDestination
+from led_protocols._destination import SocketDestination
 
 Span: TypeAlias = tuple[int, int, int, int]
 

@@ -16,8 +16,8 @@ from hue_support import (
     socket_handles,
 )
 
-from ledfx_senders import _native
-from ledfx_senders.frames import Frame
+from led_protocols import _native
+from led_protocols.frames import Frame
 
 UUID = "12345678-1234-1234-1234-123456789abc"
 IDENTITY = b"hue-fixture"
@@ -25,7 +25,7 @@ KEY = bytes(range(16))
 
 
 def make_sender(port: int = 2100, send_timeout: float = 0.2) -> "HueSender":
-    from ledfx_senders.hue import HueSender
+    from led_protocols.hue import HueSender
 
     return HueSender(
         destination="127.0.0.1",
@@ -40,8 +40,8 @@ def make_sender(port: int = 2100, send_timeout: float = 0.2) -> "HueSender":
 
 # Missing root export or eager socket/session construction breaks this lifecycle.
 def test_constructor_is_inert_and_root_export_is_canonical() -> None:
-    from ledfx_senders import HueSender
-    from ledfx_senders.hue import HueSender as Canonical
+    from led_protocols import HueSender
+    from led_protocols.hue import HueSender as Canonical
 
     assert HueSender is Canonical
     sender = make_sender()
@@ -56,7 +56,7 @@ def test_constructor_is_inert_and_root_export_is_canonical() -> None:
 @pytest.mark.parametrize("timeout", [0, -1, float("nan"), float("inf"), True, 1e308])
 @pytest.mark.parametrize("field", ["connect_timeout", "send_timeout", "close_timeout"])
 def test_invalid_timeout_is_rejected(timeout: float, field: str) -> None:
-    from ledfx_senders.hue import HueSender
+    from led_protocols.hue import HueSender
 
     arguments: dict[str, object] = {
         "destination": "127.0.0.1",
@@ -99,7 +99,7 @@ def test_invalid_timeout_is_rejected(timeout: float, field: str) -> None:
     ids=[f"invalid-{index}" for index in range(22)],
 )
 def test_constructor_rejects_invalid_metadata(field: str, value: object) -> None:
-    from ledfx_senders.hue import HueSender
+    from led_protocols.hue import HueSender
 
     arguments: dict[str, object] = {
         "destination": "127.0.0.1",
@@ -115,7 +115,7 @@ def test_constructor_rejects_invalid_metadata(field: str, value: object) -> None
 
 @pytest.mark.parametrize("destination", ["127.0.0.1", "::1"])
 def test_numeric_addresses_do_not_connect_in_constructor(destination: str) -> None:
-    from ledfx_senders.hue import HueSender
+    from led_protocols.hue import HueSender
 
     sender = HueSender(
         destination=destination,
@@ -195,8 +195,8 @@ def test_literal_vectors_and_sequence_is_constant(
     sequence: int,
     prefix: bytes,
 ) -> None:
-    from ledfx_senders.encoders import encode_hue
-    from ledfx_senders.hue import HueSender
+    from led_protocols.encoders import encode_hue
+    from led_protocols.hue import HueSender
 
     identifier = "12345678-1234-5678-1234-567812345678"
     sender = HueSender(
@@ -289,7 +289,7 @@ def test_invalid_numeric_input_leaves_session_usable(
 
 @pytest.mark.hue_oracle
 def test_uppercase_uuid_is_preserved(oracle: StrictOracle) -> None:
-    from ledfx_senders.hue import HueSender
+    from led_protocols.hue import HueSender
 
     sender = HueSender(
         destination="127.0.0.1",
@@ -367,7 +367,7 @@ def test_buffer_callbacks_can_reenter_service(oracle: StrictOracle) -> None:
 
 
 if TYPE_CHECKING:
-    from ledfx_senders.hue import HueSender
+    from led_protocols.hue import HueSender
 
 
 def test_service_skips_busy_engine_and_close_cancels_waiting_send() -> None:
@@ -404,8 +404,8 @@ def test_simultaneous_send_service_close_releases_connected_owner(
 def test_all_256_unique_channels_are_representable(oracle: StrictOracle) -> None:
     import socket
 
-    from ledfx_senders.encoders import encode_hue
-    from ledfx_senders.hue import HueSender
+    from led_protocols.encoders import encode_hue
+    from led_protocols.hue import HueSender
 
     # The complete Hue packet encrypts to an 1881-byte UDP datagram. Some
     # test sandboxes drop fragmented loopback IP packets above 1500 bytes.
@@ -455,7 +455,7 @@ def test_all_256_unique_channels_are_representable(oracle: StrictOracle) -> None
 def test_connected_connect_is_a_noop_even_when_engine_is_busy(
     oracle: StrictOracle,
 ) -> None:
-    from ledfx_senders.hue import HueSender
+    from led_protocols.hue import HueSender
 
     sender = HueSender(
         destination="127.0.0.1",
@@ -495,7 +495,7 @@ def test_connected_connect_is_a_noop_even_when_engine_is_busy(
 def test_expired_idle_operation_disposes_client_and_socket(
     oracle: StrictOracle, operation: str
 ) -> None:
-    from ledfx_senders.hue import HueSender
+    from led_protocols.hue import HueSender
 
     before = socket_handles()
     sender = HueSender(
@@ -540,7 +540,7 @@ def test_snapshot_expiry_disposes_idle_client_before_return(
 ) -> None:
     from threading import Event
 
-    from ledfx_senders.hue import HueSender
+    from led_protocols.hue import HueSender
 
     before = socket_handles()
     sender = HueSender(
@@ -591,7 +591,7 @@ def test_snapshot_expiry_disposes_idle_client_before_return(
 def test_close_cancellation_after_successful_finish_disposes_owner_resources(
     oracle: StrictOracle,
 ) -> None:
-    from ledfx_senders.hue import HueSender
+    from led_protocols.hue import HueSender
 
     before = socket_handles()
     sender = HueSender(
@@ -642,7 +642,7 @@ def test_ipv6_authenticated_literal_frames(
 ) -> None:
     import socket
 
-    from ledfx_senders.hue import HueSender
+    from led_protocols.hue import HueSender
 
     try:
         with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as capability:
@@ -773,7 +773,7 @@ def test_oracle_enforces_identity(
 @pytest.mark.hue_oracle
 @pytest.mark.parametrize("rejection", ["identity", "key", "suite"])
 def test_public_sender_rejects_independent_peer(rejection: str) -> None:
-    from ledfx_senders import HueSender
+    from led_protocols import HueSender
 
     with StrictOracle(
         oracle_executable(),

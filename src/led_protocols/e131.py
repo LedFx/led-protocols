@@ -10,14 +10,14 @@ from ipaddress import IPv4Address, IPv6Address, ip_address
 from typing import Self
 from uuid import UUID, uuid4
 
-from ledfx_senders import _native as _e131
-from ledfx_senders import e131_packet
-from ledfx_senders._destination import SocketDestination
-from ledfx_senders._validation import _integer
-from ledfx_senders.e131_buffer import ChannelLayout, normalize_frame
-from ledfx_senders.e131_packet import DEFAULT_PORT
-from ledfx_senders.frames import Frame
-from ledfx_senders.sharing import (
+from led_protocols import _native as _e131
+from led_protocols import e131_packet
+from led_protocols._destination import SocketDestination
+from led_protocols._validation import _integer
+from led_protocols.e131_buffer import ChannelLayout, normalize_frame
+from led_protocols.e131_packet import DEFAULT_PORT
+from led_protocols.frames import Frame
+from led_protocols.sharing import (
     UniverseSettingsDiffer,
     check_can_share,
     shared_universes,

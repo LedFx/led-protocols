@@ -5,7 +5,7 @@ import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
-from ledfx_senders import _native
+from led_protocols import _native
 
 # A slow runner can stop a thread for several seconds between two lines. No wait
 # may be shorter than the gate's own limit (native/src/test_gate.rs).

@@ -11,8 +11,8 @@ import errno
 from network_namespace import run_in_network_namespace
 
 _IMPORTS = """
-from ledfx_senders import E131Sender
-from ledfx_senders.e131 import ChannelLayout
+from led_protocols import E131Sender
+from led_protocols.e131 import ChannelLayout
 """
 
 

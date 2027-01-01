@@ -6,7 +6,7 @@ from typing import cast
 
 import pytest
 
-from ledfx_senders import e131_packet as codec
+from led_protocols import e131_packet as codec
 
 CID = bytes(range(16))
 SOURCE = "LedFx-test"

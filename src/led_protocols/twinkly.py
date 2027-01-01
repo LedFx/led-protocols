@@ -3,11 +3,11 @@
 from ipaddress import IPv4Address, IPv6Address
 from typing import Self
 
-from ledfx_senders import _native
-from ledfx_senders._destination import socket_destination
-from ledfx_senders._validation import _integer
-from ledfx_senders.encoders import _pixels
-from ledfx_senders.frames import Frame
+from led_protocols import _native
+from led_protocols._destination import socket_destination
+from led_protocols._validation import _integer
+from led_protocols.encoders import _pixels
+from led_protocols.frames import Frame
 
 MAX_PIXELS = 1_000_000
 

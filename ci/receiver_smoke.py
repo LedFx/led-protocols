@@ -9,7 +9,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from ledfx_senders import DDPSender
+from led_protocols import DDPSender
 
 
 def trial(fps: int) -> dict[str, object]:

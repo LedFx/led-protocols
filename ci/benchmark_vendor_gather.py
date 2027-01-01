@@ -7,9 +7,9 @@ from pathlib import Path
 
 import numpy as np
 
-from ledfx_senders import _native
-from ledfx_senders import encoders as vendor_facade
-from ledfx_senders.encoders import RGBGather
+from led_protocols import _native
+from led_protocols import encoders as vendor_facade
+from led_protocols.encoders import RGBGather
 
 print(
     json.dumps(

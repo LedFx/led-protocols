@@ -6,10 +6,10 @@ from typing import cast
 import numpy as np
 from numpy.typing import NDArray
 
-from ledfx_senders import _native as _e131
-from ledfx_senders._validation import _color, _placed_channels, _placement
-from ledfx_senders.e131_packet import data_template
-from ledfx_senders.frames import Frame
+from led_protocols import _native as _e131
+from led_protocols._validation import _color, _placed_channels, _placement
+from led_protocols.e131_packet import data_template
+from led_protocols.frames import Frame
 
 __all__ = ["ChannelLayout", "Frame", "PacketBanks", "normalize_frame"]
 

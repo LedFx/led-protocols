@@ -19,7 +19,7 @@ def test_release_workflow_preserves_identity_gates_and_same_run_artifacts() -> N
     job = workflow.split("\n  publish-release:\n", 1)[1]
     for required in (
         "needs: [plan, ci-passed]",
-        "github.repository == 'LedFx/ledfx-senders'",
+        "github.repository == 'LedFx/led-protocols'",
         "github.event_name == 'push'",
         "startsWith(github.ref, 'refs/tags/v')",
         "needs.plan.outputs.release == 'true'",
@@ -80,7 +80,7 @@ def test_pyproject_keeps_native_portable_matrix() -> None:
     assert re.fullmatch(
         r"cibuildwheel(?:\[uv\])?==[0-9]+\.[0-9]+\.[0-9]+", dependencies[0]
     )
-    assert config["project"]["name"] == "ledfx-senders"
+    assert config["project"]["name"] == "led-protocols"
     assert set(config["tool"]["release-ci"]) == {"targets"}
     assert not (ROOT / ".github/release-policy.json").exists()
 
@@ -346,7 +346,7 @@ def _decide(
             "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
             "FILES": str(tmp_path / "files"),
             "GH_STATUS": "1" if api_fails else "0",
-            "REPO": "LedFx/ledfx-senders",
+            "REPO": "LedFx/led-protocols",
             "EVENT": event,
             "VERSION_ONLY": version_only,
             "PR": "1" if pull_request else "",
@@ -487,7 +487,7 @@ def test_every_built_wheel_is_tested_on_its_python(tmp_path: Path) -> None:
         [("README.md", None)],
         [(WORKFLOW_ONLY, None), ("renovate.json", None)],
         [("validation/a/evidence.tar.gz", None), ("hk.pkl", None)],
-        [("src/ledfx_senders/ddp.py", None), ("src/ledfx_senders/_native.pyi", None)],
+        [("src/led_protocols/ddp.py", None), ("src/led_protocols/_native.pyi", None)],
         [("tests/test_artnet.py", None), ("ci/native_wheel_smoke.py", None)],
         [("tests/fixtures/e131/data.bin", None), ("ci/install-native-rust.sh", None)],
         [(".github/workflows/ci.yml", None)],
@@ -513,8 +513,8 @@ def test_a_pull_request_without_native_or_packaging_code_leaves_intel_macos_out(
         "native/src/lib.rs",
         "native/README.md",
         "native/bench/receiver/test_receiver.py",
-        "src/ledfx_senders/py.typed",
-        "src/ledfx_senders/kernel.c",
+        "src/led_protocols/py.typed",
+        "src/led_protocols/kernel.c",
         ".github/workflows/new.yml",
         "a-new-file",
         "ci/audit_native_wheels.py",
