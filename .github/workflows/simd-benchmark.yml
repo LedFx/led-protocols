@@ -69,7 +69,6 @@ jobs:
           uv pip install --python "$measure_python" candidate-wheels/*.whl
           "$measure_python" -c "from pathlib import Path; from zipfile import ZipFile; [ZipFile(next(Path(label+'-wheels').glob('*.whl'))).extractall(label+'-package') for label in ('control','candidate')]"
           echo "MEASURE_PYTHON=$measure_python" >> "$GITHUB_ENV"
-          cargo build --locked --release --manifest-path native/Cargo.toml --bin ledfx-receiver
       - name: Optimized paths and matched scalar control
         shell: bash
         working-directory: native
@@ -94,14 +93,9 @@ jobs:
           cargo test --locked --release --lib encoders::tests::benchmark_bulk_packing -- --ignored --exact --nocapture --test-threads=1 | tee vendor-packing-results.log
           cargo test --locked --release --lib artnet::tests::benchmark_short_spans -- --ignored --exact --nocapture --test-threads=1 | tee short-span-results.log
           cargo rustc --locked --release --lib --crate-type rlib -- --emit=asm
-      - name: Short native receiver smoke outside the development host
+      - name: Whole calls against the control and NumPy
         shell: bash
         run: |
-          PYO3_PYTHON="$(uv python find 3.12)"
-          export PYO3_PYTHON
-          cargo build --locked --release --manifest-path native/Cargo.toml --bin ledfx-receiver
-          "$MEASURE_PYTHON" ci/receiver_smoke.py | tee native/receiver-results.log
-          "$MEASURE_PYTHON" ci/structural_smoke.py | tee native/structural-results.log
           "$MEASURE_PYTHON" ci/benchmark_vendor_gather.py | tee native/vendor-gather-results.log
           "$MEASURE_PYTHON" ci/benchmark_whole_call.py --control control-package --candidate candidate-package | tee native/whole-call-results.log
           "$MEASURE_PYTHON" ci/archive_measurement.py --verify
@@ -121,7 +115,5 @@ jobs:
             native/short-span-results.log
             native/vendor-gather-results.log
             native/target/release/deps/_native*.s
-            native/receiver-results.log
-            native/structural-results.log
             native/whole-call-results.log
             measurement-artifacts/

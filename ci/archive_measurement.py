@@ -71,11 +71,6 @@ def main(verify: bool) -> None:
     assert binaries, "missing measured Rust test executable"
     for binary in binaries:
         retain(binary, "rust-tests/" + binary.name)
-    suffix = ".exe" if sys.platform == "win32" else ""
-    retain(
-        root / "native/target/release" / ("ledfx-receiver" + suffix),
-        "receiver/ledfx-receiver" + suffix,
-    )
     source_hashes = {}
     for name in subprocess.check_output(
         ["git", "ls-files"], cwd=root, text=True

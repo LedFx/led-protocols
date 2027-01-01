@@ -1,254 +1,198 @@
-"""Independent executable loopback controls; stdlib only, no sender import.
+"""The recorder keeps what arrives, when it arrived, and how much the system dropped.
 
 Run after cargo build --release --bin ledfx-receiver.
 """
 
 import json
+import signal
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from typing import NamedTuple, TypedDict
 
 BINARY = Path(__file__).resolve().parents[2] / "target/release/ledfx-receiver"
+LINUX = sys.platform == "linux"
 
 
-def packet(protocol: str, identity: int, index: int = 0) -> bytes | bytearray:
-    chunk = 1440 if protocol == "ddp" else 510
-    size = chunk if index == 0 else 3
-    data = bytearray([7] * size)
-    width = min(size, 8)
-    data[:width] = identity.to_bytes(8, "big")[-width:]
-    if protocol == "ddp":
-        return (
-            struct.pack(
-                "!BBBBIH",
-                0x40 if index == 0 else 0x41,
-                identity % 15 + 1,
-                11,
-                1,
-                index * chunk,
-                size,
-            )
-            + data
-        )
-    p = bytearray(638)
-    p[:16] = bytes([0, 16, 0, 0, 65, 83, 67, 45, 69, 49, 46, 49, 55, 0, 0, 0])
-    struct.pack_into("!HI", p, 16, 0x726E, 4)
-    struct.pack_into("!HI", p, 38, 0x7258, 2)
-    p[108] = 100
-    struct.pack_into("!HBBH", p, 109, 63999, (identity - 1) % 256, 0, index + 1)
-    p[115:126] = bytes([0x72, 11, 2, 0xA1, 0, 0, 0, 1, 2, 1, 0])
-    p[126 : 126 + size] = data
-    return p
+class Ready(TypedDict):
+    port: int
+    clock: str
+
+
+class Result(TypedDict):
+    packets: int
+    bytes: int
+    kernel_drops: int | None
+
+
+class Datagram(NamedTuple):
+    nanoseconds: int
+    source: tuple[str, int]
+    destination: tuple[str, int]
+    content: bytes
+
+
+def start(*arguments: str) -> tuple[subprocess.Popen[str], Ready]:
+    process = subprocess.Popen(
+        [str(BINARY), *arguments],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert process.stdout is not None
+    ready: Ready = json.loads(process.stdout.readline())
+    return process, ready
+
+
+def stop(process: subprocess.Popen[str]) -> Result:
+    output, _ = process.communicate("stop\n", timeout=10)
+    assert process.returncode == 0
+    result: Result = json.loads(output)
+    return result
+
+
+def blocks(data: bytes) -> list[tuple[int, bytes]]:
+    """Kind and body of each block of a pcapng file."""
+    found = []
+    while data:
+        kind, size = struct.unpack_from("<II", data)
+        assert size % 4 == 0 and data[size - 4 : size] == data[4:8]
+        found.append((kind, data[8 : size - 4]))
+        data = data[size:]
+    return found
+
+
+def options(data: bytes) -> dict[int, bytes]:
+    found = {}
+    while True:
+        code, size = struct.unpack_from("<HH", data)
+        if code == 0:
+            assert data == bytes(4)
+            return found
+        found[code] = data[4 : 4 + size]
+        data = data[4 + (size + 3 & ~3) :]
+
+
+def datagram(body: bytes) -> Datagram:
+    interface, high, low, captured, original = struct.unpack_from("<IIIII", body)
+    assert interface == 0 and captured == original
+    packet = body[20 : 20 + captured]
+    assert packet[0] == 0x45 and packet[9] == socket.IPPROTO_UDP
+    assert struct.unpack_from("!H", packet, 2) == (captured,)
+    total = sum(struct.unpack("!10H", packet[:20]))
+    assert (total & 0xFFFF) + (total >> 16) == 0xFFFF
+    source, destination, size, _ = struct.unpack_from("!HHHH", packet, 20)
+    assert size == captured - 20
+    return Datagram(
+        high << 32 | low,
+        (socket.inet_ntoa(packet[12:16]), source),
+        (socket.inet_ntoa(packet[16:20]), destination),
+        packet[28:],
+    )
 
 
 class ReceiverTests(unittest.TestCase):
-    def test_stateful_literal_receipts_on_both_backends(self) -> None:
-        for backend in ["portable", "batched"]:
-            for protocol in [
-                "osc-one",
-                "osc-three",
-                "osc-channels",
-                "osc-all",
-                "udp-drgb",
-                "udp-warls",
-                "udp-drgbw",
-                "udp-dnrgb",
-                "udp-raw",
-                "udp-adaptive",
-            ]:
-                with (
-                    self.subTest(protocol=protocol, backend=backend),
-                    tempfile.TemporaryDirectory() as directory,
-                ):
-                    is_osc = protocol.startswith("osc-")
-                    count = 1458 if protocol == "udp-dnrgb" else 6
-                    fixture = Path(directory) / "fixture"
-                    fixture.write_bytes(
-                        struct.pack(">f", 0.5) * 6 if is_osc else bytes([7]) * count
-                    )
-                    receiver = subprocess.Popen(
-                        [str(BINARY), protocol, str(fixture), backend, "32", "1"],
-                        stdin=subprocess.PIPE,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        text=True,
-                    )
-                    try:
-                        assert receiver.stdout is not None
-                        ready = json.loads(receiver.stdout.readline())
-                        if is_osc:
-                            width = (
-                                1
-                                if protocol == "osc-channels"
-                                else 6
-                                if protocol == "osc-all"
-                                else 3
-                            )
-                            tag = {
-                                "osc-one": ",[fff]",
-                                "osc-three": ",fff",
-                                "osc-channels": ",f",
-                                "osc-all": ",[fff][fff]",
-                            }[protocol]
-                            packets = []
-                            for index in range(6 // width):
-                                p = bytearray()
-                                for text in [f"/bench/{index}", tag]:
-                                    p.extend(text.encode())
-                                    p.extend(bytes((-len(p) - 1) % 4 + 1))
-                                p.extend(struct.pack(">f", 1))
-                                p.extend(struct.pack(">f", 0.5) * (width - 1))
-                                packets.append(p)
-                        else:
-                            packets = {
-                                "udp-drgb": [bytes([2, 1, 0, 0, 1, 7, 7, 7])],
-                                "udp-warls": [bytes([1, 1, 0, 0, 0, 1])],
-                                "udp-drgbw": [bytes([3, 1, 0, 0, 1, 0, 7, 7, 7, 0])],
-                                "udp-dnrgb": [
-                                    bytes([4, 1, 0, 0, 0, 0, 1]) + bytes([7]) * 1452,
-                                    bytes([4, 1, 1, 229, 0, 0, 1]),
-                                ],
-                                "udp-raw": [bytes([0, 0, 1, 7, 7, 7])],
-                                "udp-adaptive": [bytes([1, 1, 0, 0, 0, 1])],
-                            }[protocol]
-                        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
-                            for p in reversed(packets):
-                                sender.sendto(p, ("127.0.0.1", ready["port"]))
-                        out, error = receiver.communicate("stop 1\n", timeout=5)
-                        self.assertEqual(receiver.returncode, 0, error)
-                        result = json.loads(out)
-                        self.assertEqual(result["packets"], len(packets))
-                        self.assertEqual(result["complete_frames"], 1)
-                        self.assertEqual(result["invalid_packets"], 0)
-                        self.assertEqual(result["incomplete_frames"], 0)
-                    finally:
-                        if receiver.poll() is None:
-                            receiver.kill()
-                            receiver.communicate()
-
-    def test_e131_mixed_cid_never_completes(self) -> None:
-        for backend in ["portable", "batched"]:
+    def test_it_writes_every_datagram_with_its_sender_and_time(self) -> None:
+        contents = [b"", b"a", b"four", bytes(range(256)) * 5, b"\xff" * 1472]
+        for backend in ("portable", "batched"):
             with (
                 self.subTest(backend=backend),
-                tempfile.TemporaryDirectory() as directory,
+                tempfile.TemporaryDirectory() as folder,
+                socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as one,
+                socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as two,
             ):
-                fixture = Path(directory) / "fixture"
-                fixture.write_bytes(bytes([7] * 513))
-                receiver = subprocess.Popen(
-                    [str(BINARY), "e131", str(fixture), backend, "32", "0"],
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                )
-                try:
-                    assert receiver.stdout is not None
-                    ready = json.loads(receiver.stdout.readline())
-                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
-                        destination = ("127.0.0.1", ready["port"])
-                        first = bytearray(packet("e131", 1, 0))
-                        first[22:38] = bytes([1] * 16)
-                        sender.sendto(first, destination)
-                        second = bytearray(packet("e131", 1, 1))
-                        second[22:38] = bytes([2] * 16)
-                        sender.sendto(second, destination)
-                        # All three control variants use the wrong CID too.
-                        sync = first[:49]
-                        struct.pack_into("!HI", sync, 16, 0x7021, 8)
-                        struct.pack_into("!HI", sync, 38, 0x700B, 1)
-                        struct.pack_into("!H", sync, 45, 63999)
-                        discovery = bytearray(122)
-                        discovery[:44] = sync[:44]
-                        struct.pack_into("!HI", discovery, 16, 0x706A, 8)
-                        struct.pack_into("!HI", discovery, 38, 0x7054, 2)
-                        struct.pack_into("!HI", discovery, 112, 0x700A, 1)
-                        struct.pack_into("!H", discovery, 120, 1)
-                        termination = first.copy()
-                        termination[112] = 0x40
-                        for control in [sync, discovery, termination]:
-                            control[22:38] = bytes([2] * 16)
-                            sender.sendto(control, destination)
-                    out, err = receiver.communicate("stop 1\n", timeout=5)
-                    self.assertEqual(receiver.returncode, 0, err)
-                    result = json.loads(out)
-                    self.assertEqual(result["complete_frames"], 0)
-                    self.assertEqual(result["incomplete_frames"], 1)
-                    self.assertEqual(result["invalid_packets"], 4)
-                    self.assertEqual(result["sync_packets"], 0)
-                finally:
-                    if receiver.poll() is None:
-                        receiver.kill()
-                        receiver.communicate()
+                one.bind(("127.0.0.1", 0))
+                two.bind(("127.0.0.1", 0))
+                file = Path(folder) / "recording.pcapng"
+                process, ready = start("0", backend, str(file))
+                to = ("127.0.0.1", ready["port"])
+                before = time.time_ns()
+                for content in contents:
+                    for sender in (one, two):
+                        sender.sendto(content, to)
+                    time.sleep(0.01)
+                result = stop(process)
+                after = time.time_ns()
 
-    def test_wire_controls_on_both_receive_backends(self) -> None:
-        for backend in ["portable", "batched"]:
-            for protocol in ["ddp", "e131", "opc"]:
-                with (
-                    self.subTest(backend=backend, protocol=protocol),
-                    tempfile.TemporaryDirectory() as directory,
-                ):
-                    count = {"ddp": 1443, "e131": 513, "opc": 12}[protocol]
-                    fixture = Path(directory) / "fixture"
-                    fixture.write_bytes(bytes([7] * count))
-                    receiver = subprocess.Popen(
-                        [
-                            str(BINARY),
-                            protocol,
-                            str(fixture),
-                            backend,
-                            "32",
-                            "1" if protocol == "ddp" else "0",
-                        ],
-                        stdin=subprocess.PIPE,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        text=True,
+                kernel = backend == "batched" and LINUX
+                self.assertEqual(
+                    ready["clock"], "SO_TIMESTAMPNS" if kernel else "program"
+                )
+                size = 2 * sum(map(len, contents))
+                self.assertEqual((result["packets"], result["bytes"]), (10, size))
+
+                (section, head), (interface, about), *rest = blocks(file.read_bytes())
+                self.assertEqual((section, interface), (0x0A0D0D0A, 1))
+                self.assertEqual(head[:8], bytes.fromhex("4d3c2b1a01000000"))
+                self.assertEqual(struct.unpack_from("<H", about), (101,))
+                described = options(about[8:])
+                self.assertEqual(
+                    described[3].decode(), f"time of arrival: {ready['clock']}"
+                )
+                self.assertEqual(described[9], bytes([9]))
+                packets = [datagram(body) for kind, body in rest if kind == 6]
+                for sender in (one, two):
+                    source = sender.getsockname()
+                    self.assertEqual(
+                        [p.content for p in packets if p.source == source], contents
                     )
-                    try:
-                        assert receiver.stdout is not None
-                        ready = json.loads(receiver.stdout.readline())
-                        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
-                            destination = ("127.0.0.1", ready["port"])
-                            sender.sendto(b"bad", destination)
-                            if protocol == "opc":
-                                p = (
-                                    b"\0\0\0\x0c"
-                                    + (1).to_bytes(8, "big")
-                                    + bytes([7] * 4)
-                                )
-                                sender.sendto(p, destination)
-                                sender.sendto(p, destination)
-                            else:
-                                for identity, index in [(1, 1), (1, 0), (1, 0), (2, 0)]:
-                                    sender.sendto(
-                                        packet(protocol, identity, index), destination
-                                    )
-                        out, err = receiver.communicate("stop 3\n", timeout=5)
-                        self.assertEqual(receiver.returncode, 0, err)
-                        result = json.loads(out)
-                        self.assertEqual(result["complete_frames"], 1)
-                        self.assertEqual(result["duplicate_packets"], 1)
-                        self.assertEqual(result["invalid_packets"], 1)
-                        self.assertEqual(
-                            result["incomplete_frames"], int(protocol != "opc")
-                        )
-                        self.assertEqual(
-                            result["unseen_frames"], 2 if protocol == "opc" else 1
-                        )
-                        self.assertEqual(result["wrong_sequence"], 0)
-                        if result["cpu_seconds"] is not None:
-                            self.assertAlmostEqual(
-                                result["cpu_seconds"],
-                                result["cpu_user_seconds"]
-                                + result["cpu_system_seconds"],
-                            )
-                    finally:
-                        if receiver.poll() is None:
-                            receiver.kill()
-                            receiver.communicate()
+                self.assertEqual({packet.destination for packet in packets}, {to})
+                times = [packet.nanoseconds for packet in packets]
+                self.assertEqual(times, sorted(times))
+                self.assertLess(before, times[0])
+                self.assertLess(times[-1], after)
+                # The pauses between the contents are in the times.
+                self.assertGreaterEqual(times[-1] - times[0], 40_000_000)
+                if LINUX:
+                    kind, statistics = rest[-1]
+                    self.assertEqual(kind, 5)
+                    self.assertEqual(options(statistics[12:])[5], bytes(8))
+
+    @unittest.skipUnless(LINUX, "only Linux says what it dropped")
+    def test_it_counts_what_the_system_dropped(self) -> None:
+        for backend in ("portable", "batched"):
+            with (
+                self.subTest(backend=backend),
+                socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender,
+            ):
+                process, ready = start("0", backend)
+                process.send_signal(signal.SIGSTOP)
+                sent = 40_000
+                for _ in range(sent):
+                    sender.sendto(bytes(1000), ("127.0.0.1", ready["port"]))
+                process.send_signal(signal.SIGCONT)
+                result = stop(process)
+                dropped = result["kernel_drops"]
+                assert dropped is not None
+                self.assertGreater(dropped, 0)
+                self.assertEqual(result["packets"] + dropped, sent)
+
+    def test_it_listens_on_the_port_it_is_given(self) -> None:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+            taken = subprocess.run(
+                [str(BINARY), str(port), "batched"],
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertNotEqual(taken.returncode, 0)
+        process, ready = start(str(port), "batched")
+        self.assertEqual(ready["port"], port)
+        stop(process)
+
+    def test_it_ends_with_the_program_that_started_it(self) -> None:
+        process, _ = start("0", "batched")
+        assert process.stdin is not None and process.stdout is not None
+        process.stdin.close()
+        self.assertEqual(process.wait(timeout=10), 0)
+        process.stdout.close()
 
 
 if __name__ == "__main__":

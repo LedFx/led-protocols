@@ -253,17 +253,8 @@ What was found so far:
 
 `validation/` lists the evidence of earlier measurements, and the commit that has it.
 
-### The receiver
+### The recorder
 
-`native/bench/receiver` has `ledfx-receiver`, a program that counts which frames arrive whole. It
-takes only loopback. Its [README](native/bench/receiver/README.md) has the protocols and what the
-numbers mean.
-
-`ledfx-receiver ddp-structural PIXELS portable|batched LOOPBACK_ADDRESS` takes frames of any
-content, and doesn't change them. Write `snapshot` or `stop` to its standard input. Each
-snapshot is a line of JSON with the packets, bytes, pushes, whole and invalid frames so far, the
-seconds since the start, and, where the system has them, the CPU time and the packets that the
-kernel dropped. Take a rate from two snapshots and the time between them. A frame that began before
-the first may end in the second. DDP numbers packets only up to 15, so gaps and incomplete frames
-are counted as events and can't be tied to one frame. `stop` counts a frame that is still open as
-one incomplete event.
+`native/bench/receiver` has `ledfx-receiver`, a program that records what reaches a port of
+127.0.0.1, with the time of each packet, in a file that Wireshark opens. It knows no protocol.
+Its [README](native/bench/receiver/README.md) has how to use it and what the times mean.
