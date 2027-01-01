@@ -1,5 +1,7 @@
 """What lights on a DMX USB Pro show, and what the box answers."""
 
+from itertools import pairwise
+
 import numpy as np
 import pytest
 from colors import DTYPES, ORDERS, WHITES, frame_of, shown
@@ -109,10 +111,9 @@ def test_the_pieces_do_not_matter(data: st.DataObject) -> None:
     stream = noise + b"".join(sent(recording))
     whole, pieces = BOXES[recording.box](), BOXES[recording.box]()
     whole.receive(stream)
-    while stream:
-        size = data.draw(st.integers(1, len(stream)))
-        pieces.receive(stream[:size])
-        stream = stream[size:]
+    cuts = data.draw(st.lists(st.integers(0, len(stream)), max_size=20))
+    for start, end in pairwise([0, *sorted(cuts), len(stream)]):
+        pieces.receive(stream[start:end])
     assert pieces.answers() == whole.answers()
     assert pieces.leds == whole.leds and pieces.refused == whole.refused
 

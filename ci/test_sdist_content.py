@@ -38,5 +38,6 @@ def test_sdist_contains_hue_native_api_typing_and_test_tooling(tmp_path: Path) -
             "ci/build_hue_oracle.py",
             "ci/hue_typing_probe.py",
             "ci/hue_wheel_smoke.py",
+            "tests/conftest.py",
         ):
             assert required in members, required

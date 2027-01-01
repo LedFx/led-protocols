@@ -424,7 +424,7 @@ jobs:
           fi
           "$venv/bin/python" -I "$GITHUB_WORKSPACE/ci/native_wheel_smoke.py"
           "$venv/bin/python" -I "$GITHUB_WORKSPACE/ci/hue_wheel_smoke.py"
-          "$venv/bin/python" -I -m pytest --noconftest "$GITHUB_WORKSPACE/tests" -m "not native_probe" -q -rs
+          "$venv/bin/python" -I -m pytest "$GITHUB_WORKSPACE/tests" -m "not native_probe" -q -rs
           if [[ "$python" == *t ]]; then
             PYTHON_GIL=0 "$venv/bin/python" -I -X gil=0 "$GITHUB_WORKSPACE/ci/native_wheel_smoke.py"
             PYTHON_GIL=0 "$venv/bin/python" -I -X gil=0 "$GITHUB_WORKSPACE/ci/hue_wheel_smoke.py"
@@ -471,7 +471,7 @@ jobs:
           if ($version.EndsWith('t')) { $env:LEDFX_REQUIRE_FREE_THREADING = '1' }
           Invoke-Checked $python -I $smoke
           Invoke-Checked $python -I $hueSmoke
-          Invoke-Checked $python -I -m pytest --noconftest $tests -m 'not native_probe' -q -rs
+          Invoke-Checked $python -I -m pytest $tests -m 'not native_probe' -q -rs
           if ($version.EndsWith('t')) {
             $env:PYTHON_GIL = '0'
             Invoke-Checked $python -I -X gil=0 $smoke
@@ -633,7 +633,7 @@ jobs:
           cd "$RUNNER_TEMP"
           source-venv/bin/python -I source-tests/ci/native_wheel_smoke.py
           source-venv/bin/python -I source-tests/ci/hue_wheel_smoke.py
-          source-venv/bin/python -I -m pytest --noconftest source-tests/tests -m "not native_probe" -q -rs
+          source-venv/bin/python -I -m pytest source-tests/tests -m "not native_probe" -q -rs
 
   # The one check branch protection requires. Every gating job belongs in
   # needs and, unless it always runs, has a plan output of its own name; this

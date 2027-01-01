@@ -63,6 +63,10 @@ Python 3.12 or newer, and are skipped where the system forbids it, as Ubuntu doe
 To run them there, allow it until the next restart:
 `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.
 
+Property tests use [Hypothesis](https://hypothesis.readthedocs.io). `tests/conftest.py` takes
+away its time limits for all of them, since some computers in CI are very slow. So keep an
+example small: bound what a test draws.
+
 `tests/test_docs.py` runs every `python` block of the documentation by itself, with the
 lights' addresses changed to 127.0.0.1. In an example write a light's address as `192.0.2.10`,
 which is reserved for documentation. Another address fails the test.
