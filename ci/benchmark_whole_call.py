@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import importlib
 import json
 import random
 import subprocess
@@ -45,8 +46,16 @@ def digest(path: str | Path) -> str:
 
 
 def worker(package: str) -> None:
-    sys.path.insert(0, str(Path(package).resolve()))
+    folder = Path(package).resolve()
+    sys.path.insert(0, str(folder))
     import numpy as np
+
+    if not (folder / "led_protocols").is_dir():
+        # The pinned control is from before 0.12.0, when the package had this name.
+        for module in ("", "._native", ".encoders", ".packet_senders"):
+            sys.modules[f"led_protocols{module}"] = importlib.import_module(
+                f"ledfx_senders{module}"
+            )
 
     import led_protocols
     from led_protocols import _native, encoders
@@ -56,6 +65,9 @@ def worker(package: str) -> None:
 
     assert led_protocols.__file__ is not None
     package_root = Path(led_protocols.__file__).resolve().parent
+    # The candidate is installed too: without this it could be measured twice.
+    if package_root.parent != folder:
+        raise RuntimeError(f"Measured {package_root}, which is not in {folder}")
     print(
         json.dumps(
             {
@@ -118,7 +130,8 @@ def worker(package: str) -> None:
                 packet_digest = hashlib.sha256()
                 for packet, _address in packets:
                     packet_digest.update(len(packet).to_bytes(4, "big"))
-                    packet_digest.update(packet)
+                    # Without the sequence number: the control always sends 0.
+                    packet_digest.update(packet[:12] + packet[13:])
                 captured_hash = packet_digest.hexdigest()
             finally:
                 capture.close()

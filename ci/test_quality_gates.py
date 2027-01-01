@@ -115,3 +115,25 @@ def test_oracle_builder_reports_linked_openssl(tmp_path: Path) -> None:
     assert metadata["executable"] == str(output)
     assert metadata["build_version"].startswith("OpenSSL 3.")
     assert metadata["runtime_version"].startswith("OpenSSL 3.")
+
+
+@pytest.mark.parametrize("name", ["led_protocols", "ledfx_senders"])
+def test_benchmark_measures_the_package_it_is_given(tmp_path: Path, name: str) -> None:
+    """Also the control, which has the package's former name."""
+    package = tmp_path / name
+    package.mkdir()
+    for module in ("__init__", "_native", "encoders"):
+        (package / f"{module}.py").write_text("")
+    (package / "packet_senders.py").write_text("class ArtNetSender: ...\n")
+    completed = subprocess.run(
+        [sys.executable, "ci/benchmark_whole_call.py", "--worker", str(tmp_path)],
+        cwd=ROOT,
+        input="",
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    loaded = json.loads(completed.stdout)["loaded"]
+    assert {Path(path).resolve().parent for path in loaded} == {package.resolve()}
