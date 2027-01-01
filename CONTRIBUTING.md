@@ -144,8 +144,9 @@ comes from the locked `rtc` crates with `ring` only. The audit's artifact has th
 SHA-256 of each wheel.
 
 The source distribution has the Rust sources, the locked dependencies, the build hook, the
-documentation, the tests with their fixtures, and the CI scripts. CI builds and tests it outside
-a checkout.
+documentation, the tests with their fixtures, and the CI scripts. It leaves out the simulated
+lights under a copyleft license and their tests, which `excludes` in `pyproject.toml` names. CI
+builds and tests it outside a checkout.
 
 Which wheels are built is set in `[tool.cibuildwheel]` in `pyproject.toml`, and on which runner
 in `[[tool.release-ci.targets]]`. cibuildwheel's version is pinned once, in the `wheel-build`

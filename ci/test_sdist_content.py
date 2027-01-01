@@ -1,6 +1,7 @@
 """The source archive must independently build the Hue extension and its gates."""
 
 import os
+import re
 import subprocess
 import tarfile
 from pathlib import Path
@@ -41,3 +42,7 @@ def test_sdist_contains_hue_native_api_typing_and_test_tooling(tmp_path: Path) -
             "tests/conftest.py",
         ):
             assert required in members, required
+        copyleft = re.compile(
+            "tests/(reference/|test_reference_)(adalight|openrgb|wled)"
+        )
+        assert not [name for name in members if copyleft.match(name)]
