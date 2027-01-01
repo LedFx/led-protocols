@@ -247,7 +247,13 @@ platforms where that was measured (x86-64 without Intel macOS, and ARM64). Adali
 `color.rs`, and one copy for RGB. Everything else uses the plain version.
 
 A new kernel needs a portable version, a test that compares the two over many lengths and
-alignments, and a benchmark. Keep it only where it is measured faster.
+alignments, a place among the kernels in `native/fuzz/kernels`, and a benchmark. Keep it only
+where it is measured faster.
+
+`native/fuzz` is a crate of its own. `cargo test` there runs every kernel of your processor
+next to pages that nobody may touch. `cargo +nightly fuzz run -O kernels_color` in `native/`
+does it with AddressSanitizer until it finds something. Without `-O` cargo-fuzz turns debug
+assertions on, which can hide a check that a release build lacks.
 
 ## Benchmarks
 
