@@ -1,4 +1,9 @@
-"""Shared validation for sender setup and encoding."""
+"""What senders and encoders check and convert alike."""
+
+import re
+
+import numpy as np
+from numpy.typing import NDArray
 
 RGB_ORDERS = ("RGB", "RBG", "GRB", "GBR", "BRG", "BGR")
 WHITE_MODES = ("None", "Zero", "Brighter", "Accurate")
@@ -36,3 +41,36 @@ def _integer(value: int, name: str, low: int, high: int) -> None:
         raise TypeError(f"{name} must be an integer")
     if not low <= value <= high:
         raise ValueError(f"{name} must be between {low} and {high}")
+
+
+_UUID = re.compile("[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
+
+
+def _hue_layout(
+    entertainment_id: str, channel_ids: tuple[int, ...], sequence: int
+) -> bytes:
+    """The entertainment area's ID as HueStream carries it, if all three are valid."""
+    if not isinstance(entertainment_id, str) or not _UUID.fullmatch(entertainment_id):
+        raise ValueError("entertainment_id must be an ASCII UUID")
+    _integer(sequence, "sequence", 0, 255)
+    if not isinstance(channel_ids, tuple):
+        raise TypeError("channel_ids must be an immutable tuple")
+    if not 1 <= len(channel_ids) <= 256:
+        raise ValueError("invalid Hue channel count")
+    for channel in channel_ids:
+        _integer(channel, "channel ID", 0, 255)
+    if len(set(channel_ids)) != len(channel_ids):
+        raise ValueError("channel IDs must be unique")
+    return entertainment_id.encode("ascii")
+
+
+def _wrapped(levels: NDArray[np.number | np.bool_]) -> NDArray[np.uint8]:
+    """Finite floats as bytes, as the engines wrap f32 and f64: cut off, modulo 256.
+
+    What does not fit 32 bits becomes 0, which NumPy's own cast leaves undefined. In
+    long double, so that no format loses bits first.
+    """
+    wide = np.asarray(levels, dtype=np.longdouble)
+    fits = (wide >= np.longdouble(-2147483648)) & (wide < np.longdouble(2147483648))
+    whole = np.where(fits, np.trunc(wide), np.longdouble(0))
+    return np.remainder(whole, np.longdouble(256)).astype(np.uint8)

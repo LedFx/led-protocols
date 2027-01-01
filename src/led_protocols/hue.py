@@ -2,10 +2,9 @@
 
 import math
 from ipaddress import IPv4Address, IPv6Address, ip_address
-from uuid import UUID
 
 from led_protocols import _native
-from led_protocols._validation import _integer
+from led_protocols._validation import _hue_layout, _integer
 from led_protocols.encoders import _rgb
 from led_protocols.frames import Frame
 
@@ -41,28 +40,12 @@ class HueSender:
                 " or IPv6Address"
             )
         _integer(port, "port", 1, 65535)
-        _integer(sequence, "sequence", 0, 255)
         for secret in (psk_identity, client_key):
             if not isinstance(secret, bytes):
                 raise TypeError("credentials must be bytes")
             if not 1 <= len(secret) <= 65535:
                 raise ValueError("invalid credential length")
-        if not isinstance(entertainment_id, str) or len(entertainment_id) != 36:
-            raise ValueError("entertainment_id must be an ASCII UUID")
-        try:
-            if str(UUID(entertainment_id)) != entertainment_id.lower():
-                raise ValueError("invalid UUID")
-            identifier = entertainment_id.encode("ascii")
-        except (ValueError, UnicodeError) as exc:
-            raise ValueError("entertainment_id must be an ASCII UUID") from exc
-        if not isinstance(channel_ids, tuple):
-            raise TypeError("channel_ids must be an immutable tuple")
-        if not 1 <= len(channel_ids) <= 256:
-            raise ValueError("invalid Hue channel count")
-        for channel in channel_ids:
-            _integer(channel, "channel ID", 0, 255)
-        if len(set(channel_ids)) != len(channel_ids):
-            raise ValueError("channel IDs must be unique")
+        identifier = _hue_layout(entertainment_id, channel_ids, sequence)
         for timeout in (connect_timeout, send_timeout, close_timeout):
             if isinstance(timeout, bool):
                 raise TypeError("timeout must be numeric")

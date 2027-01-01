@@ -11,7 +11,13 @@ from numpy.typing import NDArray
 
 from led_protocols import _native
 from led_protocols._destination import SocketDestination, socket_destination
-from led_protocols._validation import _color, _integer, _placed_channels, _placement
+from led_protocols._validation import (
+    _color,
+    _integer,
+    _placed_channels,
+    _placement,
+    _wrapped,
+)
 from led_protocols.frames import Frame
 from led_protocols.sharing import check_can_share
 
@@ -109,15 +115,7 @@ def _normalized(frame: Frame, layout: ArtNetLayout) -> tuple[Frame, int]:
                     )
             if not np.isfinite(rgb).all():
                 raise ValueError("nonfinite channel level after RGBW arithmetic")
-            wide = rgb.astype(np.longdouble)
-            valid = (wide >= np.longdouble(-2147483648)) & (
-                wide < np.longdouble(2147483648)
-            )
-            encoded = np.remainder(
-                np.where(valid, np.trunc(wide), np.longdouble(0)),
-                np.longdouble(256),
-            ).astype(np.uint8)
-            return np.ascontiguousarray(encoded), 6
+            return np.ascontiguousarray(_wrapped(rgb)), 6
     if (
         isinstance(frame, np.ndarray)
         and frame.dtype.char in "fd"

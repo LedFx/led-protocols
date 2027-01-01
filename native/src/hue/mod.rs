@@ -26,7 +26,7 @@ const FAILED: u8 = 3;
 const CLOSED: u8 = 4;
 const POLL: Duration = Duration::from_millis(20);
 
-fn error(error: HueError) -> PyErr {
+pub fn error(error: HueError) -> PyErr {
     match error {
         HueError::Configuration(_) => PyValueError::new_err("invalid Hue configuration"),
         HueError::Protocol(_) => PyConnectionError::new_err("Hue DTLS operation failed"),
@@ -58,14 +58,17 @@ fn duration(seconds: f64) -> Result<Duration, HueError> {
     Ok(value)
 }
 
+/// A HueStream message without colors: one of each layout, for the sender and for
+/// `encoders::encode_hue`.
 pub struct HueLayout {
     template: Vec<u8>,
     count: usize,
 }
 
 impl HueLayout {
-    pub fn new(identifier: [u8; 36], ids: Vec<u8>, sequence: u8) -> Result<Self, HueError> {
-        if !(1..=256).contains(&ids.len())
+    pub fn new(identifier: &[u8], ids: &[u8], sequence: u8) -> Result<Self, HueError> {
+        if identifier.len() != 36
+            || !(1..=256).contains(&ids.len())
             || ids.iter().enumerate().any(|(i, id)| ids[..i].contains(id))
             || identifier.iter().enumerate().any(|(i, b)| {
                 if [8, 13, 18, 23].contains(&i) {
@@ -81,17 +84,30 @@ impl HueLayout {
         let mut template = Vec::with_capacity(52 + count * 7);
         template.extend_from_slice(b"HueStream");
         template.extend_from_slice(&[2, 0, sequence, 0, 0, 0, 0]);
-        template.extend_from_slice(&identifier);
+        template.extend_from_slice(identifier);
         for id in ids {
-            template.extend_from_slice(&[id, 0, 0, 0, 0, 0, 0]);
+            template.extend_from_slice(&[*id, 0, 0, 0, 0, 0, 0]);
         }
         Ok(Self { template, count })
     }
 
     pub fn pack(&self, rgb: &[u8]) -> Vec<u8> {
-        let mut output = self.template.clone();
-        encoders::fill_hue_rgb(&mut output, rgb);
-        output
+        let template = self.template.clone();
+        Self { template, ..*self }.into_packet(rgb)
+    }
+
+    /// For a layout of one frame only. Each level goes into both bytes of its channel.
+    pub fn into_packet(mut self, rgb: &[u8]) -> Vec<u8> {
+        for (channel, pixel) in self.template[52..]
+            .as_chunks_mut::<7>()
+            .0
+            .iter_mut()
+            .zip(rgb.as_chunks::<3>().0)
+        {
+            let [r, g, b] = *pixel;
+            channel[1..].copy_from_slice(&[r, r, g, g, b, b]);
+        }
+        self.template
     }
 }
 
@@ -145,10 +161,7 @@ impl HueEngine {
             send_timeout,
             close_timeout,
         )?;
-        let identifier = identifier
-            .try_into()
-            .map_err(|_| HueError::Configuration("invalid Hue layout"))?;
-        let layout = HueLayout::new(identifier, ids.to_vec(), sequence)?;
+        let layout = HueLayout::new(identifier, ids, sequence)?;
         Ok(Self {
             layout,
             config: Mutex::new(Some(config)),
@@ -482,13 +495,13 @@ mod binding_tests {
     #[test]
     fn layout_matches_literal_and_preserves_uppercase() {
         let identifier = *b"12345678-1234-1234-1234-123456789ABC";
-        let layout = HueLayout::new(identifier, vec![7], 254).unwrap();
+        let layout = HueLayout::new(&identifier, &[7], 254).unwrap();
         let mut expected = b"HueStream\x02\0\xfe\0\0\0\0".to_vec();
         expected.extend_from_slice(&identifier);
         expected.extend_from_slice(&[7, 1, 1, 2, 2, 255, 255]);
         assert_eq!(layout.pack(&[1, 2, 255]), expected);
-        assert!(HueLayout::new(identifier, vec![], 0).is_err());
-        assert!(HueLayout::new(identifier, vec![7, 7], 0).is_err());
+        assert!(HueLayout::new(&identifier, &[], 0).is_err());
+        assert!(HueLayout::new(&identifier, &[7, 7], 0).is_err());
     }
 
     #[test]
@@ -601,8 +614,8 @@ mod binding_tests {
         // Larger UDP datagrams can be filtered by local test sandboxes. The
         // Rust-only peer also proves the full encoder bound without a wire cap.
         let layout = HueLayout::new(
-            *b"12345678-1234-1234-1234-123456789abc",
-            (0..=255).collect(),
+            b"12345678-1234-1234-1234-123456789abc",
+            &(0..=255).collect::<Vec<u8>>(),
             0,
         )
         .unwrap();

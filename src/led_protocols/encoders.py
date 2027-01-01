@@ -10,13 +10,12 @@ Callers must not mutate input until encoding returns.
 """
 
 from typing import Literal, cast
-from uuid import UUID
 
 import numpy as np
 from numpy.typing import NDArray
 
 from led_protocols import _native
-from led_protocols._validation import _integer
+from led_protocols._validation import _hue_layout, _integer, _wrapped
 from led_protocols.frames import Frame
 
 Policy = Literal["wrap", "strict", "clip"]
@@ -72,13 +71,7 @@ def _pixels(
     elif policy == "clip":
         frame = np.clip(frame, 0, 255)
     elif dtype.kind == "f":
-        wide = np.asarray(frame, dtype=np.longdouble)
-        valid = (wide >= np.longdouble(-2147483648)) & (
-            wide < np.longdouble(2147483648)
-        )
-        frame = np.remainder(
-            np.where(valid, np.trunc(wide), np.longdouble(0)), np.longdouble(256)
-        )
+        frame = _wrapped(numeric)
     return np.ascontiguousarray(frame, dtype=np.uint8), 0, len(frame)
 
 
@@ -120,22 +113,10 @@ def encode_hue(
     frame: Frame, entertainment_id: str, channel_ids: tuple[int, ...], sequence: int
 ) -> bytes:
     """HueStream v2 bytes for the caller's DTLS session."""
-    if not isinstance(entertainment_id, str) or len(entertainment_id) != 36:
-        raise ValueError("entertainment_id must be an ASCII UUID")
-    try:
-        if str(UUID(entertainment_id)) != entertainment_id.lower():
-            raise ValueError("invalid UUID")
-        identifier = entertainment_id.encode("ascii")
-    except (ValueError, UnicodeError) as exc:
-        raise ValueError("entertainment_id must be an ASCII UUID") from exc
-    _integer(sequence, "sequence", 0, 255)
-    if not isinstance(channel_ids, tuple):
-        raise TypeError("channel_ids must be an immutable tuple")
-    for channel in channel_ids:
-        _integer(channel, "channel ID", 0, 255)
+    identifier = _hue_layout(entertainment_id, channel_ids, sequence)
     data, kind, count = _rgb(frame, 256, "strict")
-    if len(channel_ids) != count or len(set(channel_ids)) != count:
-        raise ValueError("channel IDs must uniquely match RGB pixels")
+    if len(channel_ids) != count:
+        raise ValueError("channel IDs must match RGB pixels")
     return _native.encode_hue(data, kind, count, identifier, channel_ids, sequence)
 
 
