@@ -1,5 +1,14 @@
 # Final OSC numeric selection and ARM evidence
 
+`evidence.tar.gz` is no longer in this folder. Nothing reads it, and the four of them
+had 24 MB. It is in commit
+[`f53d3a5`](https://github.com/LedFx/led-protocols/blob/f53d3a5f40d1d95ea90fa5ac6b43c9ade2b1d23e/validation/task9-final-selection/evidence.tar.gz),
+and `manifest.json` has its SHA-256:
+
+```sh
+git show f53d3a5f40d1d95ea90fa5ac6b43c9ade2b1d23e:validation/task9-final-selection/evidence.tar.gz > evidence.tar.gz
+```
+
 This checkpoint carries measured Linux ARM OSC NEON, the faster Apple compiler
 OSC route, compiler ARM masks, guarded x86 AVX/AVX512 OSC conversion and AVX2 RGB
 masks. No global target-cpu flags or new sender thread are used.

@@ -1,5 +1,14 @@
 # Portable CI corrections: evidence
 
+`evidence.tar.gz` is no longer in this folder. Nothing reads it, and the four of them
+had 24 MB. It is in commit
+[`f53d3a5`](https://github.com/LedFx/led-protocols/blob/f53d3a5f40d1d95ea90fa5ac6b43c9ade2b1d23e/validation/portable-fixes/evidence.tar.gz),
+and `manifest.json` has its SHA-256:
+
+```sh
+git show f53d3a5f40d1d95ea90fa5ac6b43c9ade2b1d23e:validation/portable-fixes/evidence.tar.gz > evidence.tar.gz
+```
+
 Baseline: `b9b4be9f3c9ab20a56118c8cf6af786e5123150b`.
 The original hosted run is recorded in `manifest.json`; its three failed platform
 logs are preserved alongside local checks in `evidence.tar.gz`. The manifest
@@ -10,8 +19,8 @@ The wheels themselves remain local build artifacts, not committed binaries.
 Read without extracting:
 
 ```sh
-tar -tzf validation/portable-fixes/evidence.tar.gz
-tar -xOzf validation/portable-fixes/evidence.tar.gz ledfx-portable-contention-negative.log
+tar -tzf evidence.tar.gz
+tar -xOzf evidence.tar.gz ledfx-portable-contention-negative.log
 ```
 
 All archive entries are bounded flat filenames. To extract, create a fresh
