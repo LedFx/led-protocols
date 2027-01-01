@@ -161,6 +161,29 @@ def test_the_universes_of_e131_change_together() -> None:
         assert levels_of(node) == after
 
 
+def test_a_node_that_is_told_not_to_wait_never_waits() -> None:
+    """Why no packet sets Force_Synchronization, bit 5 of the options.
+
+    With it the node wouldn't freeze when the sync packets stop. But it doesn't wait
+    for them either, so the universes change one by one.
+    """
+    node, sender = SacnNode(600), sacn(600, sync_universe=7962)
+    first, second = frame_of(600, "uint8"), frame_of(600, "uint8", 9)
+    sender.send(first)
+    sender.send(second)
+    packets = sent(sender)
+    assert all(packet[112] == 0 for packet in packets[:4] + packets[5:9])
+    shown = bytes(1800)
+    for frame, start in ((first, 0), (second, 5)):
+        for number, packet in enumerate(packets[start : start + 4]):
+            node.receive(packet[:112] + b"\x20" + packet[113:])
+            size = min(1800, 510 * (number + 1))
+            shown = frame.tobytes()[:size] + shown[size:]
+            assert levels_of(node) == shown
+        node.receive(packets[start + 4])
+        assert levels_of(node) == frame.tobytes()
+
+
 def test_no_frame_of_e131_is_out_of_sequence() -> None:
     node, sender = SacnNode(200), sacn(200)
     for number in range(600):
