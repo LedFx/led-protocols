@@ -65,8 +65,9 @@ program sends them. So does `DmxUsbProEncoder`, which is in `led_protocols`.
 
 The numbers are what the sender takes. Most lights take far fewer.
 
-[Color order, white LEDs and groups](https://github.com/LedFx/led-protocols/blob/main/docs/colors.md) and
-[several lights in the same universes](https://github.com/LedFx/led-protocols/blob/main/docs/shared_universes.md) have pages of their own.
+[Color order, white LEDs and groups](https://github.com/LedFx/led-protocols/blob/main/docs/colors.md),
+[several lights in the same universes](https://github.com/LedFx/led-protocols/blob/main/docs/shared_universes.md) and
+[how packets go out](https://github.com/LedFx/led-protocols/blob/main/docs/sending.md) have pages of their own.
 
 ## Frames and levels
 

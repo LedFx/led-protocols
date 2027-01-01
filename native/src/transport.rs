@@ -37,8 +37,8 @@ pub enum Transport {
 }
 impl Transport {
     /// The mode is "socket", or for tests "capture", which keeps the datagrams, or
-    /// "discard". The backend is "batched", or "portable" for one datagram at a time, as
-    /// every system but Linux sends.
+    /// "discard". The backend is "batched", "segmented", which doesn't spare a receiver on
+    /// this computer, or "portable" for one datagram at a time, as macOS sends.
     pub fn open(
         destinations: Destinations,
         broadcast: bool,
@@ -46,13 +46,20 @@ impl Transport {
         backend: &str,
         batch_size: usize,
     ) -> PyResult<Self> {
-        if !["portable", "batched"].contains(&backend) || !(1..=1024).contains(&batch_size) {
+        if !["portable", "batched", "segmented"].contains(&backend)
+            || !(1..=1024).contains(&batch_size)
+        {
             return Err(PyValueError::new_err("invalid transport settings"));
         }
         match mode {
             "socket" => {
-                let socket = SocketTransport::new(destinations, backend == "batched", batch_size)
+                let socket = SocketTransport::new(destinations, backend != "portable", batch_size)
                     .map_err(os_error)?;
+                #[cfg(any(target_os = "linux", windows))]
+                if let Some(receiver) = socket.receiver.as_ref().filter(|_| backend == "segmented")
+                {
+                    receiver.spares_this_computer.set(false);
+                }
                 if broadcast {
                     socket.set_broadcast(true).map_err(os_error)?;
                 }
@@ -135,6 +142,141 @@ pub enum Destinations {
     ReceiverAndGroups(SocketAddrV4),
 }
 
+/// The most datagrams in one send with segmentation. Linux before 6.9 takes no more.
+#[cfg(any(target_os = "linux", windows))]
+const MAX_SEGMENTS: usize = 64;
+/// The most bytes in one send: what fits in an IPv4 packet after its and UDP's headers.
+#[cfg(any(target_os = "linux", windows))]
+const MAX_SEND: usize = 65_507;
+
+/// How many of these datagrams, from the first on, one send with segmentation carries:
+/// those to the same address with the same size, of which the last may be shorter.
+#[cfg(any(target_os = "linux", windows))]
+fn joined(packets: &[Datagram<'_>]) -> usize {
+    let Some((first, others)) = packets.split_first() else {
+        return 0;
+    };
+    let size = first.bytes.len();
+    let (mut count, mut total) = (1, size);
+    for packet in others.iter().take(MAX_SEGMENTS - 1) {
+        let length = packet.bytes.len();
+        total += length;
+        // An empty datagram would vanish: nothing in a send marks where it was.
+        if length == 0
+            || length > size
+            || total > MAX_SEND
+            || packet.destination != first.destination
+        {
+            break;
+        }
+        count += 1;
+        if length < size {
+            break;
+        }
+    }
+    count
+}
+
+/// Windows' UDP send offload (UDP_SEND_MSG_SIZE): it cuts one send into datagrams of the
+/// size that the socket is set to. The card does it, or else Windows.
+#[cfg(windows)]
+mod windows_segmentation {
+    use std::io;
+    use std::net::UdpSocket;
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock;
+
+    /// Sets the size, or 0 for no segmentation. Fails before Windows 10 version 2004.
+    pub fn cut(socket: &UdpSocket, size: u32) -> io::Result<()> {
+        // SAFETY: the option value is one live u32, and its size is given.
+        let result = unsafe {
+            WinSock::setsockopt(
+                socket.as_raw_socket() as WinSock::SOCKET,
+                WinSock::IPPROTO_UDP,
+                WinSock::UDP_SEND_MSG_SIZE,
+                (&raw const size).cast(),
+                size_of::<u32>() as i32,
+            )
+        };
+        if result == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    /// Whether a send failed because of the segmentation. Nothing went out then.
+    pub fn refused(error: &io::Error) -> bool {
+        matches!(
+            error.raw_os_error(),
+            Some(
+                WinSock::WSAEINVAL
+                    | WinSock::WSAEMSGSIZE
+                    | WinSock::WSAENOPROTOOPT
+                    | WinSock::WSAEOPNOTSUPP
+            )
+        )
+    }
+}
+
+/// Linux's UDP segmentation offload (UDP_SEGMENT): one message with many datagrams of one
+/// size goes through the kernel once, and the card, or else the kernel, cuts it.
+#[cfg(target_os = "linux")]
+mod linux_segmentation {
+    use std::io;
+    use std::mem::{offset_of, size_of};
+    use std::net::UdpSocket;
+    use std::os::fd::AsRawFd;
+
+    /// Whether the kernel knows the option. One before 4.18 doesn't look at it in a
+    /// message, and would send all datagrams as a single one.
+    pub fn known(socket: &UdpSocket) -> bool {
+        let mut size: libc::c_int = 0;
+        let mut length = size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: size and length are live and describe each other.
+        let result = unsafe {
+            libc::getsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_UDP,
+                libc::UDP_SEGMENT,
+                (&raw mut size).cast(),
+                &mut length,
+            )
+        };
+        result == 0
+    }
+
+    /// Whether a send failed because of the segmentation: a card without checksum offload
+    /// or an IPsec route (EIO), or datagrams larger than the MTU (EINVAL, EMSGSIZE). Nothing
+    /// went out then. An ICMP error can be EMSGSIZE too; without segmentation it does no harm.
+    pub fn refused(error: &io::Error) -> bool {
+        matches!(
+            error.raw_os_error(),
+            Some(libc::EIO | libc::EINVAL | libc::EMSGSIZE)
+        )
+    }
+
+    /// The control message that tells the size of the datagrams.
+    #[repr(C)]
+    pub struct Control {
+        header: libc::cmsghdr,
+        size: u16,
+    }
+    impl Control {
+        pub fn new(size: usize) -> Self {
+            // SAFETY: zero is valid for its integers; some C libraries pad the header.
+            let mut header: libc::cmsghdr = unsafe { std::mem::zeroed() };
+            header.cmsg_len = (offset_of!(Self, size) + size_of::<u16>()) as _;
+            header.cmsg_level = libc::SOL_UDP;
+            header.cmsg_type = libc::UDP_SEGMENT;
+            Self {
+                header,
+                size: size as u16,
+            }
+        }
+    }
+}
+
 /// A socket for the one unicast receiver. It connects on its first send, and
 /// again on the next send after a connect fails, so a receiver with no route
 /// yet fails each send, as an unconnected socket did, not the constructor.
@@ -142,6 +284,17 @@ struct ReceiverSocket {
     socket: UdpSocket,
     address: SocketAddrV4,
     connected: Cell<bool>,
+    /// Whether the OS cuts one send into datagrams (segmentation offload). False from the
+    /// first refusal on.
+    #[cfg(any(target_os = "linux", windows))]
+    segmentation: Cell<bool>,
+    /// A program on this computer gets a send with segmentation faster than it can read,
+    /// and its buffer holds only some of a large frame. False only in tests.
+    #[cfg(any(target_os = "linux", windows))]
+    spares_this_computer: Cell<bool>,
+    /// The size that Windows cuts every send into, or 0.
+    #[cfg(windows)]
+    message_size: Cell<u32>,
     /// Whether the sender reads what the receiver answers (`receive`).
     #[cfg(windows)]
     answers_read: Cell<bool>,
@@ -158,6 +311,14 @@ impl ReceiverSocket {
         #[cfg(target_os = "linux")]
         linux_errors::enable(&socket)?;
         Ok(Self {
+            #[cfg(target_os = "linux")]
+            segmentation: Cell::new(linux_segmentation::known(&socket)),
+            #[cfg(windows)]
+            segmentation: Cell::new(windows_segmentation::cut(&socket, 0).is_ok()),
+            #[cfg(any(target_os = "linux", windows))]
+            spares_this_computer: Cell::new(true),
+            #[cfg(windows)]
+            message_size: Cell::new(0),
             socket,
             address,
             connected: Cell::new(false),
@@ -170,12 +331,78 @@ impl ReceiverSocket {
         })
     }
 
-    fn connected(&self) -> io::Result<&UdpSocket> {
+    /// This socket, connected.
+    fn connected(&self) -> io::Result<&Self> {
         if !self.connected.get() {
             self.socket.connect(self.address)?;
+            #[cfg(any(target_os = "linux", windows))]
+            if self.spares_this_computer.get() && self.on_this_computer() {
+                self.segmentation.set(false);
+            }
             self.connected.set(true);
         }
-        Ok(&self.socket)
+        Ok(self)
+    }
+
+    /// Whether the receiver is a program on this computer: one can bind only its own
+    /// addresses.
+    #[cfg(any(target_os = "linux", windows))]
+    fn on_this_computer(&self) -> bool {
+        UdpSocket::bind((*self.address.ip(), 0)).is_ok()
+    }
+
+    /// How many of these datagrams the next send carries, if they go out in a batch.
+    #[cfg(any(target_os = "linux", windows))]
+    fn in_one_send(&self, packets: &[Datagram<'_>]) -> usize {
+        if self.segmentation.get() {
+            joined(packets)
+        } else {
+            packets.len().min(1)
+        }
+    }
+
+    /// Have Windows cut every send from now on, which takes a call only for a new size.
+    #[cfg(windows)]
+    fn cut(&self, size: usize) -> io::Result<()> {
+        let size = size as u32;
+        if self.message_size.get() != size {
+            windows_segmentation::cut(&self.socket, size)?;
+            self.message_size.set(size);
+        }
+        Ok(())
+    }
+
+    /// Send the first of these datagrams, and with segmentation all that go with it.
+    #[cfg(windows)]
+    fn send(&self, packets: &[Datagram<'_>]) -> io::Result<usize> {
+        let first = &packets[0];
+        let packets = &packets[..self.in_one_send(packets)];
+        if packets.len() == 1 {
+            // What an earlier send was cut into would cut a longer datagram too.
+            if first.bytes.len() > self.message_size.get() as usize {
+                self.cut(0)?;
+            }
+            return send_one(Route::Receiver(self), first);
+        }
+        let sent = self.cut(first.bytes.len()).and_then(|()| {
+            let mut buffers = [io::IoSlice::new(&[]); MAX_SEGMENTS];
+            for (buffer, packet) in buffers.iter_mut().zip(packets) {
+                *buffer = io::IoSlice::new(packet.bytes);
+            }
+            socket2::SockRef::from(&self.socket).send_vectored(&buffers[..packets.len()])
+        });
+        let bytes: usize = packets.iter().map(|p| p.bytes.len()).sum();
+        match sent {
+            Ok(sent) if sent == bytes => Ok(packets.len()),
+            Ok(_) => Err(short_write()),
+            Err(error) if windows_segmentation::refused(&error) => {
+                // Nothing went out. The same datagrams go again, each in its own send.
+                self.segmentation.set(false);
+                self.cut(0)?;
+                Err(io::ErrorKind::Interrupted.into())
+            }
+            Err(error) => Err(refused_not_reset(error)),
+        }
     }
 
     /// Take every datagram and every report that is waiting. All reports are
@@ -242,7 +469,7 @@ impl ReceiverSocket {
         }
     }
 
-    /// What one submission of `submitted` datagrams came to. An ICMP error fails
+    /// What one submission of datagrams came to. An ICMP error fails
     /// the next send before its datagram goes out, so that datagram is always
     /// still to send. A report that the receiver is gone fails a batch before
     /// its first datagram; later on, the batch finishes and the next one raises
@@ -252,7 +479,7 @@ impl ReceiverSocket {
     fn settle(
         &self,
         result: io::Result<usize>,
-        submitted: usize,
+        submitted: &[Datagram<'_>],
         batch_started: bool,
     ) -> io::Result<usize> {
         use linux_errors::Reports;
@@ -270,7 +497,7 @@ impl ReceiverSocket {
         match result {
             Ok(sent) => {
                 // sendmmsg stops at an error but does not say which.
-                if sent < submitted
+                if sent < submitted.len()
                     && let Reports::ReceiverGone(error) = linux_errors::read(&self.socket)
                 {
                     self.reported.set(Some(error));
@@ -285,9 +512,12 @@ impl ReceiverSocket {
             {
                 Err(error)
             }
-            // A full device queue dropped the datagram. Without IP_RECVERR Linux
-            // calls that sent, and a late frame is worth no more than a lost one.
-            Err(error) if error.raw_os_error() == Some(libc::ENOBUFS) => Ok(1),
+            // A full device queue dropped the first send, with all its datagrams. Without
+            // IP_RECVERR Linux calls that sent, and a late frame is worth no more than a
+            // lost one.
+            Err(error) if error.raw_os_error() == Some(libc::ENOBUFS) => {
+                Ok(self.in_one_send(submitted))
+            }
             Err(error) => match linux_errors::read(&self.socket) {
                 Reports::ReceiverGone(error) => report(error),
                 Reports::OtherOnly => submit_again(),
@@ -443,14 +673,15 @@ mod linux_errors {
 #[derive(Clone, Copy)]
 enum Route<'a> {
     /// Connected to the receiver: send without an address.
-    Receiver(&'a UdpSocket),
+    Receiver(&'a ReceiverSocket),
     /// Unconnected: send to each datagram's own address.
     Groups(&'a UdpSocket),
 }
 impl<'a> Route<'a> {
     fn socket(self) -> &'a UdpSocket {
         match self {
-            Self::Receiver(socket) | Self::Groups(socket) => socket,
+            Self::Receiver(receiver) => &receiver.socket,
+            Self::Groups(socket) => socket,
         }
     }
 }
@@ -520,10 +751,13 @@ fn open_socket() -> io::Result<UdpSocket> {
     Ok(socket)
 }
 
+/// What one batch tells the kernel: an iovec for each datagram, and the rest for each
+/// send, which carries one or more of them.
 #[cfg(target_os = "linux")]
 struct BatchStorage {
-    addresses: Vec<libc::sockaddr_in>,
     iovecs: Vec<libc::iovec>,
+    addresses: Vec<libc::sockaddr_in>,
+    controls: Vec<linux_segmentation::Control>,
     headers: Vec<libc::mmsghdr>,
 }
 // SAFETY: pointer fields are cleared after each synchronous syscall. Access is
@@ -600,11 +834,14 @@ impl SocketTransport {
             storage: std::cell::RefCell::new(BatchStorage {
                 // SAFETY: all-zero sockaddr/iovec/msghdr have valid scalar and
                 // null pointer representations. Fields are filled before use.
+                iovecs: (0..batch_size)
+                    .map(|_| unsafe { std::mem::zeroed() })
+                    .collect(),
                 addresses: (0..batch_size)
                     .map(|_| unsafe { std::mem::zeroed() })
                     .collect(),
-                iovecs: (0..batch_size)
-                    .map(|_| unsafe { std::mem::zeroed() })
+                controls: (0..batch_size)
+                    .map(|_| linux_segmentation::Control::new(0))
                     .collect(),
                 headers: (0..batch_size)
                     .map(|_| unsafe { std::mem::zeroed() })
@@ -669,40 +906,61 @@ impl SocketTransport {
         use std::os::fd::AsRawFd;
         let mut storage = self.storage.borrow_mut();
         let BatchStorage {
-            addresses,
             iovecs,
+            addresses,
+            controls,
             headers,
         } = &mut *storage;
-        for (i, p) in packets.iter().enumerate() {
-            addresses[i] = libc::sockaddr_in {
-                sin_family: libc::AF_INET as _,
-                sin_port: p.destination.port().to_be(),
-                sin_addr: libc::in_addr {
-                    s_addr: u32::from_ne_bytes(p.destination.ip().octets()),
-                },
-                sin_zero: [0; 8],
+        for (iovec, packet) in iovecs.iter_mut().zip(packets) {
+            *iovec = libc::iovec {
+                iov_base: packet.bytes.as_ptr() as *mut _,
+                iov_len: packet.bytes.len(),
             };
-            iovecs[i] = libc::iovec {
-                iov_base: p.bytes.as_ptr() as *mut _,
-                iov_len: p.bytes.len(),
-            };
+        }
+        let in_one_send = |packets| match route {
+            Route::Receiver(receiver) => receiver.in_one_send(packets),
+            // A multicast group takes one universe. A broadcast reaches this computer's
+            // programs too, which segmentation spares.
+            Route::Groups(_) => 1,
+        };
+        let (mut sends, mut start) = (0, 0);
+        while start < packets.len() {
+            let count = in_one_send(&packets[start..]);
             // SAFETY: null optional pointers and zero scalar fields are valid.
-            headers[i] = unsafe { std::mem::zeroed() };
+            headers[sends] = unsafe { std::mem::zeroed() };
+            let header = &mut headers[sends].msg_hdr;
             // A connected socket sends to its peer: it takes no address.
             if let Route::Groups(_) = route {
-                headers[i].msg_hdr.msg_name = &mut addresses[i] as *mut _ as *mut _;
-                headers[i].msg_hdr.msg_namelen = std::mem::size_of::<libc::sockaddr_in>() as _;
+                let destination = packets[start].destination;
+                addresses[sends] = libc::sockaddr_in {
+                    sin_family: libc::AF_INET as _,
+                    sin_port: destination.port().to_be(),
+                    sin_addr: libc::in_addr {
+                        s_addr: u32::from_ne_bytes(destination.ip().octets()),
+                    },
+                    sin_zero: [0; 8],
+                };
+                header.msg_name = (&raw mut addresses[sends]).cast();
+                header.msg_namelen = std::mem::size_of::<libc::sockaddr_in>() as _;
             }
-            headers[i].msg_hdr.msg_iov = &mut iovecs[i];
-            headers[i].msg_hdr.msg_iovlen = 1;
+            if count > 1 {
+                controls[sends] = linux_segmentation::Control::new(packets[start].bytes.len());
+                header.msg_control = (&raw mut controls[sends]).cast();
+                header.msg_controllen = std::mem::size_of::<linux_segmentation::Control>() as _;
+            }
+            header.msg_iov = iovecs[start..].as_mut_ptr();
+            header.msg_iovlen = count as _;
+            start += count;
+            sends += 1;
         }
-        // SAFETY: headers, addresses, iovecs and borrowed packet bytes are stable
-        // through this synchronous call; kernel only reads borrowed payload bytes.
+        let headers = &mut headers[..sends];
+        // SAFETY: headers, addresses, controls, iovecs and borrowed packet bytes are
+        // stable through this synchronous call; kernel only reads borrowed payload bytes.
         let result = unsafe {
             libc::sendmmsg(
                 route.socket().as_raw_fd(),
                 headers.as_mut_ptr(),
-                packets.len() as _,
+                sends as _,
                 libc::MSG_DONTWAIT,
             )
         };
@@ -712,30 +970,49 @@ impl SocketTransport {
             None
         };
         // Do not retain borrowed payload addresses or self-relative pointers.
-        for i in 0..packets.len() {
-            iovecs[i].iov_base = std::ptr::null_mut();
-            headers[i].msg_hdr.msg_name = std::ptr::null_mut();
-            headers[i].msg_hdr.msg_iov = std::ptr::null_mut();
+        for iovec in &mut iovecs[..packets.len()] {
+            iovec.iov_base = std::ptr::null_mut();
+        }
+        for header in headers.iter_mut() {
+            header.msg_hdr.msg_name = std::ptr::null_mut();
+            header.msg_hdr.msg_control = std::ptr::null_mut();
+            header.msg_hdr.msg_iov = std::ptr::null_mut();
         }
         if let Some(error) = error {
+            if let Route::Receiver(receiver) = route
+                && receiver.in_one_send(packets) > 1
+                && linux_segmentation::refused(&error)
+            {
+                // Nothing went out. The same datagrams go again, each in its own send.
+                receiver.segmentation.set(false);
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             return Err(error);
         }
-        for (i, (h, p)) in headers
-            .iter()
-            .zip(packets)
-            .take(result as usize)
-            .enumerate()
-        {
-            if h.msg_len as usize != p.bytes.len() {
-                return if i > 0 {
-                    Ok(i)
+        let mut sent = 0;
+        for header in headers.iter().take(result as usize) {
+            let end = sent + in_one_send(&packets[sent..]);
+            let bytes: usize = packets[sent..end].iter().map(|p| p.bytes.len()).sum();
+            if header.msg_len as usize != bytes {
+                return if sent > 0 {
+                    Ok(sent)
                 } else {
-                    Err(io::Error::new(io::ErrorKind::WriteZero, "short UDP write"))
+                    Err(short_write())
                 };
             }
+            sent = end;
         }
-        Ok(result as usize)
+        Ok(sent)
     }
+}
+/// Send one datagram in a send of its own.
+fn send_one(route: Route<'_>, packet: &Datagram<'_>) -> io::Result<usize> {
+    let written = match route {
+        Route::Receiver(receiver) => receiver.socket.send(packet.bytes),
+        Route::Groups(socket) => socket.send_to(packet.bytes, packet.destination),
+    }
+    .map_err(refused_not_reset)?;
+    complete_datagram(written, packet.bytes.len())
 }
 impl DatagramTransport for SocketTransport {
     fn send_batch(&mut self, packets: &[Datagram<'_>], deadline: Instant) -> io::Result<usize> {
@@ -762,29 +1039,21 @@ impl DatagramTransport for SocketTransport {
                 self.syscalls.set(self.syscalls.get() + 1);
                 // One submission goes out one socket: stop the run where the
                 // datagrams switch between the receiver and the groups.
-                let first = packets[offset].destination;
-                let route = self.route(first)?;
+                let to_receiver = self.to_receiver(packets[offset].destination);
+                let route = self.route(packets[offset].destination)?;
                 last_socket.set(Some(route.socket()));
                 let run = packets[offset..end]
                     .iter()
-                    .take_while(|p| self.to_receiver(p.destination) == self.to_receiver(first))
+                    .take_while(|p| self.to_receiver(p.destination) == to_receiver)
                     .count();
-                let send_one = || {
-                    let p = &packets[offset];
-                    let written = match route {
-                        Route::Receiver(socket) => socket.send(p.bytes),
-                        Route::Groups(socket) => socket.send_to(p.bytes, p.destination),
-                    }
-                    .map_err(refused_not_reset)?;
-                    complete_datagram(written, p.bytes.len())
-                };
+                let run = &packets[offset..offset + run];
                 #[cfg(target_os = "linux")]
                 {
-                    let (result, submitted) = if self.batched {
-                        let run = &packets[offset..offset + run];
-                        (self.linux_batch(route, run), run.len())
+                    // For a single datagram sendmmsg costs more than a plain send.
+                    let (result, submitted) = if self.batched && run.len() > 1 {
+                        (self.linux_batch(route, run), run)
                     } else {
-                        (send_one(), 1)
+                        (send_one(route, &run[0]), &run[..1])
                     };
                     match (route, &self.receiver) {
                         (Route::Receiver(_), Some(receiver)) => {
@@ -793,11 +1062,13 @@ impl DatagramTransport for SocketTransport {
                         _ => result,
                     }
                 }
-                #[cfg(not(target_os = "linux"))]
-                {
-                    let _ = run;
-                    send_one()
+                #[cfg(windows)]
+                match route {
+                    Route::Receiver(receiver) if self.batched => receiver.send(run),
+                    _ => send_one(route, &run[0]),
                 }
+                #[cfg(not(any(target_os = "linux", windows)))]
+                send_one(route, &run[0])
             },
             |deadline| match last_socket.get() {
                 Some(socket) => self.wait(socket, deadline),
@@ -841,8 +1112,11 @@ fn complete_datagram(written: usize, expected: usize) -> io::Result<usize> {
     if written == expected {
         Ok(1)
     } else {
-        Err(io::Error::new(io::ErrorKind::WriteZero, "short UDP write"))
+        Err(short_write())
     }
+}
+fn short_write() -> io::Error {
+    io::Error::new(io::ErrorKind::WriteZero, "short UDP write")
 }
 /// Shared retry policy, with injectable syscall/readiness/monotonic clock for tests.
 fn drive_batch(

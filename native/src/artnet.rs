@@ -4,7 +4,7 @@ use crate::{
     color::{Color, White},
     destination::SocketDestination,
     original::Original,
-    output::{Output, lock, poisoned},
+    output::{Output, lock, poisoned, with_descriptors},
     transport::{
         Datagram, DatagramTransport, Destinations, FRAME_TIMEOUT, Transport, TransportInfo,
         os_error,
@@ -200,6 +200,14 @@ impl<T: DatagramTransport> State<T> {
     /// Send the packets of the universes that `which` picks, and then an ArtSync if it
     /// is on.
     fn transmit(&mut self, bank: Bank, which: impl Fn(&Universe) -> bool) -> io::Result<()> {
+        with_descriptors!(self.universes.all().len(), |N| self
+            .transmit_chunks::<N>(bank, which))
+    }
+    fn transmit_chunks<const N: usize>(
+        &mut self,
+        bank: Bank,
+        which: impl Fn(&Universe) -> bool,
+    ) -> io::Result<()> {
         let deadline = Instant::now() + FRAME_TIMEOUT;
         let output = &mut self.output;
         let (universes, packets) = self.universes.packets(bank);
@@ -209,13 +217,13 @@ impl<T: DatagramTransport> State<T> {
         let mut picked = false;
         let mut next = 0;
         while next < packets.len() {
-            let mut indices = [0usize; 1024];
-            let mut datagrams: [Datagram<'_>; 1024] = std::array::from_fn(|_| Datagram {
+            let mut indices = [0usize; N];
+            let mut datagrams: [Datagram<'_>; N] = std::array::from_fn(|_| Datagram {
                 bytes: &[],
                 destination: output.destination,
             });
             let mut count = 0;
-            while next < packets.len() && count < 1024 {
+            while next < packets.len() && count < N {
                 if which(&universes[next]) {
                     indices[count] = next;
                     datagrams[count].bytes = &packets[next];

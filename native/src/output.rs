@@ -26,6 +26,33 @@ use std::{
     time::Instant,
 };
 
+/// Evaluates a call with a constant: how many descriptors it puts on the stack for so many
+/// packets. With more than 1024 packets it has to work in chunks. Writing 1024 descriptors
+/// takes a microsecond, which a small frame needn't wait for.
+macro_rules! with_descriptors {
+    ($packets:expr, |$n:ident| $call:expr) => {
+        match $packets {
+            0 | 1 => {
+                const $n: usize = 1;
+                $call
+            }
+            2..=16 => {
+                const $n: usize = 16;
+                $call
+            }
+            17..=128 => {
+                const $n: usize = 128;
+                $call
+            }
+            _ => {
+                const $n: usize = 1024;
+                $call
+            }
+        }
+    };
+}
+pub(crate) use with_descriptors;
+
 /// Wait for an engine's state. Python goes on meanwhile.
 pub fn lock<'a, S>(py: Python<'_>, state: &'a Mutex<S>) -> PyResult<MutexGuard<'a, S>> {
     state.lock_py_attached(py).map_err(poisoned)
@@ -103,13 +130,8 @@ impl<T: DatagramTransport> Output<T> {
         deadline: Instant,
         packets: &[P],
     ) -> io::Result<()> {
-        // Writing 1024 descriptors takes a microsecond: a small frame needn't wait for it.
-        let sent = match packets.len() {
-            0 | 1 => self.send_chunks::<1, P>(deadline, packets),
-            2..=16 => self.send_chunks::<16, P>(deadline, packets),
-            17..=128 => self.send_chunks::<128, P>(deadline, packets),
-            _ => self.send_chunks::<1024, P>(deadline, packets),
-        };
+        let sent = with_descriptors!(packets.len(), |N| self
+            .send_chunks::<N, P>(deadline, packets));
         if sent.is_err() {
             self.counters.errors += 1;
         }

@@ -20,6 +20,10 @@ ring = "=0.17.14"
 bytes = "=1.12.2"
 rtc-shared = { version = "=0.21.4", default-features = false }
 
+# The version that socket2 uses.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
+
 [[bin]]
 name = "ledfx-receiver"
 path = "bench/receiver/main.rs"
