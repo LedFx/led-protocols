@@ -155,6 +155,10 @@ for frame in range(10000):
 during = ticks - before
 done = True
 thread.join()
+# What is left in the queue would keep this namespace for minutes. Each packet that leaves it
+# gets an ICMP answer, which waits there too, and they fill a buffer that the processor has
+# for the answers of all namespaces: then it sends none, and other tests miss them.
+subprocess.run("tc qdisc del dev lo root", shell=True, check=True)
 print(json.dumps({"frames": frame, "error": error, "ticks": during}))
 """
     )
