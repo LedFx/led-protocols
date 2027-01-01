@@ -149,4 +149,5 @@ DDP, OPC, OSC and UDP realtime senders.
 [CONTRIBUTING.md](https://github.com/LedFx/led-protocols/blob/main/CONTRIBUTING.md) has how to build and test it, and how releases are made.
 [CHANGELOG.md](https://github.com/LedFx/led-protocols/blob/main/CHANGELOG.md) has what changed, and
 [PROVENANCE.md](https://github.com/LedFx/led-protocols/blob/main/PROVENANCE.md) where the code comes from. The license is
-[GPL-3.0](https://github.com/LedFx/led-protocols/blob/main/LICENSE.txt).
+[GPL-3.0](https://github.com/LedFx/led-protocols/blob/main/LICENSE.txt). The Rust crates in the
+wheels have [licenses of their own](https://github.com/LedFx/led-protocols/blob/main/LICENSE-THIRD-PARTY.txt).

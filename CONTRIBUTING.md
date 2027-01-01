@@ -63,6 +63,10 @@ Python 3.12 or newer, and are skipped where the system forbids it, as Ubuntu doe
 To run them there, allow it until the next restart:
 `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.
 
+Property tests use [Hypothesis](https://hypothesis.readthedocs.io). `tests/conftest.py` takes
+away its time limits for all of them, since some computers in CI are very slow. So keep an
+example small: bound what a test draws.
+
 `tests/test_docs.py` runs every `python` block of the documentation by itself, with the
 lights' addresses changed to 127.0.0.1. In an example write a light's address as `192.0.2.10`,
 which is reserved for documentation. Another address fails the test.
@@ -140,8 +144,9 @@ comes from the locked `rtc` crates with `ring` only. The audit's artifact has th
 SHA-256 of each wheel.
 
 The source distribution has the Rust sources, the locked dependencies, the build hook, the
-documentation, the tests with their fixtures, and the CI scripts. CI builds and tests it outside
-a checkout.
+documentation, the tests with their fixtures, and the CI scripts. It leaves out the simulated
+lights under a copyleft license and their tests, which `excludes` in `pyproject.toml` names. CI
+builds and tests it outside a checkout.
 
 Which wheels are built is set in `[tool.cibuildwheel]` in `pyproject.toml`, and on which runner
 in `[[tool.release-ci.targets]]`. cibuildwheel's version is pinned once, in the `wheel-build`
@@ -151,6 +156,20 @@ group: change it together with `uv.lock`. PyO3 0.29 doesn't support free-threade
 The oldest macOS for a wheel comes from both Rust and Python: on Intel 10.12 for CPython 3.11,
 10.13 for 3.12 and 3.13, and 10.15 from 3.14 on, and on ARM64 11.0. These are what the build aims
 at. NumPy may need a newer one.
+
+### Licenses of the crates
+
+`LICENSE-THIRD-PARTY.txt` has the licenses of the Rust crates, and of the parts of Rust's standard
+library, that are compiled into a wheel on any platform. It is in every wheel and in the source
+distribution. CI fails if it is not current: when a crate comes or goes, when a license text
+changes, or sometimes with a new version of Rust. Then run
+
+```sh
+mise run licenses                        # or: uv run --no-project --python 3.12 python ci/third_party_licenses.py
+```
+
+and look at what changed: a crate under a new kind of license needs a decision. If a crate is
+published without its license file, take the file from its repository into `ci/licenses/`.
 
 ## Releases
 

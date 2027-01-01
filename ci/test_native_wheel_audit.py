@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+LICENSES = "led_protocols-1.0.dist-info/licenses/LICENSE-THIRD-PARTY.txt"
 
 
 @pytest.mark.parametrize(
@@ -36,10 +37,30 @@ def test_audit_rejects_forbidden_wheel_payload(tmp_path: Path, member: str) -> N
     assert "forbidden wheel member" in result.stderr
 
 
+@pytest.mark.parametrize("text", [None, b"of another build"])
+def test_audit_wants_the_licenses_of_the_crates(
+    tmp_path: Path, text: bytes | None
+) -> None:
+    with zipfile.ZipFile(tmp_path / "example.whl", "w") as archive:
+        archive.writestr("led_protocols/_native.test.so", b"not loaded")
+        if text is not None:
+            archive.writestr(LICENSES, text)
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "ci/audit_native_wheels.py"), str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    assert result.returncode != 0
+    assert "LICENSE-THIRD-PARTY.txt" in result.stderr
+
+
 def test_audit_missing_platform_tool_fails(tmp_path: Path) -> None:
     wheel = tmp_path / "example.whl"
     with zipfile.ZipFile(wheel, "w") as archive:
         archive.writestr("led_protocols/_native.test.so", b"not loaded")
+        archive.write(ROOT / "LICENSE-THIRD-PARTY.txt", LICENSES)
     result = subprocess.run(
         [sys.executable, str(ROOT / "ci/audit_native_wheels.py"), str(tmp_path)],
         env={"PATH": ""},

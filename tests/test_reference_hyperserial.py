@@ -94,7 +94,7 @@ def streams(draw: st.DrawFn) -> list[bytes]:
 
 
 @given(pieces=streams())
-@settings(max_examples=150, deadline=None)
+@settings(max_examples=150)
 def test_the_simulator_does_what_the_firmware_does(
     firmware: tuple[Strip, Path], pieces: list[bytes]
 ) -> None:
@@ -152,7 +152,7 @@ def order_for(board: Board, strip: Strip, chip_order: str) -> str:
     dtype=st.sampled_from(DTYPES),
     first=st.integers(0, 255),
 )
-@settings(max_examples=150, deadline=None)
+@settings(max_examples=150)
 def test_each_strip_shows_the_colors_of_the_frame(
     firmware: tuple[Board, Strip], chip_order: str, pixels: int, dtype: str, first: int
 ) -> None:
