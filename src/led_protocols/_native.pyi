@@ -142,14 +142,16 @@ class StatefulEngine:
         rgb_order: str = "RGB",
         white_mode: str = "None",
     ) -> None: ...
-    def send(self, frame: object, kind: int, now: float) -> bool:
+    def send(self, frame: object, kind: int, now: float | None) -> bool:
         """Send one frame. Returns False when it is suppressed as unchanged.
+
+        now is None for the time of time.monotonic().
 
         Raises ConnectionRefusedError when the receiver's port is closed, and
         OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
         cannot be reached.
         """
-    def send_common(self, frame: object, now: float) -> bool | None: ...
+    def send_common(self, frame: object, now: float | None) -> bool | None: ...
     def close(self) -> None: ...
     @property
     def closed(self) -> bool: ...

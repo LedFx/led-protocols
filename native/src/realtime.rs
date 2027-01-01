@@ -9,7 +9,7 @@ use crate::{
     transport::{DatagramTransport, Transport, TransportInfo, send_error},
 };
 use pyo3::{exceptions::PyValueError, prelude::*};
-use std::{io, sync::Mutex};
+use std::{io, sync::Mutex, time::Instant};
 
 /// WLED on an ESP32 reads at most this much of a realtime datagram and drops the rest.
 const WLED_READS: usize = 1460;
@@ -95,6 +95,12 @@ impl Layout {
     fn packets(&self) -> &[Vec<u8>] {
         match self {
             Self::Osc(l) => &l.packets,
+            Self::Realtime { packets, .. } => packets,
+        }
+    }
+    fn packets_mut(&mut self) -> &mut Vec<Vec<u8>> {
+        match self {
+            Self::Osc(l) => &mut l.packets,
             Self::Realtime { packets, .. } => packets,
         }
     }
@@ -240,9 +246,8 @@ impl<T: DatagramTransport> State<T> {
             .layout
             .pack(&self.bytes, &self.floats, &self.mask, changed);
         self.output.send_frame(self.layout.packets())?;
-        for (out, packet) in self.committed.iter_mut().zip(self.layout.packets()) {
-            out.clone_from(packet)
-        }
+        // pack() writes all that changes, whatever the packets had before.
+        std::mem::swap(&mut self.committed, self.layout.packets_mut());
         std::mem::swap(&mut self.current, &mut self.previous);
         self.initialized = true;
         self.last = Some(now);
@@ -253,13 +258,38 @@ impl<T: DatagramTransport> State<T> {
         Ok(true)
     }
 }
+/// What Python's time.monotonic() says, without a call of it for each frame.
+struct Clock {
+    start: Instant,
+    /// In seconds, at the start.
+    then: f64,
+}
+impl Clock {
+    fn new(py: Python<'_>) -> PyResult<Self> {
+        let then = py.import("time")?.call_method0("monotonic")?.extract()?;
+        let start = Instant::now();
+        Ok(Self { start, then })
+    }
+    fn seconds(&self) -> f64 {
+        self.then + self.start.elapsed().as_secs_f64()
+    }
+}
+
 #[pyclass]
 pub struct StatefulEngine {
     inner: Mutex<State<Transport>>,
     count: usize,
+    clock: Clock,
 }
 impl StatefulEngine {
-    fn send_input(&self, py: Python<'_>, input: Input, kind: u8, now: f64) -> PyResult<bool> {
+    fn send_input(
+        &self,
+        py: Python<'_>,
+        input: Input,
+        kind: u8,
+        now: Option<f64>,
+    ) -> PyResult<bool> {
+        let now = now.unwrap_or_else(|| self.clock.seconds());
         let result = {
             let mut state = lock(py, &self.inner)?;
             state.output.check_open()?;
@@ -277,6 +307,7 @@ impl StatefulEngine {
     #[pyo3(signature=(protocol,pixels,destination,mode_name,paths,timeout,minimise,interval,mode="socket",backend="batched",batch_size=64,override_destination=None,rgb_order="RGB",white_mode="None"))]
     #[allow(clippy::too_many_arguments)]
     fn new(
+        py: Python<'_>,
         protocol: &str,
         pixels: usize,
         destination: SocketDestination,
@@ -310,6 +341,7 @@ impl StatefulEngine {
         let output = Output::open(receiver, mode, backend, batch_size)?;
         Ok(Self {
             count,
+            clock: Clock::new(py)?,
             inner: Mutex::new(State {
                 current: Original::default(),
                 previous: Original::default(),
@@ -331,18 +363,25 @@ impl StatefulEngine {
         })
     }
     /// Send a frame as `Input::common` takes it. None for another: nothing was done.
+    /// Without `now` the time is that of Python's time.monotonic().
     fn send_common(
         &self,
         py: Python<'_>,
         frame: &Bound<'_, PyAny>,
-        now: f64,
+        now: Option<f64>,
     ) -> PyResult<Option<bool>> {
         let Some((input, kind)) = Input::common(frame, self.count, Some(3)) else {
             return Ok(None);
         };
         self.send_input(py, input, kind, now).map(Some)
     }
-    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8, now: f64) -> PyResult<bool> {
+    fn send(
+        &self,
+        py: Python<'_>,
+        frame: &Bound<'_, PyAny>,
+        kind: u8,
+        now: Option<f64>,
+    ) -> PyResult<bool> {
         self.send_input(py, Input::new(frame)?, kind, now)
     }
     fn frame_counters(&self, py: Python<'_>) -> PyResult<(u64, u64, u64)> {

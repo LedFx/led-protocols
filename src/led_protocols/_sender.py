@@ -1,6 +1,5 @@
 """Shared packet and stateful sender implementation details."""
 
-import time
 from ipaddress import IPv4Address, IPv6Address
 from typing import ClassVar, Self, cast
 
@@ -164,8 +163,6 @@ class _StatefulSender:
         may notice only on a later send, so one that succeeds does not prove that the
         receiver is there, and the first after it is back can still raise.
         """
-        if now is None:
-            now = time.monotonic()
         sent = self._engine.send_common(frame, now)
         if sent is None:
             from led_protocols.original import original
