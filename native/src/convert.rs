@@ -56,7 +56,7 @@ impl Level for f64 {
 /// them.
 pub fn to_bytes<L: Level>(levels: &[L], bytes: &mut [u8]) -> Result<(), &'static str> {
     if L::clamp_all(levels, bytes) {
-        return Err("nonfinite channel level");
+        return Err("a level is NaN");
     }
     Ok(())
 }

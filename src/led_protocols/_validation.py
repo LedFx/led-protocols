@@ -69,7 +69,7 @@ def _clamped(levels: NDArray[np.generic]) -> NDArray[np.uint8]:
     """Levels of any type as bytes: cut off, and clamped to 0 to 255."""
     numeric = cast(NDArray[np.number | np.bool_], levels)
     if np.isnan(numeric).any():
-        raise ValueError("nonfinite channel level")
+        raise ValueError("a level is NaN")
     return np.ascontiguousarray(np.clip(numeric, 0, 255), dtype=np.uint8)
 
 

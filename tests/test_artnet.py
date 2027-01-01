@@ -243,7 +243,7 @@ def test_float_boundaries_and_atomic_invalid(dtype: str, white: str) -> None:
     assert decode(s._engine.captures()[0][0])[2].startswith(expected)
     before = s._engine.committed_copy()
     frame[1, 2] = float("nan")
-    with pytest.raises(ValueError, match="nonfinite"):
+    with pytest.raises(ValueError, match="a level is NaN"):
         s.send(frame)
     assert s._engine.committed_copy() == before
     assert len(s._engine.captures()) == 1
@@ -253,7 +253,7 @@ def test_nan_in_a_dropped_group_is_refused() -> None:
     s = sender(3, white_mode="Accurate", pixels_per_device=2)
     frame = np.zeros((3, 3), dtype=np.float32)
     frame[2, 2] = np.nan
-    with pytest.raises(ValueError, match="nonfinite"):
+    with pytest.raises(ValueError, match="a level is NaN"):
         s.send(frame)
     assert not s._engine.captures()
 
@@ -418,7 +418,7 @@ def test_every_invalid_lane_including_vector_tail_rejects_atomically(
     committed = s._engine.committed_copy()
     for channel in range(data.size):
         data.ravel()[channel] = np.nan
-        with pytest.raises(ValueError, match="nonfinite"):
+        with pytest.raises(ValueError, match="a level is NaN"):
             s.send(data)
         data.ravel()[channel] = 1
         assert s._engine.committed_copy() == committed
