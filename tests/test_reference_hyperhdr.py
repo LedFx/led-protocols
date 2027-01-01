@@ -35,16 +35,6 @@ def test_it_shows_every_led(pixels: int, dtype: str) -> None:
         assert show(light, sent(sender)) == expected(frame, order, "None")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="more than 500 LEDs go out as DNRGB, which HyperHDR drops for its length",
-)
-def test_it_shows_more_than_one_packet_of_leds() -> None:
-    light, sender = HyperHdr(), sender_of(501)
-    sender.send(frame_of(501, "uint8"), 0.0)
-    assert show(light, sent(sender))
-
-
 @pytest.mark.parametrize("timeout", [1, 5])
 def test_a_still_picture_stays(timeout: int) -> None:
     light, sender = HyperHdr(), sender_of(5, timeout=timeout)

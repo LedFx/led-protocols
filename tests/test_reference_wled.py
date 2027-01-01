@@ -260,15 +260,19 @@ def test_raw_rgb_lights_every_led(pixels: int) -> None:
     assert show(light, sent(sender)) == shown(frame_of(pixels, "uint8"), "BGR")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="WLED on an ESP32 reads 1460 bytes, 486 LEDs. One packet has up to 500",
-)
-def test_raw_rgb_lights_the_last_leds_of_a_long_strip() -> None:
-    light = Wled(500, port=RAW_PORT)
+def test_wled_reads_486_leds_of_a_raw_rgb_packet() -> None:
+    """HyperHDR shows all 500. WLED on an ESP32 reads only 1460 bytes."""
+    light = Wled(500)
+    before, frame = frame_of(500, "uint8", 9), frame_of(500, "uint8")
+    sender = realtime(500, "DNRGB")
+    sender.send(before, 0.0)
+    assert show(light, sent(sender)) == shown(before)
+
     sender = realtime(500, "RGB (HyperHDR)")
-    sender.send(frame_of(500, "uint8"), 0.0)
-    assert show(light, sent(sender)) == shown(frame_of(500, "uint8"))
+    sender.send(frame, 0.0)
+    for packet in sent(sender):
+        light.receive_at(RAW_PORT, packet)
+    assert light.leds == shown(frame)[:486] + shown(before)[486:]
 
 
 @pytest.mark.parametrize("packet_type", ["DRGB", "DNRGB", "DRGBW", "WARLS"])
