@@ -1,11 +1,13 @@
 //! Native packet engine for the independent led-protocols distribution.
 pub mod artnet;
+mod awa;
 pub mod buffer;
 mod change_mask;
 pub mod color;
 mod convert;
 pub mod ddp;
 mod destination;
+mod dmx_usb_pro;
 mod encoders;
 mod hue;
 mod input;
@@ -23,6 +25,8 @@ mod test_gate;
 pub mod transport;
 mod twinkly;
 pub mod universes;
+mod wiz;
+mod yeelight;
 use crate::buffer::{Levels, NumericPolicy};
 use crate::color::Color;
 use crate::destination::SocketDestination;
@@ -30,7 +34,9 @@ use crate::input::Input;
 use crate::output::lock;
 use crate::pace::Sends;
 use crate::sender::Sender;
-use crate::transport::{Destinations, Transport, TransportInfo, os_error, send_error};
+use crate::transport::{
+    DatagramTransport, Destinations, LetGo, Transport, TransportInfo, os_error, send_error,
+};
 use crate::universes::{Bank, Placement};
 use pyo3::types::PyDict;
 use std::net::SocketAddrV4;
@@ -59,15 +65,21 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<test_gate::TestLockGate>()?;
     module.add_class::<nanoleaf::NanoleafEngine>()?;
     module.add_class::<twinkly::TwinklyEngine>()?;
+    module.add_class::<wiz::WizEngine>()?;
     module.add_class::<lifx::LifxEngine>()?;
+    module.add_class::<dmx_usb_pro::DmxUsbProEngine>()?;
+    module.add_class::<dmx_usb_pro::DmxUsbProEnginePart>()?;
+    module.add_class::<yeelight::YeelightEngine>()?;
     module.add_class::<encoders::RGBGather>()?;
     module.add_class::<hue::HueEngine>()?;
     module.add_function(wrap_pyfunction!(engine_info, module)?)?;
     module.add_function(wrap_pyfunction!(input::common_pixels, module)?)?;
     module.add_function(wrap_pyfunction!(encoders::encode_adalight, module)?)?;
+    module.add_function(wrap_pyfunction!(awa::encode_awa, module)?)?;
     module.add_function(wrap_pyfunction!(encoders::encode_openrgb, module)?)?;
     module.add_function(wrap_pyfunction!(encoders::encode_hue, module)?)?;
     module.add_function(wrap_pyfunction!(encoders::encode_govee, module)?)?;
+    module.add_function(wrap_pyfunction!(encoders::encode_yeelight, module)?)?;
     module.add_function(wrap_pyfunction!(
         encoders::encode_nanoleaf_anim_data,
         module
@@ -96,8 +108,8 @@ pub struct EnginePart {
     count: usize,
 }
 impl Sends for Sender<Transport> {
-    fn transport(&mut self) -> &mut Transport {
-        &mut self.transport
+    fn keep_gil(&mut self, let_go: Option<LetGo>) {
+        self.transport.keep_gil(let_go);
     }
 }
 /// The sockets an E1.31 engine needs. Unicast sends every universe and its

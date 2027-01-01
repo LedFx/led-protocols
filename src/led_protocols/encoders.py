@@ -9,13 +9,21 @@ NanoleafSender does.
 Callers must not mutate input until encoding returns.
 """
 
+from dataclasses import dataclass
 from typing import Literal, cast
 
 import numpy as np
 from numpy.typing import NDArray
 
 from led_protocols import _native
-from led_protocols._validation import _hue_layout, _integer, _wrapped
+from led_protocols._validation import (
+    YeelightMethod,
+    _color,
+    _hue_layout,
+    _integer,
+    _wrapped,
+    _yeelight_method,
+)
 from led_protocols.frames import Frame
 
 Policy = Literal["wrap", "strict", "clip"]
@@ -99,10 +107,56 @@ def _nanoleaf_frame(frame: Frame, panels: int) -> tuple[Frame, int, int]:
 
 def encode_adalight(frame: Frame, color_order: str) -> bytes:
     """Adafruit inclusive u16 count (N-1), checksum and ordered RGB."""
-    if color_order not in ("RGB", "RBG", "GRB", "GBR", "BRG", "BGR"):
-        raise ValueError("invalid RGB order")
+    _color(color_order, "None")
     data, kind, count = _rgb(frame, 65536, "wrap")
     return _native.encode_adalight(data, kind, count, color_order)
+
+
+@dataclass(frozen=True)
+class AwaCalibration:
+    """How an RGBW receiver makes white, each from 0 to 255.
+
+    gain is the strength of the white LEDs. red, green and blue are what one of
+    them at full strength replaces of each color.
+    """
+
+    gain: int
+    red: int
+    green: int
+    blue: int
+
+    def __post_init__(self) -> None:
+        _integer(self.gain, "gain", 0, 255)
+        _integer(self.red, "red", 0, 255)
+        _integer(self.green, "green", 0, 255)
+        _integer(self.blue, "blue", 0, 255)
+
+
+def encode_awa(
+    frame: Frame,
+    color_order: str,
+    *,
+    white_mode: str = "None",
+    calibration: AwaCalibration | None = None,
+) -> bytes:
+    """A frame for a HyperSerial board: Adalight's with three check bytes.
+
+    It takes 1 to 4096 LEDs: the board drops a longer frame without a word, so more
+    raise ValueError here. With a white_mode other than "None" each LED has a fourth
+    level, which only the firmware for SK6812 shows as white. Without it that firmware
+    makes white by itself, as the calibration says from the next frame on.
+    docs/protocols/awa.md has the details.
+    """
+    _color(color_order, white_mode)
+    if calibration is not None and white_mode != "None":
+        raise ValueError("a calibration is for the white that the receiver makes")
+    levels = (
+        None
+        if calibration is None
+        else (calibration.gain, calibration.red, calibration.green, calibration.blue)
+    )
+    data, kind, count = _rgb(frame, 4096, "wrap")
+    return _native.encode_awa(data, kind, count, color_order, white_mode, levels)
 
 
 def encode_openrgb(frame: Frame, device_id: int) -> bytes:
@@ -145,6 +199,31 @@ def encode_nanoleaf_anim_data(
     _nanoleaf_layout(version, panel_ids)
     data, kind, count = _nanoleaf_frame(frame, len(panel_ids))
     return _native.encode_nanoleaf_anim_data(data, kind, count, version, panel_ids)
+
+
+def encode_yeelight(
+    frame: Frame,
+    method: YeelightMethod,
+    message_id: int = 1,
+    *,
+    off_for_black: bool = False,
+) -> bytes:
+    """The command lines that show one pixel, for a Yeelight lamp in music mode.
+
+    The levels and ``method`` are YeelightSender's. The lines do not depend on what the
+    lamp showed before. All have the same ``message_id``. The caller leaves out colors
+    that have not changed.
+
+    Black is the dimmest light, at 1 percent. With ``off_for_black`` it switches the
+    light off, and by what others report a lamp then ends its music mode.
+    """
+    _integer(message_id, "message_id", 1, 2**31 - 1)
+    if type(off_for_black) is not bool:
+        raise TypeError("off_for_black must be bool")
+    data, kind, _ = _rgb(frame, 1, "clip")
+    return _native.encode_yeelight(
+        data, kind, _yeelight_method(method), message_id, off_for_black
+    )
 
 
 class RGBGather:

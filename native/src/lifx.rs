@@ -7,7 +7,7 @@ use crate::{
     input::Input,
     output::{Output, lock},
     pace::{self, Sends},
-    transport::{DatagramTransport, Transport},
+    transport::{DatagramTransport, LetGo, Transport},
 };
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::{
@@ -299,8 +299,8 @@ impl<T: DatagramTransport> State<T> {
 }
 
 impl Sends for State<Transport> {
-    fn transport(&mut self) -> &mut Transport {
-        &mut self.output.transport
+    fn keep_gil(&mut self, let_go: Option<LetGo>) {
+        self.output.transport.keep_gil(let_go);
     }
 }
 

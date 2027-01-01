@@ -9,7 +9,7 @@ use crate::{
     output::{Output, lock, with_descriptors},
     pace::{self, Sends},
     transport::{
-        Datagram, DatagramTransport, Destinations, FRAME_TIMEOUT, Transport, TransportInfo,
+        Datagram, DatagramTransport, Destinations, FRAME_TIMEOUT, LetGo, Transport, TransportInfo,
         os_error,
     },
     universes::{Bank, Placement, Universe, Universes},
@@ -298,8 +298,8 @@ impl<T: DatagramTransport> State<T> {
     }
 }
 impl Sends for State<Transport> {
-    fn transport(&mut self) -> &mut Transport {
-        &mut self.output.transport
+    fn keep_gil(&mut self, let_go: Option<LetGo>) {
+        self.output.transport.keep_gil(let_go);
     }
 }
 

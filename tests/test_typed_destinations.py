@@ -17,6 +17,8 @@ from led_protocols import (
     OSCSender,
     TwinklySender,
     UDPRealtimeSender,
+    WizSender,
+    YeelightSender,
     _native,
 )
 from led_protocols.e131 import ChannelLayout, E131Destinations
@@ -84,6 +86,13 @@ UDP_SENDERS: dict[str, Constructor] = {
         source_pixels=(0,),
         channel_order=(0, 1, 2),
     ),
+    "wiz": lambda destination: WizSender(
+        destination=destination,  # type: ignore[arg-type]
+    ),
+    "yeelight": lambda destination: YeelightSender(
+        destination=destination,  # type: ignore[arg-type]
+        method="set_scene",
+    ),
 }
 
 # The native engines take a socket destination: "address:port" as before, or
@@ -138,6 +147,21 @@ NATIVE_ENGINES: dict[str, Constructor] = {
         1,
         (0,),
         (0, 1, 2),
+        "capture",
+    ),
+    "WizEngine": lambda destination: _native.WizEngine(
+        destination,  # type: ignore[arg-type]
+        None,
+        258,
+        10,
+        False,
+        None,
+        20,
+        "capture",
+    ),
+    "YeelightEngine": lambda destination: _native.YeelightEngine(
+        destination,  # type: ignore[arg-type]
+        "set_scene",
         "capture",
     ),
 }

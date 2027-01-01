@@ -19,6 +19,9 @@ hide in a test that makes the same mistake.
 - **It refuses what the light refuses**, with the reason: a wrong checksum, length or
   order, a packet that is too long, and a signature that is too old.
 - **It keeps to the limits of the light**: how many LEDs, and how often it takes a frame.
+- **Copyleft stays in the repository.** If the light's source is under the GPL, LGPL, EUPL or
+  the like, add the folder and its test to `excludes` in `pyproject.toml`, and to
+  `ci/test_sdist_content.py`. No other test may import them.
 
 ## A folder
 

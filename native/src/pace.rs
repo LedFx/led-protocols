@@ -12,7 +12,7 @@
 //! its connect, TLS and `close`.
 use crate::{
     output::{lock, poisoned},
-    transport::{DatagramTransport, Transport},
+    transport::LetGo,
 };
 use pyo3::prelude::*;
 use std::sync::Mutex;
@@ -37,7 +37,8 @@ pub fn encoding<R: Send>(py: Python<'_>, channels: usize, encode: impl FnOnce() 
 
 /// What an engine has behind its lock.
 pub trait Sends: Send {
-    fn transport(&mut self) -> &mut Transport;
+    /// `DatagramTransport::keep_gil` of its transport, if it has one.
+    fn keep_gil(&mut self, _let_go: Option<LetGo>) {}
 }
 
 /// Convert so many channels and send them, with a state whose lock is held.
@@ -88,9 +89,9 @@ impl<S: Sends> EngineLock<'_, '_, S> {
 
 /// Send while this thread has the GIL. The transport lets it go if that takes longer.
 fn with_gil<S: Sends, R>(state: &mut S, send: impl FnOnce(&mut S) -> R) -> R {
-    state.transport().keep_gil(Some(let_go));
+    state.keep_gil(Some(let_go));
     let result = send(state);
-    state.transport().keep_gil(None);
+    state.keep_gil(None);
     result
 }
 
