@@ -116,7 +116,9 @@ def sketch(tmp_path_factory: pytest.TempPathFactory) -> Path:
         [shim / "main.cpp"],
         tmp_path_factory.mktemp("adalight"),
         include=[shim],
-        options=["-std=c++17"],
+        # As on an Arduino. The sketch counts a char down to below zero, and on ARM
+        # Linux, where a char has no sign, it would never end.
+        options=["-std=c++17", "-fsigned-char"],
     )
 
 
