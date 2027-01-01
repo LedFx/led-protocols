@@ -1,7 +1,7 @@
-"""A light with WLED 16.1.0: DDP, E1.31, Art-Net and UDP realtime.
+"""A light with WLED 16.1.0: DDP, E1.31, Art-Net, UDP realtime and Adalight.
 
-A port of wled00/udp.cpp, e131.cpp and src/dependencies/e131/ESPAsyncE131.cpp, in
-original/ with their license. Each method names the function that it follows.
+A port of wled00/udp.cpp, e131.cpp, wled_serial.cpp and
+src/dependencies/e131/ESPAsyncE131.cpp, in original/ with their license. Each method names the function that it follows.
 """
 
 DDP_PORT = 4048
@@ -9,6 +9,8 @@ SACN_PORT = 5568
 ART_NET_PORT = 6454
 REALTIME_PORT = 21324
 RAW_PORT = 19446
+# Not a number of UDP: the bytes of the serial port.
+SERIAL_PORT = 0
 
 # const.h
 SINGLE_RGB = 1
@@ -19,6 +21,7 @@ MULTIPLE_RGBW = 6
 MODE_UDP = 2
 MODE_RAW = 3
 MODE_E131 = 4
+MODE_ADALIGHT = 5
 MODE_ART_NET = 6
 MODE_DDP = 8
 UNIVERSES = 12
@@ -62,6 +65,7 @@ class Wled:
         self._seen_push = False
         self._sequences = [0] * UNIVERSES
         self._highest = (0, 0)
+        self._serial = bytearray()
         self._buffer = [(0, 0, 0, 0)] * leds
         self._shown = list(self._buffer)
 
@@ -74,7 +78,10 @@ class Wled:
         self.receive_at(self.port, data)
 
     def receive_at(self, port: int, data: bytes) -> None:
-        if port in (DDP_PORT, SACN_PORT, ART_NET_PORT):
+        if port == SERIAL_PORT:
+            self._handle_serial(data)
+            self._loop()
+        elif port in (DDP_PORT, SACN_PORT, ART_NET_PORT):
             self._parse_packet(port, data)
             self._loop()
         else:
@@ -161,6 +168,40 @@ class Wled:
                 break
             self._set_realtime_pixel(led, memory[at : at + channels])
             led += 1
+
+    def _handle_serial(self, data: bytes) -> None:
+        """handleSerial(). Here a header is read at once, there byte by byte."""
+        self._serial += data
+        while self._serial:
+            kind = b"\xc9\xda" if self._serial[0] == 0xC9 else b"Ada"
+            head = bytes(self._serial[: len(kind)])
+            if head != kind[: len(head)]:
+                # It drops the byte that doesn't fit too.
+                fits = next(i for i, byte in enumerate(head) if byte != kind[i])
+                self._refuse(f"serial: {head[: fits + 1]!r}")
+                del self._serial[: fits + 1]
+                continue
+            size = len(kind) + (3 if kind == b"Ada" else 2)
+            if len(self._serial) < size:
+                break
+            high, low = self._serial[len(kind) : len(kind) + 2]
+            if kind == b"Ada":
+                count = 256 * high + low + 1
+                if self._serial[5] != high ^ low ^ 0x55:
+                    self._refuse("serial: checksum")
+                    del self._serial[:size]
+                    continue
+            else:
+                count = 256 * high // 3 + low // 3 or 65536
+            if len(self._serial) < size + 3 * count:
+                break
+            frame = bytes(self._serial[size : size + 3 * count])
+            del self._serial[: size + 3 * count]
+            for led in range(count):
+                self._set_realtime_pixel(led, frame[3 * led : 3 * led + 3])
+            # Only now, so the frame that wakes the light is cleared with the strip.
+            self._realtime_lock(2500, MODE_ADALIGHT)
+            self._show()
 
     def _parse_packet(self, port: int, data: bytes) -> None:
         """ESPAsyncE131::parsePacket()"""

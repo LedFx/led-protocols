@@ -25,6 +25,7 @@ from reference.wled.simulator import (
     RAW_PORT,
     REALTIME_PORT,
     SACN_PORT,
+    SERIAL_PORT,
     SINGLE_DRGB,
     SINGLE_RGB,
     Wled,
@@ -32,6 +33,7 @@ from reference.wled.simulator import (
 
 from led_protocols import ArtNetSender, DDPSender, E131Sender, UDPRealtimeSender
 from led_protocols.e131 import ChannelLayout, E131Destinations
+from led_protocols.encoders import encode_adalight
 
 ORIGINAL = Path(__file__).parent / "reference" / "wled" / "original"
 SHIM = Path(__file__).parent / "reference" / "wled" / "shim"
@@ -560,6 +562,22 @@ def original(tmp_path_factory: pytest.TempPathFactory) -> Path:
     )
 
 
+def compare(
+    program: Path, settings: tuple[int, ...], commands: bytes, lines: list[str]
+) -> None:
+    answer = subprocess.run(
+        [program, *map(str, settings)],
+        input=commands,
+        capture_output=True,
+        check=True,
+        timeout=60,
+    )
+    for at, (mine, theirs) in enumerate(
+        zip(lines, answer.stdout.decode().splitlines(), strict=True)
+    ):
+        assert mine == theirs, f"command {at}"
+
+
 @pytest.mark.parametrize("seed", range(40))
 def test_the_simulator_does_what_wled_does(original: Path, seed: int) -> None:
     chance = random.Random(seed)
@@ -594,14 +612,35 @@ def test_the_simulator_does_what_wled_does(original: Path, seed: int) -> None:
             light.wait(pause / 1000)
             lines.append(line(light))
     settings = (leds, dmx_mode, address, universe, int(skip), priority)
-    answer = subprocess.run(
-        [original, *map(str, settings)],
-        input=bytes(commands),
-        capture_output=True,
-        check=True,
-        timeout=60,
-    )
-    for at, (mine, theirs) in enumerate(
-        zip(lines, answer.stdout.decode().splitlines(), strict=True)
-    ):
-        assert mine == theirs, f"command {at}"
+    compare(original, settings, bytes(commands), lines)
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_the_simulator_reads_adalight_as_wled_does(original: Path, seed: int) -> None:
+    chance = random.Random(seed)
+    light = Wled(100, port=SERIAL_PORT)
+    commands = bytearray()
+    lines: list[str] = []
+    for number in range(60):
+        # Behind a broken header WLED reads the rest as commands. None of these is one.
+        frame = frame_of(chance.choice((1, 2, 39, 90, 100, 101)), "uint8", number)
+        levels = bytes(level % 64 for level in frame.tobytes())
+        data = bytearray(encode_adalight(levels, "RGB"))
+        if chance.random() < 0.2:
+            size = len(data) - 6
+            data[:6] = bytes([0xC9, 0xDA, size >> 8, size % 256])  # TPM2
+        if chance.random() < 0.3:
+            # Small counts only, or the rest would be one frame.
+            data[chance.choice((0, 1, 2, 4, 5))] = chance.choice((1, 65, 97, 100))
+        if chance.random() < 0.3:
+            data += bytes(chance.choices(b"Adax\0\1\xc9\xff", k=chance.randrange(9)))
+        cut = chance.randrange(len(data))
+        for piece in (data[:cut], data[cut:]):
+            commands += b"S" + struct.pack("<H", len(piece)) + piece
+            light.receive(bytes(piece))
+            lines.append(line(light))
+        pause = chance.choice((0, 0, 0, 20, 2499, 2501))
+        commands += b"W" + struct.pack("<I", pause)
+        light.wait(pause / 1000)
+        lines.append(line(light))
+    compare(original, (100, MULTIPLE_RGB, 1, 1, 0, 0), bytes(commands), lines)
