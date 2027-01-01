@@ -58,8 +58,8 @@ Licenses of the software in led-protocols' wheels
 
 The compiled part of a wheel, led_protocols/_native, contains the Rust crates and
 the parts of Rust's standard library that are listed here. Each is under its own
-license. The texts follow the lists. led-protocols' own license is in a file of its
-own.
+license. The texts follow the lists. led-protocols' own are in LICENSE-MIT and
+LICENSE-APACHE.
 
 ci/third_party_licenses.py writes this file. Don't edit it.
 """
