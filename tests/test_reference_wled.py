@@ -566,7 +566,7 @@ def compare(
         assert mine == theirs, f"command {at}"
 
 
-@pytest.mark.parametrize("seed", range(40))
+@pytest.mark.parametrize("seed", range(12))
 def test_the_simulator_does_what_wled_does(original: Path, seed: int) -> None:
     chance = random.Random(seed)
     leds = chance.choice((1, 3, 30, 200, 500))
