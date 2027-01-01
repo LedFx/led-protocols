@@ -196,7 +196,7 @@ def test_nan_is_no_level_and_sends_nothing(name: str, dtype: str) -> None:
     sender = osc() if name == "osc" else SENDERS[name]()
     frame = np.full((2, 3), INFINITY, dtype)
     frame[1, 1] = np.nan
-    with pytest.raises(ValueError, match="nonfinite channel level"):
+    with pytest.raises(ValueError, match="a level is NaN"):
         sender.send(frame)
     assert sent(sender) == []
 
@@ -206,7 +206,7 @@ def test_nan_is_no_level_and_sends_nothing(name: str, dtype: str) -> None:
 def test_nan_is_no_level_for_an_encoder(name: str, dtype: str) -> None:
     frame = np.full((2, 3), INFINITY, dtype)
     frame[1, 1] = np.nan
-    with pytest.raises(ValueError, match="nonfinite channel level"):
+    with pytest.raises(ValueError, match="a level is NaN"):
         ENCODERS[name](frame)
 
 

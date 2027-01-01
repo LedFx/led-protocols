@@ -67,7 +67,7 @@ impl Frame {
         macro_rules! floating {
             ($levels:ident, $transform:path) => {{
                 if self.input.$levels.iter().any(|level| level.is_nan()) {
-                    return Err("nonfinite channel level");
+                    return Err("a level is NaN");
                 }
                 $transform(&self.input.$levels, &mut self.$levels, order, white);
                 // NaN is now infinite light less infinite white: 0, as the kernel writes.
