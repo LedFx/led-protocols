@@ -1,8 +1,8 @@
 # led-protocols
 
 Sends LED frames from Python to lights on the network: to WLED, sACN and Art-Net
-controllers, Hue, LIFX, Nanoleaf and Twinkly, and as OSC or Open Pixel Control. It also makes
-the bytes for Adalight, Govee and OpenRGB. You give it the red, green and blue of every LED,
+controllers, Hue, LIFX, Nanoleaf, Twinkly and WiZ, and as OSC or Open Pixel Control. It also
+makes the bytes for Adalight, Govee and OpenRGB. You give it the red, green and blue of every LED,
 and it makes the packets and sends them.
 
 The work is done in Rust, without Python's global lock. NumPy is the only dependency. The
@@ -58,6 +58,7 @@ program sends them.
 | [OSC](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/osc.md) | `OSCSender` | Programs that take OSC | 1,000,000 |
 | [Twinkly](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/twinkly.md) | `TwinklySender` | Twinkly | 76,800 RGB, 57,600 RGBW |
 | [UDP realtime](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/udp_realtime.md) | `UDPRealtimeSender` | WLED, HyperHDR | 65,536 |
+| [WiZ](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/wiz.md) | `WizSender` | WiZ lamps and strips with color, not yet tested on a real one | 1 color, or 12 runs of segments |
 | [The SDK of a maker](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/rgb_gather.md) | `RGBGather` | Lights with a library of their own | 1,000,000 |
 
 The numbers are what the sender takes. Most lights take far fewer.
