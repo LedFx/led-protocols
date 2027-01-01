@@ -293,6 +293,33 @@ class LifxEngine:
     def captures(self) -> list[tuple[bytes, str]]: ...
     def _test_hold_lock(self, gate: _TestLockGate) -> None: ...
 
+class WizEngine:
+    def __init__(
+        self,
+        destination: SocketDestination,
+        run_widths: tuple[int, ...] | None,
+        scene: int,
+        min_dimming: int,
+        off_for_black: bool,
+        key: bytes | None,
+        frames_per_second: int,
+        mode: str = "socket",
+    ) -> None: ...
+    def send(self, frame: object, kind: int) -> bool:
+        """Send one frame, or return False if it is too soon or nothing changed.
+
+        Raises ConnectionRefusedError when the receiver's port is closed, and
+        OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
+        cannot be reached.
+        """
+    def close(self) -> None: ...
+    @property
+    def closed(self) -> bool: ...
+    @property
+    def refusal(self) -> int | None: ...
+    def captures(self) -> list[tuple[bytes, str]]: ...
+    def _test_hold_lock(self, gate: _TestLockGate) -> None: ...
+
 class RGBGather:
     def __init__(self, indices: tuple[int, ...]) -> None: ...
     def encode(self, frame: object, kind: int) -> bytes: ...

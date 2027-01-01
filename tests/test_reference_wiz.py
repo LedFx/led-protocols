@@ -1,18 +1,27 @@
 """What a WiZ lamp shows and answers."""
 
 import json
+import time
+from itertools import permutations, product
 from pathlib import Path
 
+import numpy as np
 import pytest
+from colors import DTYPES, frame_of, sent, shown
+from hypothesis import given
+from hypothesis import strategies as st
 from reference.light import Light
 from reference.wiz.simulator import (
     INVALID_PARAMS,
     METHOD_NOT_FOUND,
     PARSE_ERROR,
     SECURITY_ERROR,
+    Color,
     WizLamp,
     compact,
 )
+
+from led_protocols import Frame, WizSender
 
 RECORDING = json.loads(
     (Path(__file__).parent / "reference/wiz/pywizlight.json").read_text("utf-8")
@@ -21,7 +30,9 @@ RECORDING = json.loads(
 KEY = bytes(range(0, 256, 17))
 NOW: int = RECORDING["now"]
 RED = (255, 0, 0)
-DARK = (0, 0, 0)
+DARK: Color = (0, 0, 0)
+levels = st.integers(0, 255)
+rgb = st.tuples(levels, levels, levels)
 
 
 def set_pilot(params: object) -> bytes:
@@ -191,3 +202,165 @@ def test_firmware_1_39_1_hangs_after_an_off() -> None:
     lamp.receive(set_pilot({"r": 255, "g": 0, "b": 0}))
     assert len(lamp.answers) == 1
     assert lamp.leds == [DARK]
+
+
+def packet(
+    frame: Frame,
+    *,
+    run_widths: tuple[int, ...] | None = None,
+    min_dimming: int = 10,
+    off_for_black: bool = False,
+    key: bytes | None = None,
+) -> bytes:
+    """What a new sender makes of one frame."""
+    sender = WizSender._test_sender(
+        run_widths=run_widths,
+        min_dimming=min_dimming,
+        off_for_black=off_for_black,
+        key=key,
+    )
+    assert sender.send(frame)
+    [data] = sent(sender)
+    return data
+
+
+def leds_of(data: bytes, lamp: WizLamp) -> list[tuple[int, ...]]:
+    lamp.receive(data)
+    assert lamp.refused == []
+    assert lamp.whites == (0, 0)
+    return lamp.leds
+
+
+@pytest.mark.parametrize("min_dimming", [1, 10])
+def test_a_lamp_shows_every_level_exactly(min_dimming: int) -> None:
+    for level, lit in product(range(256), product([False, True], repeat=3)):
+        color = tuple(level if on else 0 for on in lit)
+        if any(color):
+            data = packet(bytes(color), min_dimming=min_dimming)
+            assert leds_of(data, WizLamp(min_dimming=min_dimming)) == [color]
+
+
+@pytest.mark.parametrize("color", list(permutations((200, 100, 50))))
+def test_no_channel_changes_its_place(color: Color) -> None:
+    assert leds_of(packet(bytes(color)), WizLamp()) == [color]
+    runs = packet(bytes(color * 2), run_widths=(1, 2))
+    assert leds_of(runs, WizLamp(segments=3)) == [color] * 3
+
+
+@given(
+    runs=st.lists(st.tuples(rgb, st.integers(1, 255)), min_size=1, max_size=12),
+    segments=st.integers(1, 400),
+    is_signed=st.booleans(),
+)
+def test_runs_cover_their_segments_and_the_rest_stays_dark(
+    runs: list[tuple[Color, int]], segments: int, is_signed: bool
+) -> None:
+    key = KEY if is_signed else None
+    data = packet(
+        bytes(level for color, _ in runs for level in color),
+        run_widths=tuple(width for _, width in runs),
+        key=key,
+    )
+    expected = [color for color, width in runs for _ in range(width)]
+    expected += [DARK] * segments
+    assert leds_of(data, WizLamp(segments=segments, key=key)) == expected[:segments]
+    # One datagram that no network cuts in pieces.
+    assert len(data) <= 1200
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("runs", range(1, 13))
+def test_a_lamp_shows_every_run(runs: int, dtype: str) -> None:
+    lamp = WizLamp(segments=runs)
+    for number in range(3):
+        frame = frame_of(runs, dtype, number)
+        data = packet(frame, run_widths=(1,) * runs)
+        assert leds_of(data, lamp) == [led[:3] for led in shown(frame)]
+
+
+@pytest.mark.parametrize("dtype", [name for name in DTYPES if name != "uint8"])
+def test_levels_outside_a_byte_are_clamped(dtype: str) -> None:
+    frame = np.array([[-7, 300, 12]]).astype(dtype)
+    assert leds_of(packet(frame), WizLamp()) == [(0, 255, 12)]
+
+
+def test_a_strided_frame_is_sent_as_it_reads() -> None:
+    frame = np.arange(1, 25, dtype=np.uint8).reshape(8, 3)[::-2]
+    data = packet(frame, run_widths=(1,) * 4)
+    assert leds_of(data, WizLamp(segments=4)) == [led[:3] for led in shown(frame)]
+
+
+def test_black_is_the_least_light_of_a_lamp_that_must_stay_on() -> None:
+    lamp = WizLamp(hangs_after_off=True)
+    lamp.receive(packet(bytes([255, 0, 0])))
+    black = packet(bytes(3))
+    assert json.loads(black)["params"]["state"] is True
+    assert leds_of(black, lamp) == [DARK]  # a tenth of level 1
+    assert leds_of(packet(bytes([0, 255, 0])), lamp) == [(0, 255, 0)]
+
+
+def test_black_switches_a_lamp_off_if_that_is_allowed() -> None:
+    lamp = WizLamp()
+    lamp.receive(packet(bytes([255, 0, 0])))
+    black = packet(bytes(3), off_for_black=True)
+    assert json.loads(black)["params"] == {"state": False}
+    assert leds_of(black, lamp) == [DARK]
+    assert leds_of(packet(bytes([0, 9, 0]), off_for_black=True), lamp) == [(0, 9, 0)]
+
+
+def test_black_runs_never_switch_a_lamp_off() -> None:
+    lamp = WizLamp(segments=2, hangs_after_off=True)
+    for frame in (bytes(6), bytes([0, 0, 0, 1, 2, 3])):
+        data = packet(frame, run_widths=(1, 1), off_for_black=True)
+        assert leds_of(data, lamp) == [tuple(frame[:3]), tuple(frame[3:])]
+
+
+@given(color=rgb, run_widths=st.sampled_from([None, (3,), (1,) * 12]))
+def test_a_signature_fits_the_params_however_a_lamp_reads_them(
+    color: Color, run_widths: tuple[int, ...] | None
+) -> None:
+    """The simulated lamp takes a signature only if it fits the text as it came and
+    also the values as any JSON library writes them."""
+    frame = bytes(color * (len(run_widths) if run_widths else 1))
+    lamp = WizLamp(segments=12 if run_widths else None, key=KEY)
+    data = packet(frame, run_widths=run_widths, key=KEY)
+    leds_of(data, lamp)
+    assert data.decode() == compact(json.loads(data))
+
+
+def test_another_key_an_old_signature_and_none_are_refused() -> None:
+    red = bytes([255, 0, 0])
+    signed = packet(red, key=KEY)
+    signed_at = json.loads(signed)["params"]["sigTs"]
+    assert abs(signed_at - time.time()) < 5
+    for data, now in [
+        (packet(red, key=bytes(16)), signed_at),
+        (signed, signed_at + 60),
+        (packet(red), signed_at),
+    ]:
+        lamp = WizLamp(key=KEY, now=lambda now=now: now)
+        lamp.receive(data)
+        assert len(lamp.refused) == 1
+        assert lamp.leds == [DARK]
+
+
+def test_a_lamp_that_asks_for_no_signature_takes_one() -> None:
+    assert leds_of(packet(bytes([1, 2, 3]), key=KEY), WizLamp()) == [(1, 2, 3)]
+
+
+@given(data=st.data(), is_signed=st.booleans())
+def test_a_broken_request_never_shows_something_else(
+    data: st.DataObject, is_signed: bool
+) -> None:
+    """Checked against the lamp's rules: a signed one shows the picture or nothing."""
+    key = KEY if is_signed else None
+    good = packet(bytes([200, 100, 50, 1, 2, 3]), run_widths=(1, 1), key=key)
+    cut = data.draw(st.integers(0, len(good) - 1))
+    lamp = WizLamp(segments=2, key=key)
+    lamp.receive(good[:cut])
+    assert lamp.leds == [DARK] * 2
+    if is_signed:
+        changed = bytearray(good)
+        changed[cut] ^= data.draw(st.integers(1, 255))
+        lamp.receive(bytes(changed))
+        assert lamp.leds in ([DARK] * 2, [(200, 100, 50), (1, 2, 3)])
