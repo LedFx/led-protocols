@@ -30,7 +30,9 @@ uv run --frozen --only-group dev ruff format --check .
 uv build
 ```
 
-Run `setup` again after a change in `native/`. Release builds hold no debug information: a
+After a change in `native/` build again with
+`mise run setup --reinstall-package led-protocols`, or the same option for `uv sync`. `setup`
+alone keeps the old extension. Release builds hold no debug information: a
 panic still names its source line, but a native backtrace has function names only. For its
 lines build with `CARGO_PROFILE_RELEASE_DEBUG=1`.
 
