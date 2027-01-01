@@ -25,6 +25,10 @@ pub trait DatagramTransport: Send {
         Ok(())
     }
     fn close(&mut self);
+    /// Whether a send may have to wait, so that deadlines count.
+    fn can_wait(&self) -> bool {
+        true
+    }
 }
 
 /// Backend, batch size, submissions to the OS, and waits until it took more.
@@ -125,6 +129,12 @@ impl DatagramTransport for Transport {
         match self {
             Self::Socket(socket) => socket.close(),
             Self::Memory(memory) => memory.close(),
+        }
+    }
+    fn can_wait(&self) -> bool {
+        match self {
+            Self::Socket(socket) => socket.can_wait(),
+            Self::Memory(memory) => memory.can_wait(),
         }
     }
 }
@@ -1106,6 +1116,9 @@ impl DatagramTransport for MemoryTransport {
         Ok(packets.len())
     }
     fn close(&mut self) {}
+    fn can_wait(&self) -> bool {
+        false
+    }
 }
 
 fn complete_datagram(written: usize, expected: usize) -> io::Result<usize> {

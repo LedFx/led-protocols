@@ -28,6 +28,15 @@ fn sync_destination(receiver: Option<SocketAddrV4>, sync: &[u8]) -> SocketAddrV4
         SocketAddrV4::new(Ipv4Addr::new(239, 255, high, low), E131_PORT)
     })
 }
+/// Whether a deadline is over. Never in memory, where nothing waits: a test on a computer
+/// that stands still for a moment must not lose its frame.
+fn late(
+    transport: &impl DatagramTransport,
+    clock: impl Fn() -> Instant,
+    deadline: Instant,
+) -> bool {
+    transport.can_wait() && clock() >= deadline
+}
 pub struct Sender<T: DatagramTransport> {
     pub universes: Universes,
     pub transport: T,
@@ -142,7 +151,7 @@ impl<T: DatagramTransport> Sender<T> {
             }
             let mut offset = 0;
             while offset < count {
-                if (self.native_clock)() >= deadline {
+                if late(&self.transport, &self.native_clock, deadline) {
                     self.counters.errors += 1;
                     return Err(io::Error::new(io::ErrorKind::TimedOut, "sender deadline"));
                 }
@@ -189,7 +198,7 @@ impl<T: DatagramTransport> Sender<T> {
         }
     }
     fn send_sync(&mut self, deadline: Instant) -> io::Result<()> {
-        if (self.native_clock)() >= deadline {
+        if late(&self.transport, &self.native_clock, deadline) {
             self.counters.errors += 1;
             return Err(io::Error::new(io::ErrorKind::TimedOut, "sync deadline"));
         }
@@ -243,7 +252,7 @@ impl<T: DatagramTransport> Sender<T> {
         let packets = &storage[..self.discovery.len()];
         let mut offset = 0;
         while offset < packets.len() {
-            if (self.native_clock)() >= deadline {
+            if late(&self.transport, &self.native_clock, deadline) {
                 self.counters.errors += 1;
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
@@ -348,7 +357,7 @@ impl<T: DatagramTransport> Sender<T> {
             return result;
         }
         for _ in 0..3 {
-            if (self.native_clock)() >= deadline {
+            if late(&self.transport, &self.native_clock, deadline) {
                 let late = io::Error::new(io::ErrorKind::TimedOut, "shutdown deadline");
                 result = result.and(Err(late));
                 break;
