@@ -1,126 +1,225 @@
-"""Shared packet and stateful sender implementation details."""
+"""What senders have in common: their class, and how the stateful ones work."""
 
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv6Address
-from typing import ClassVar, Self
+from typing import TYPE_CHECKING, ClassVar, Literal, Protocol, Self, TypeAlias
 
 import numpy as np
 
 from led_protocols import _native
 from led_protocols._destination import SocketDestination, socket_destination
-from led_protocols._validation import _color, _integer, _levels
+from led_protocols._validation import _choice, _color, _integer, _levels
 from led_protocols.frames import Frame
 
+Host: TypeAlias = str | IPv4Address
+ColorOrder = Literal["RGB", "RBG", "GRB", "GBR", "BRG", "BGR"]
+WhiteMode = Literal["zero", "brighter", "accurate", "given"]
 
-def _normalize(frame: Frame, count: int, opc: bool) -> Frame:
-    if isinstance(frame, (bytes, bytearray, memoryview)):
-        view = memoryview(frame)
-        if not view.c_contiguous or view.format != "B" or view.nbytes != count:
-            raise ValueError(
-                "frame must contain the configured number of unsigned bytes"
+
+@dataclass(frozen=True)
+class Wire:
+    """For tests: what senders do with their datagrams, and the time they go by.
+
+    mode is "socket", "capture", which keeps the datagrams, or "discard". receiver is an
+    address of this computer that gets them in place of the host. clock gives seconds.
+    """
+
+    mode: str = "socket"
+    backend: str = "batched"
+    batch_size: int = 64
+    receiver: SocketDestination | None = None
+    clock: Callable[[], float] | None = None
+
+
+_NETWORK = Wire()
+_wire: ContextVar[Wire] = ContextVar("_wire", default=_NETWORK)
+
+
+@contextmanager
+def _on_wire(wire: Wire) -> Generator[None]:
+    """For tests: the senders made in this block use the wire."""
+    before = _wire.set(wire)
+    try:
+        yield
+    finally:
+        _wire.reset(before)
+
+
+class _Engine(Protocol):
+    def connect(self) -> None: ...
+    def service(self) -> bool: ...
+    def close(self, blackout: bool) -> None: ...
+    @property
+    def connected(self) -> bool: ...
+    @property
+    def closed(self) -> bool: ...
+    def _test_hold_lock(self, gate: _native._TestLockGate) -> None: ...
+    def captures(self) -> list[tuple[bytes, str]]: ...
+
+
+class Sender(ABC):
+    """Sends frames to one light. Threads can share it: its calls wait for each other.
+
+    with connects it, and closes it at the end:
+
+        with DDPSender("192.0.2.10", 100) as light:
+            light.send(frame)
+
+    pixel_count is the number of LEDs in a frame. service_interval is how often, in
+    seconds, service() has to be called at least, or None if the light needs no service.
+    """
+
+    pixel_count: int
+    service_interval: float | None = None
+    _host: Host
+
+    if TYPE_CHECKING:
+        # Read-only, so that each sender can name its own engine.
+        @property
+        def _engine(self) -> _Engine: ...
+
+    def __new__(cls, host: Host, *_: object, **__: object) -> Self:
+        # Before the other arguments: calls from before 0.13 began with the count.
+        if not isinstance(host, (str, IPv4Address, IPv6Address)):
+            raise TypeError(
+                f"{cls.__name__} takes the light's address first: host must be a str or "
+                f"IPv4Address, not {type(host).__name__}"
             )
-        return frame
-    if not isinstance(frame, np.ndarray):
-        raise TypeError("frame must be an ndarray or byte buffer")
-    if frame.size != count or (opc and frame.shape != (count // 3, 3)):
-        raise ValueError("data must contain the configured number of RGB pixels")
-    return _levels(frame)[0]
+        return super().__new__(cls)
 
+    @abstractmethod
+    def send(self, frame: Frame) -> bool:
+        """Send one frame. Returns whether something went out.
 
-class _PacketSender:
-    _protocol: ClassVar[str]
-
-    def _initialize(
-        self,
-        count: int,
-        destination: str | IPv4Address | IPv6Address,
-        port: int,
-        identifier: int,
-        mode: str = "socket",
-        backend: str = "batched",
-        batch_size: int = 64,
-        override_destination: SocketDestination | None = None,
-        rgb_order: str = "RGB",
-        white_mode: str = "None",
-    ) -> None:
-        opc = self._protocol == "opc"
-        _integer(
-            count,
-            "pixel_count" if opc else "channel_count",
-            1,
-            21834 if opc else 2**32 - 1,
-        )
-        _integer(port, "port", 1, 65535)
-        _integer(
-            identifier, "channel" if opc else "destination_id", 0 if opc else 1, 255
-        )
-        _color(rgb_order, white_mode)
-        address = socket_destination(destination, port)
-        self.channel_count = count * 3 if opc else count
-        self._engine = _native.PacketEngine(
-            self._protocol,
-            count,
-            address,
-            identifier,
-            mode,
-            backend,
-            batch_size,
-            override_destination,
-            rgb_order,
-            white_mode,
-        )
-
-    @classmethod
-    def _test_sender(
-        cls,
-        count: int,
-        *,
-        destination: str | IPv4Address | IPv6Address,
-        mode: str,
-        port: int | None = None,
-        destination_id: int = 1,
-        channel: int = 0,
-        backend: str = "batched",
-        batch_size: int = 64,
-        override_destination: SocketDestination | None = None,
-        rgb_order: str = "RGB",
-        white_mode: str = "None",
-    ) -> Self:
-        sender = cls.__new__(cls)
-        opc = cls._protocol == "opc"
-        sender._initialize(
-            count,
-            destination,
-            port if port is not None else (7890 if opc else 4048),
-            channel if opc else destination_id,
-            mode,
-            backend,
-            batch_size,
-            override_destination,
-            rgb_order,
-            white_mode,
-        )
-        return sender
-
-    def send(self, frame: Frame) -> None:
-        """Send one frame.
-
-        Raises ConnectionRefusedError when the receiver's port is closed, and
-        OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
-        cannot be reached. The frame is then not, or not completely, sent. The OS
-        may notice only on a later send, so one that succeeds does not prove that the
-        receiver is there, and the first after it is back can still raise.
+        Raises ConnectionRefusedError when the light's port is closed, and OSError
+        with errno EHOSTUNREACH or ENETUNREACH when its host or network cannot be
+        reached. The frame is then not, or not completely, sent. The OS may notice only
+        on a later send, so one that succeeds does not prove that the light is there,
+        and the first after it is back can still raise.
         """
-        if not self._engine.send_common(frame):
-            self._engine.send(
-                _normalize(frame, self.channel_count, self._protocol == "opc")
-            )
 
-    def close(self) -> None:
-        self._engine.close()
+    def connect(self, timeout: float = 5.0) -> None:
+        """Open the way to the light, as the first send does too.
+
+        Only a protocol with a session waits for the light, for timeout seconds at most.
+        """
+        self._engine.connect()
+
+    def service(self) -> None:
+        """Keep the light awake: send the last frame again if that is due.
+
+        Does nothing before the first frame and after close(). Raises what send raises.
+        """
+        self._engine.service()
+
+    def close(self, *, blackout: bool = False) -> None:
+        """Wait for a call of another thread, and end the sender for good.
+
+        The light keeps what it shows. With blackout it gets one dark picture first, and
+        an error about that is not raised.
+        """
+        self._engine.close(blackout)
+
+    @property
+    def connected(self) -> bool:
+        return self._engine.connected
 
     @property
     def closed(self) -> bool:
         return self._engine.closed
+
+    def __enter__(self) -> Self:
+        try:
+            self.connect()
+        except BaseException:
+            self.close()
+            raise
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def __repr__(self) -> str:
+        name = type(self).__name__
+        return f"{name}({str(self._host)!r}, {self.pixel_count} LEDs)"
+
+
+def _whole_frame(frame: Frame, leds: int, channels: int, *, rows: bool) -> Frame:
+    """A frame as the engines take it. With rows, an array has one for each LED."""
+    if isinstance(frame, (bytes, bytearray, memoryview)):
+        view = memoryview(frame)
+        if not view.c_contiguous or view.format != "B":
+            raise ValueError("a memoryview must have contiguous unsigned bytes")
+        size = view.nbytes
+    elif isinstance(frame, np.ndarray):
+        size = frame.size
+    else:
+        raise TypeError("frame must be an ndarray or byte buffer")
+    if size != leds * channels:
+        raise ValueError(f"{leds} LEDs need {leds * channels} values, not {size}")
+    if not isinstance(frame, np.ndarray):
+        return frame
+    if rows and frame.shape != (leds, channels):
+        raise ValueError(
+            f"an array for {leds} LEDs has the shape ({leds}, {channels}), "
+            f"not {frame.shape}"
+        )
+    return _levels(frame)[0]
+
+
+class _PacketSender(Sender):
+    """DDP and OPC: every frame is a picture of its own."""
+
+    _engine: _native.PacketEngine
+    _protocol: ClassVar[Literal["ddp", "opc"]]
+    _channels: int
+
+    def _open(
+        self,
+        host: Host,
+        pixel_count: int,
+        most: int,
+        port: int,
+        identifier: int,
+        color_order: ColorOrder = "RGB",
+        white_mode: WhiteMode | None = None,
+    ) -> None:
+        _choice(color_order, "color_order", ColorOrder)
+        if white_mode is not None:
+            _choice(white_mode, "white_mode", WhiteMode)
+        _integer(pixel_count, "pixel_count", 1, most)
+        _integer(port, "port", 1, 65535)
+        self._host = host
+        self.pixel_count = pixel_count
+        self._channels = 4 if white_mode == "given" else 3
+        wire = _wire.get()
+        self._engine = _native.PacketEngine(
+            self._protocol,
+            pixel_count,
+            socket_destination(host, port),
+            identifier,
+            color_order,
+            white_mode,
+            self.service_interval,
+            wire.mode,
+            wire.backend,
+            wire.batch_size,
+            wire.receiver,
+            wire.clock,
+        )
+
+    def send(self, frame: Frame) -> bool:
+        """Send one frame. Always True: each frame goes out. See Sender.send()."""
+        if not self._engine.send_common(frame):
+            rows = self._protocol == "opc"
+            self._engine.send(
+                _whole_frame(frame, self.pixel_count, self._channels, rows=rows)
+            )
+        return True
 
 
 class _StatefulSender:

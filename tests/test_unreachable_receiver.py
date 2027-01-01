@@ -37,12 +37,12 @@ def _frame(value: int) -> NDArray[np.uint8]:
 
 
 def _ddp(port: int) -> Opened:
-    sender = DDPSender(3, destination="127.0.0.1", port=port)
+    sender = DDPSender("127.0.0.1", 1, port=port)
     return sender, lambda value: sender.send(_frame(value))
 
 
 def _opc(port: int) -> Opened:
-    sender = OPCSender(1, destination="127.0.0.1", port=port)
+    sender = OPCSender("127.0.0.1", 1, port=port)
     return sender, lambda value: sender.send(_frame(value))
 
 

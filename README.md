@@ -29,13 +29,12 @@ from led_protocols import DDPSender
 frame = np.zeros((100, 3), dtype=np.uint8)  # 100 LEDs, each with red, green and blue
 frame[:, 0] = 255
 
-sender = DDPSender(300, destination="192.0.2.10")  # 300 channels: three for each LED
-sender.send(frame)
-sender.close()
+with DDPSender("192.0.2.10", 100) as light:
+    light.send(frame)
 ```
 
-WLED goes back to its own effect a few seconds after the last frame, so a program sends
-frames all the time.
+WLED goes back to its own effect a few seconds after the last frame. So a program sends frames all
+the time, or [keeps the last one alive](https://github.com/LedFx/led-protocols/blob/main/docs/senders.md#a-picture-that-stands-still).
 
 ## Protocols
 
@@ -61,6 +60,8 @@ program sends them.
 | [The SDK of a maker](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/rgb_gather.md) | `RGBGather` | Lights with a library of their own | 1,000,000 |
 
 The numbers are what the sender takes. Most lights take far fewer.
+
+[How every sender works](https://github.com/LedFx/led-protocols/blob/main/docs/senders.md) is the page to begin with.
 
 [Color order, white LEDs and groups](https://github.com/LedFx/led-protocols/blob/main/docs/colors.md),
 [several lights in the same universes](https://github.com/LedFx/led-protocols/blob/main/docs/shared_universes.md) and
@@ -108,7 +109,8 @@ go: other Python threads run while it converts, packs and sends. In an `asyncio`
 call it in a worker thread if 200 ms are too long for your event loop, and
 `HueSender.connect()` always.
 
-The library starts no threads. E1.31 and Hue need a call of `service()` from time to time.
+The library starts no threads. DDP, E1.31 and Hue need a call of `service()` from time to time if
+your program sends no frames.
 On free-threaded Python the GIL stays off.
 
 `close()` can be called twice.
@@ -140,8 +142,7 @@ The package has type hints.
 Up to version 0.11.0 this package was `ledfx-senders`, imported as `ledfx_senders`. Only the
 name changed: install `led-protocols` and import `led_protocols`. The two can be installed side
 by side. `ledfx-senders` stays on PyPI for what already uses it, and new versions are
-`led-protocols` only. The older module `led_protocols.packet_senders` still has the Art-Net,
-DDP, OPC, OSC and UDP realtime senders.
+`led-protocols` only.
 
 ## Working on the library
 

@@ -2,6 +2,7 @@
 pub mod artnet;
 pub mod buffer;
 mod change_mask;
+mod clock;
 pub mod color;
 mod convert;
 pub mod ddp;

@@ -6,6 +6,7 @@ from uuid import UUID
 
 import numpy as np
 import pytest
+from colors import captured
 from numpy.typing import DTypeLike
 
 from led_protocols import (
@@ -106,12 +107,8 @@ MAKERS: dict[str, Callable[[], Sender]] = {
     ),
     "artnet": artnet,
     "artnet_white": lambda: artnet("Accurate"),
-    "ddp": lambda: DDPSender._test_sender(
-        CHANNELS, destination="127.0.0.1", mode="capture"
-    ),
-    "opc": lambda: OPCSender._test_sender(
-        LEDS, destination="127.0.0.1", mode="capture"
-    ),
+    "ddp": lambda: captured(lambda: DDPSender("127.0.0.1", LEDS)),
+    "opc": lambda: captured(lambda: OPCSender("127.0.0.1", LEDS)),
     "osc": lambda: OSCSender._test_sender(
         destination="127.0.0.1",
         pixel_count=LEDS,

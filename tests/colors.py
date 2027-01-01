@@ -1,12 +1,22 @@
 """Frames to send, and the levels that have to go out for them."""
 
-from typing import Protocol
+from collections.abc import Callable
+from typing import Protocol, TypeVar, get_args
 
 import numpy as np
 from numpy.typing import NDArray
 
-ORDERS = ("RGB", "RBG", "GRB", "GBR", "BRG", "BGR")
+from led_protocols._sender import ColorOrder, Sender, WhiteMode, Wire, _on_wire
+
+ORDERS: tuple[ColorOrder, ...] = get_args(ColorOrder)
 WHITES = ("None", "Zero", "Brighter", "Accurate")
+# How the senders with the new names call them.
+WHITE_MODES: dict[str, WhiteMode | None] = {
+    "None": None,
+    "Zero": "zero",
+    "Brighter": "brighter",
+    "Accurate": "accurate",
+}
 DTYPES = ("uint8", "float32", "float64", "int16", "float16", "longdouble")
 
 
@@ -49,6 +59,15 @@ class Captures(Protocol):
 
     @property
     def _engine(self) -> Engine: ...
+
+
+S = TypeVar("S", bound=Sender)
+
+
+def captured(make: Callable[[], S], wire: Wire | None = None) -> S:
+    """A sender that keeps its datagrams, or does with them what the wire says."""
+    with _on_wire(wire or Wire(mode="capture")):
+        return make()
 
 
 def sent(sender: Captures) -> list[bytes]:

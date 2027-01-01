@@ -6,7 +6,7 @@ from uuid import UUID
 
 import numpy as np
 import pytest
-from colors import sent
+from colors import captured, sent
 from numpy.typing import NDArray
 
 from led_protocols import (
@@ -113,8 +113,8 @@ SENDERS = {
     ),
     "artnet": lambda: artnet("None"),
     "artnet_white": lambda: artnet("Accurate"),
-    "ddp": lambda: DDPSender._test_sender(6, destination="127.0.0.1", mode="capture"),
-    "opc": lambda: OPCSender._test_sender(2, destination="127.0.0.1", mode="capture"),
+    "ddp": lambda: captured(lambda: DDPSender("127.0.0.1", 2)),
+    "opc": lambda: captured(lambda: OPCSender("127.0.0.1", 2)),
     "realtime": lambda: realtime("DRGB"),
     "realtime_changes": lambda: realtime("WARLS"),
     "nanoleaf": lambda: NanoleafSender._test_sender(

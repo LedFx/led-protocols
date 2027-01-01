@@ -27,8 +27,8 @@ Constructor = Callable[[object], object]
 
 # One public constructor per UDP sender, each taking only the destination.
 UDP_SENDERS: dict[str, Constructor] = {
-    "ddp": lambda destination: DDPSender(3, destination=destination),  # type: ignore[arg-type]
-    "opc": lambda destination: OPCSender(1, destination=destination),  # type: ignore[arg-type]
+    "ddp": lambda destination: DDPSender(destination, 1),  # type: ignore[arg-type]
+    "opc": lambda destination: OPCSender(destination, 1),  # type: ignore[arg-type]
     "e131": lambda destination: E131Sender.unicast(
         ChannelLayout(3),
         destination,  # type: ignore[arg-type]
@@ -95,10 +95,10 @@ NATIVE_ENGINES: dict[str, Constructor] = {
     ),
     "PacketEngine": lambda destination: _native.PacketEngine(
         "ddp",
-        3,
+        1,
         destination,  # type: ignore[arg-type]
         1,
-        "capture",
+        mode="capture",
     ),
     "StatefulEngine": lambda destination: _native.StatefulEngine(
         "realtime",
@@ -205,17 +205,17 @@ def test_native_packet_engine_sends_to_a_typed_address() -> None:
         engine = _native.PacketEngine("opc", 1, (IPv4Address("127.0.0.1"), port), 0)
         engine.send(b"abc")
         assert receiver.recv(65535) == bytes([0, 0, 0, 3]) + b"abc"
-        engine.close()
+        engine.close(False)
 
 
 def test_native_typed_override_must_still_be_loopback() -> None:
     with pytest.raises(ValueError, match="override must be loopback"):
         _native.PacketEngine(
             "ddp",
-            3,
+            1,
             "192.0.2.1:4048",
             1,
-            "capture",
+            mode="capture",
             override_destination=(IPv4Address("192.0.2.2"), 4048),
         )
 

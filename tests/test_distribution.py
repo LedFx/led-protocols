@@ -33,8 +33,10 @@ sender.send(frame)
 assert sender._engine.captures()[0][0][126:129] == bytes([1, 2, 3])
 sender.close(False)
 from led_protocols import DDPSender, OPCSender
-for cls, count in ((DDPSender, 3), (OPCSender, 1)):
-    sender = cls._test_sender(count, destination='127.0.0.1', mode='capture')
+from led_protocols._sender import Wire, _on_wire
+for cls in (DDPSender, OPCSender):
+    with _on_wire(Wire(mode='capture')):
+        sender = cls('127.0.0.1', 1)
     sender.send(bytes([1, 2, 3]))
     assert sender._engine.captures()[0][0].endswith(bytes([1, 2, 3]))
     sender.close()

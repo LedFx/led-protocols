@@ -24,6 +24,13 @@ pub trait DatagramTransport: Send {
     fn receive(&mut self, _each: &mut dyn FnMut(&[u8])) -> io::Result<()> {
         Ok(())
     }
+    /// Connect to the one receiver, if there is one. A send does it too.
+    fn connect(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn connected(&self) -> bool {
+        true
+    }
     fn close(&mut self);
     /// Whether a send may have to wait, so that deadlines count.
     fn can_wait(&self) -> bool {
@@ -123,6 +130,18 @@ impl DatagramTransport for Transport {
         match self {
             Self::Socket(socket) => socket.receive(each),
             Self::Memory(memory) => memory.receive(each),
+        }
+    }
+    fn connect(&mut self) -> io::Result<()> {
+        match self {
+            Self::Socket(socket) => socket.connect(),
+            Self::Memory(memory) => memory.connect(),
+        }
+    }
+    fn connected(&self) -> bool {
+        match self {
+            Self::Socket(socket) => socket.connected(),
+            Self::Memory(memory) => memory.connected(),
         }
     }
     fn close(&mut self) {
@@ -1091,6 +1110,20 @@ impl DatagramTransport for SocketTransport {
         match &self.receiver {
             Some(receiver) => receiver.receive(each),
             None => Ok(()),
+        }
+    }
+
+    fn connect(&mut self) -> io::Result<()> {
+        match &self.receiver {
+            Some(receiver) => receiver.connected().and(Ok(())),
+            None => Ok(()),
+        }
+    }
+
+    fn connected(&self) -> bool {
+        match &self.receiver {
+            Some(receiver) => receiver.connected.get(),
+            None => self.groups.is_some(),
         }
     }
 

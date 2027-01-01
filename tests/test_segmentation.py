@@ -13,6 +13,7 @@ from uuid import UUID
 
 import numpy as np
 import pytest
+from colors import captured
 from network_namespace import run_in_network_namespace
 from numpy.typing import NDArray
 
@@ -25,6 +26,7 @@ from led_protocols import (
     TwinklySender,
     UDPRealtimeSender,
 )
+from led_protocols._sender import Wire
 from led_protocols.e131 import ChannelLayout, E131Destinations
 
 Sender = (
@@ -86,13 +88,8 @@ def art_net(leds: int, way: Way) -> ArtNetSender:
 
 
 def ddp(leds: int, way: Way) -> DDPSender:
-    return DDPSender._test_sender(
-        leds * 3,
-        destination=way.host,
-        port=way.port,
-        mode=way.mode,
-        backend=way.backend,
-    )
+    wire = Wire(mode=way.mode, backend=way.backend)
+    return captured(lambda: DDPSender(way.host, leds, port=way.port), wire)
 
 
 def realtime(leds: int, way: Way) -> UDPRealtimeSender:
@@ -285,7 +282,7 @@ def test_an_mtu_that_gets_too_small_costs_no_packet() -> None:
         + """
 from led_protocols import DDPSender
 
-sender = DDPSender(1440 * 20 + 3, destination="10.9.0.2", port=light.getsockname()[1])
+sender = DDPSender("10.9.0.2", 480 * 20 + 1, port=light.getsockname()[1])
 good, submissions = [], []
 for value, mtu in enumerate([1500, 600, 600, 1500]):
     run(f"ip link set v0 mtu {mtu}")
@@ -320,7 +317,7 @@ def reads(receiver, host):
     # With UDP_GRO a read takes all datagrams that came in one piece.
     receiver.setsockopt(socket.IPPROTO_UDP, 104, 1)
     receiver.settimeout(5)
-    sender = DDPSender(1440 * 20, destination=host, port=receiver.getsockname()[1])
+    sender = DDPSender(host, 480 * 20, port=receiver.getsockname()[1])
     sender.send(bytes(1440 * 20))
     sizes = [len(receiver.recv(65535))]
     while sum(sizes) < 1450 * 20:

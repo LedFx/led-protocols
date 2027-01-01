@@ -30,6 +30,9 @@ fn state(count: usize) -> State<Probe> {
         ),
         ddp: true,
         sequence: 1,
+        clock: Clock::new(None),
+        last: None,
+        service_interval: None,
     }
 }
 #[test]
@@ -96,6 +99,9 @@ fn warmed_ddp_discard_allocates_nothing() {
             ),
             ddp: true,
             sequence: 1,
+            clock: Clock::new(None),
+            last: None,
+            service_interval: None,
         };
         s.send(0).unwrap();
         let before = crate::buffer::test_allocation_count();

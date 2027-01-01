@@ -12,6 +12,8 @@ pub enum White {
     Brighter,
     /// The least of red, green and blue, taken out of the three.
     Accurate,
+    /// A frame has it: four channels for each LED.
+    Given,
 }
 
 /// The order of a light's color channels, and its white LEDs.
@@ -38,26 +40,37 @@ impl Color {
         };
         let white = match white {
             "None" => White::None,
-            "Zero" => White::Zero,
-            "Brighter" => White::Brighter,
-            "Accurate" => White::Accurate,
+            // With a capital: how Art-Net, E1.31 and UDP realtime call them.
+            "zero" | "Zero" => White::Zero,
+            "brighter" | "Brighter" => White::Brighter,
+            "accurate" | "Accurate" => White::Accurate,
+            "given" => White::Given,
             _ => return Err("invalid white mode"),
         };
         Ok(Self { order, white })
+    }
+    /// How many channels an LED has in a frame.
+    pub fn given_channels(self) -> usize {
+        if self.white == White::Given { 4 } else { 3 }
+    }
+    /// Whether a frame goes out as it is.
+    pub fn keeps_frame(self) -> bool {
+        self.order == Self::RGB.order && matches!(self.white, White::None | White::Given)
     }
     /// How many channels an LED has.
     pub fn channels(self) -> usize {
         if self.white == White::None { 3 } else { 4 }
     }
-    /// How many bytes go out for `count` channels of red, green and blue.
+    /// How many bytes go out for `count` channels of a frame.
     pub fn sent_count(self, count: usize) -> Result<usize, &'static str> {
-        if self == Self::RGB {
+        if self.keeps_frame() {
             return Ok(count);
         }
-        if !count.is_multiple_of(3) {
+        let given = self.given_channels();
+        if !count.is_multiple_of(given) {
             return Err("a color order or white LEDs need three channels for each LED");
         }
-        (count / 3)
+        (count / given)
             .checked_mul(self.channels())
             .ok_or("too many channels")
     }
@@ -65,8 +78,12 @@ impl Color {
     /// `output` has the channels of exactly the LEDs in `input`.
     pub fn apply(self, input: &[u8], output: &mut [u8]) {
         // The kernels below write without looking at the lengths.
-        assert!(input.len().is_multiple_of(3));
-        assert_eq!(input.len() / 3 * self.channels(), output.len());
+        let given = self.given_channels();
+        assert!(input.len().is_multiple_of(given));
+        assert_eq!(input.len() / given * self.channels(), output.len());
+        if self.white == White::Given {
+            return given_u8(input, output, self.order);
+        }
         u8(input, output, self.order, self.white);
     }
 }
@@ -331,6 +348,14 @@ pub(crate) fn scalar_u8(input: &[u8], output: &mut [u8], order: [usize; 3], whit
         }
     }
 }
+/// Put the colors of LEDs with four channels in order, and leave their white.
+fn given_u8(input: &[u8], output: &mut [u8], order: [usize; 3]) {
+    let leds = input.as_chunks::<4>().0;
+    for (led, out) in leds.iter().zip(output.as_chunks_mut::<4>().0) {
+        *out = [led[order[0]], led[order[1]], led[order[2]], led[3]];
+    }
+}
+/// Any white but `Given`.
 pub(crate) fn u8(input: &[u8], output: &mut [u8], order: [usize; 3], white: White) {
     if order == [0, 1, 2] && white == White::None {
         output.copy_from_slice(input);
@@ -374,6 +399,7 @@ pub(crate) unsafe fn ssse3_u8(input: &[u8], output: &mut [u8], order: [usize; 3]
             White::Zero => ssse3_blocks::<ZERO>(input, output, order, white),
             White::Brighter => ssse3_blocks::<BRIGHTER>(input, output, order, white),
             White::Accurate => ssse3_blocks::<ACCURATE>(input, output, order, white),
+            White::Given => given_u8(input, output, order),
         }
     }
 }

@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from ipaddress import IPv4Address, IPv6Address
 
 from led_protocols._destination import SocketDestination
@@ -97,15 +97,17 @@ class PacketEngine:
     def __init__(
         self,
         protocol: str,
-        count: int,
+        pixels: int,
         destination: SocketDestination,
         identifier: int,
+        color_order: str = "RGB",
+        white_mode: str | None = None,
+        service_interval: float | None = None,
         mode: str = "socket",
         backend: str = "batched",
         batch_size: int = 64,
         override_destination: SocketDestination | None = None,
-        rgb_order: str = "RGB",
-        white_mode: str = "None",
+        clock: Callable[[], float] | None = None,
     ) -> None: ...
     def _test_hold_lock(self, gate: _TestLockGate) -> None: ...
     def send(self, frame: object) -> None:
@@ -116,7 +118,12 @@ class PacketEngine:
         cannot be reached.
         """
     def send_common(self, frame: object) -> bool: ...
-    def close(self) -> None: ...
+    def connect(self) -> None: ...
+    def service(self) -> bool:
+        """Send the last picture again if service_interval is over. Raises as send."""
+    def close(self, blackout: bool) -> None: ...
+    @property
+    def connected(self) -> bool: ...
     @property
     def closed(self) -> bool: ...
     def counters(self) -> tuple[int, int, int]: ...

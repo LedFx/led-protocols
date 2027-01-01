@@ -202,6 +202,12 @@ nothing for another frame and says so. Only then Python checks the frame, makes 
 the native code takes, and raises the errors. `tests/test_common_frames.py` sends every kind of
 frame both ways and compares the packets and the errors. Add a new sender to it.
 
+What all senders have in common is the class `Sender` in `src/led_protocols/_sender.py`. Each has its
+own `send`, which calls the engine directly: another Python call in between costs a small frame several
+percent. Tests make a sender inside `_on_wire(Wire(...))` to keep its datagrams, to send them to
+127.0.0.1 in place of the light, or to set the clock. `tests/test_sender_pattern.py` has the rules for
+all of them: add a new sender to its table.
+
 A release build is one unit with link time optimization (`[profile.release]` in
 `native/Cargo.toml`), so measure with `--release`.
 

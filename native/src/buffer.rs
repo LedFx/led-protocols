@@ -21,7 +21,7 @@ pub struct Levels {
 
 impl Levels {
     pub fn new(count: usize, color: Color) -> Result<Self, &'static str> {
-        let colored = if color == Color::RGB {
+        let colored = if color.keeps_frame() {
             0
         } else {
             color.sent_count(count)?
@@ -38,7 +38,7 @@ impl Levels {
 
     /// How many bytes `convert` gives.
     fn sent_count(&self) -> usize {
-        if self.color == Color::RGB {
+        if self.color.keeps_frame() {
             self.bytes.len()
         } else {
             self.colored.len()
@@ -61,7 +61,7 @@ impl Levels {
             }
             _ => return Err("unsupported snapshot kind"),
         };
-        if self.color == Color::RGB {
+        if self.color.keeps_frame() {
             return Ok(channels);
         }
         self.color.apply(channels, &mut self.colored);
@@ -146,6 +146,14 @@ impl Banks {
                 .copy_from_slice(&channels[input..input + len]);
         }
         Ok(())
+    }
+
+    /// Every channel of the next picture at 0.
+    pub fn darken(&mut self) {
+        for &(packet, _, slot, len) in &self.spans {
+            let start = self.payload_offset + slot;
+            self.staging[packet][start..start + len].fill(0);
+        }
     }
 
     /// See Levels::snapshot.

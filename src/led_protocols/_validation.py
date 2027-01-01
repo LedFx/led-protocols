@@ -1,7 +1,7 @@
 """What senders and encoders check and convert alike."""
 
 import re
-from typing import cast
+from typing import cast, get_args
 
 import numpy as np
 from numpy.typing import NDArray
@@ -15,6 +15,13 @@ def _color(rgb_order: str, white_mode: str) -> None:
         raise ValueError("invalid RGB order")
     if white_mode not in WHITE_MODES:
         raise ValueError("invalid white mode")
+
+
+def _choice(value: str, name: str, choices: object) -> None:
+    """Refuse a value that is not in a Literal."""
+    if value not in get_args(choices):
+        allowed = ", ".join(map(repr, get_args(choices)))
+        raise ValueError(f"{name} must be one of {allowed}, not {value!r}")
 
 
 def _placement(pixels_per_device: int, pre_amble: bytes, post_amble: bytes) -> None:

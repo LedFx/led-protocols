@@ -7,6 +7,8 @@ below to that name, and run this file with that environment's Python.
 20 of its digests are not from 0.9.1: "realtime 200 WARLS" and "realtime 200
 adaptive_smallest". The third frame there changes a few LEDs after the keepalive interval
 is over. 0.9.1 sends only these LEDs, and the senders now send every LED.
+
+"ddp 1444 channels" has nothing to compare any more: DDPSender sends whole LEDs.
 """
 
 import hashlib
@@ -19,6 +21,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from led_protocols import ArtNetSender, DDPSender, E131Sender, UDPRealtimeSender
+from led_protocols._sender import Wire, _on_wire
 from led_protocols.e131 import ChannelLayout, E131Destinations
 
 RECEIVER = "192.0.2.10"
@@ -99,22 +102,14 @@ def art_net() -> Iterator[tuple[str, str]]:
 
 def ddp() -> Iterator[tuple[str, str]]:
     for pixels, identifier, dtype in product((1, 480, 481, 1500), (1, 249), DTYPES):
-        sender = DDPSender._test_sender(
-            pixels * 3,
-            destination=RECEIVER,
-            destination_id=identifier,
-            mode="capture",
-        )
+        with _on_wire(Wire(mode="capture")):
+            sender = DDPSender(RECEIVER, pixels, destination_id=identifier)
         for frame in frames(pixels, dtype):
             sender.send(frame)
         yield (
             f"ddp {pixels} to {identifier} {dtype}",
             digest(sender._engine.captures()),
         )
-    # Channels need not be whole LEDs.
-    sender = DDPSender._test_sender(1444, destination=RECEIVER, mode="capture")
-    sender.send(bytes(range(256)) * 5 + bytes(164))
-    yield "ddp 1444 channels", digest(sender._engine.captures())
 
 
 def udp_realtime() -> Iterator[tuple[str, str]]:

@@ -1,0 +1,288 @@
+"""What every sender has in common: how it is made, used, kept awake and closed."""
+
+import contextlib
+import inspect
+import socket
+import threading
+import time
+from collections.abc import Callable, Iterator
+
+import numpy as np
+import pytest
+from busy_engine import SECONDS, assert_waits_without_the_gil
+from colors import sent
+
+from led_protocols import DDPSender, OPCSender, Sender
+from led_protocols._sender import Host, Wire, _on_wire
+
+LEDS = 100
+HOST = "192.0.2.10"
+SENDERS: dict[str, Callable[[Host], Sender]] = {
+    "DDPSender": lambda host: DDPSender(host, LEDS),
+    "OPCSender": lambda host: OPCSender(host, LEDS),
+}
+# Where a datagram has its number, for those that count.
+SEQUENCE = {"DDPSender": 1}
+FRAME = bytes(range(1, 151)) * 2
+DARK = bytes(LEDS * 3)
+
+
+class Clock:
+    now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture(params=SENDERS)
+def name(request: pytest.FixtureRequest) -> str:
+    return str(request.param)
+
+
+@pytest.fixture
+def clock() -> Clock:
+    return Clock()
+
+
+@pytest.fixture
+def light(name: str, clock: Clock) -> Iterator[Sender]:
+    """A sender whose datagrams stay here."""
+    with _on_wire(Wire(mode="capture", clock=clock)):
+        sender = SENDERS[name](HOST)
+    yield sender
+    sender.close()
+
+
+@pytest.fixture
+def gone(name: str, clock: Clock) -> Iterator[Sender]:
+    """A sender to a port that nobody listens on."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as closed:
+        closed.bind(("127.0.0.1", 0))
+        receiver = f"127.0.0.1:{closed.getsockname()[1]}"
+    with _on_wire(Wire(receiver=receiver, clock=clock)):
+        sender = SENDERS[name](HOST)
+    yield sender
+    sender.close()
+
+
+def pictures(sender: Sender) -> list[bytes]:
+    """The levels in each datagram: here they are its end, and fit in one."""
+    return [packet[-len(DARK) :] for packet in sent(sender)]
+
+
+def test_a_block_connects_and_closes(light: Sender) -> None:
+    assert not light.closed
+    with light as same:
+        assert same is light
+        assert light.connected and not light.closed
+        assert light.send(FRAME) is True
+    assert light.closed and not light.connected
+    assert pictures(light) == [FRAME]
+
+
+def test_close_works_twice_and_ends_the_sender(light: Sender) -> None:
+    light.close()
+    light.close(blackout=True)
+    assert light.closed
+    with pytest.raises(RuntimeError, match="sender closed"):
+        light.send(FRAME)
+    with pytest.raises(RuntimeError, match="sender closed"):
+        light.connect()
+    light.service()
+    assert sent(light) == []
+
+
+def test_connect_opens_the_way_and_so_does_send(name: str) -> None:
+    calls: tuple[Callable[[Sender], object], ...] = (
+        Sender.connect,
+        lambda sender: sender.send(FRAME),
+    )
+    for connect in calls:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
+            receiver.bind(("127.0.0.1", 0))
+            with _on_wire(Wire(receiver=f"127.0.0.1:{receiver.getsockname()[1]}")):
+                sender = SENDERS[name](HOST)
+            assert not sender.connected
+            connect(sender)
+            assert sender.connected
+            sender.close()
+            assert not sender.connected
+
+
+def test_service_before_the_first_frame_sends_nothing(
+    light: Sender, clock: Clock
+) -> None:
+    light.service()
+    clock.now += 1000
+    light.service()
+    assert sent(light) == []
+
+
+def test_service_repeats_the_last_picture_when_it_is_due(
+    name: str, light: Sender, clock: Clock
+) -> None:
+    light.send(FRAME[::-1])
+    light.send(FRAME)
+    interval = light.service_interval
+    if interval is None:
+        clock.now += 1000
+        light.service()
+        assert len(sent(light)) == 2
+        return
+    clock.now += interval - 0.01
+    light.service()
+    assert len(sent(light)) == 2
+    clock.now += 0.02
+    for _ in range(3):
+        light.service()
+    assert pictures(light) == [FRAME[::-1], FRAME, FRAME]
+    clock.now += interval
+    light.service()
+    assert pictures(light)[3:] == [FRAME]
+    first, *others = [packet[SEQUENCE[name]] for packet in sent(light)]
+    assert others == [first + 1, first + 2, first + 3]
+
+
+def test_a_frame_puts_the_service_off(light: Sender, clock: Clock) -> None:
+    light.send(FRAME)
+    for _ in range(5):
+        clock.now += 0.9
+        light.send(FRAME)
+        light.service()
+    assert len(sent(light)) == 6
+
+
+def test_a_refused_frame_is_not_what_service_repeats(
+    light: Sender, clock: Clock
+) -> None:
+    light.send(FRAME)
+    frame = np.zeros((LEDS, 3))
+    frame[-1, -1] = float("nan")
+    with pytest.raises(ValueError):
+        light.send(frame)
+    clock.now += 1000
+    light.service()
+    assert set(pictures(light)) == {FRAME}
+
+
+def test_only_a_blackout_sends_a_dark_picture(name: str) -> None:
+    nothing: list[bytes] = []
+    for frames in (nothing, [FRAME]):
+        for blackout, dark in ((False, nothing), (True, [DARK])):
+            with _on_wire(Wire(mode="capture")):
+                sender = SENDERS[name](HOST)
+            for frame in frames:
+                sender.send(frame)
+            sender.close(blackout=blackout)
+            assert pictures(sender) == frames + dark
+
+
+def test_a_blackout_gives_up_quietly_if_the_light_is_gone(gone: Sender) -> None:
+    for _ in range(3):
+        with contextlib.suppress(ConnectionRefusedError):
+            gone.send(FRAME)
+    gone.close(blackout=True)
+    assert gone.closed
+
+
+def test_service_raises_what_send_raises(gone: Sender, clock: Clock) -> None:
+    if gone.service_interval is None:
+        pytest.skip("nothing to send")
+    gone.send(FRAME)
+    with pytest.raises(ConnectionRefusedError):
+        for _ in range(SECONDS * 100):
+            clock.now += 1000
+            gone.service()
+            time.sleep(0.01)
+
+
+def test_a_block_whose_light_is_off_raises_its_own_error(gone: Sender) -> None:
+    with pytest.raises(ZeroDivisionError), gone as light:
+        with contextlib.suppress(ConnectionRefusedError):
+            light.send(FRAME)
+        raise ZeroDivisionError
+    assert gone.closed
+
+
+@pytest.mark.parametrize("call", ["send", "service", "connect", "close"])
+def test_calls_wait_for_each_other_without_the_gil(light: Sender, call: str) -> None:
+    calls: dict[str, Callable[[], object]] = {
+        "send": lambda: light.send(FRAME),
+        "service": light.service,
+        "connect": light.connect,
+        "close": lambda: light.close(blackout=True),
+    }
+    assert_waits_without_the_gil(light._engine._test_hold_lock, calls[call])
+    assert light.closed == (call == "close")
+
+
+def test_nothing_follows_the_dark_picture_of_another_thread(light: Sender) -> None:
+    started = threading.Event()
+    refused: list[RuntimeError] = []
+
+    def program() -> None:
+        while not refused:
+            try:
+                light.send(FRAME)
+                light.service()
+            except RuntimeError as error:
+                refused.append(error)
+            started.set()
+
+    thread = threading.Thread(target=program)
+    thread.start()
+    assert started.wait(SECONDS)
+    light.close(blackout=True)
+    thread.join(SECONDS)
+    assert [str(error) for error in refused] == ["sender closed"]
+    *frames, last = pictures(light)
+    assert set(frames) == {FRAME} and last == DARK
+
+
+def test_repr_names_the_light(name: str, light: Sender) -> None:
+    assert repr(light) == f"{name}('192.0.2.10', 100 LEDs)"
+
+
+def test_all_but_the_light_is_named_and_has_a_default(name: str, light: Sender) -> None:
+    host, count, *settings = inspect.signature(type(light)).parameters.values()
+    assert (host.name, count.name) == ("host", "pixel_count")
+    for setting in settings:
+        assert setting.kind is setting.KEYWORD_ONLY, setting
+        assert setting.default is not setting.empty, setting
+
+
+def test_a_frame_of_another_size_is_named_in_leds_and_values(light: Sender) -> None:
+    for frame in (bytes(900), np.zeros((300, 3)), np.zeros((300, 3), np.uint8)):
+        with pytest.raises(ValueError, match="^100 LEDs need 300 values, not 900$"):
+            light.send(frame)
+    assert sent(light) == []
+
+
+def test_a_call_from_before_0_13_says_that_the_host_comes_first(
+    name: str, light: Sender, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_lookup(host: str) -> str:
+        raise AssertionError(f"looked up {host}")
+
+    monkeypatch.setattr(socket, "gethostbyname", no_lookup)
+    make: Callable[..., Sender] = type(light)
+    for call in (
+        lambda: make(300, destination=HOST),
+        lambda: make(300, HOST),
+        lambda: make(destination=HOST, pixel_count=100),
+    ):
+        with pytest.raises(TypeError, match="host"):
+            call()
+
+
+def test_a_setting_outside_its_range_is_refused(name: str) -> None:
+    make: Callable[..., Sender] = {"DDPSender": DDPSender, "OPCSender": OPCSender}[name]
+    for count in (0, -1, 2**32):
+        with pytest.raises(ValueError, match="pixel_count must be between 1 and"):
+            make(HOST, count)
+    for count in (True, 1.0, "100"):
+        with pytest.raises(TypeError, match="pixel_count must be an integer"):
+            make(HOST, count)
+    for port in (0, 65536):
+        with pytest.raises(ValueError, match="port must be between 1 and 65535"):
+            make(HOST, LEDS, port=port)

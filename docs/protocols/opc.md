@@ -12,15 +12,17 @@ choose this sender. If it doesn't, the lights stay dark, and a later `send` may 
 ```python
 from led_protocols import OPCSender
 
-sender = OPCSender(100, destination="192.0.2.10", channel=0)
-sender.send(bytes(300))  # red, green and blue for each of the 100 LEDs
-sender.close()
+with OPCSender("192.0.2.10", 100, channel=0) as lights:
+    lights.send(bytes(300))  # red, green and blue for each of the 100 LEDs
 ```
+
+It is used [like every sender](../senders.md). `service_interval` is `None`: a server shows the last
+frame until another comes.
 
 | Argument | Default | |
 | --- | --- | --- |
+| `host` | | The server: a host name, an IPv4 address or an `IPv4Address`. |
 | `pixel_count` | | LEDs in a frame, 1 to 21,834. |
-| `destination` | | The server: a host name, an IPv4 address or an `IPv4Address`. |
 | `port` | 7890 | |
 | `channel` | 0 | The OPC channel, 0 to 255. |
 

@@ -52,16 +52,16 @@ def worker(package: str) -> None:
 
     if not (folder / "led_protocols").is_dir():
         # The pinned control is from before 0.12.0, when the package had this name.
-        for module in ("", "._native", ".encoders", ".packet_senders"):
+        for module in ("", "._native", ".encoders"):
             sys.modules[f"led_protocols{module}"] = importlib.import_module(
                 f"ledfx_senders{module}"
             )
+        # It predates root exports too.
+        senders = importlib.import_module("ledfx_senders.packet_senders")
+        sys.modules["led_protocols"].__dict__["ArtNetSender"] = senders.ArtNetSender
 
     import led_protocols
-    from led_protocols import _native, encoders
-
-    # The pinned historical control predates protocol modules and root exports.
-    from led_protocols.packet_senders import ArtNetSender
+    from led_protocols import ArtNetSender, _native, encoders
 
     assert led_protocols.__file__ is not None
     package_root = Path(led_protocols.__file__).resolve().parent

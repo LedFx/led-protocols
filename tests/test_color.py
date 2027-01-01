@@ -1,21 +1,30 @@
 """The color order and the white LEDs, which Art-Net, DDP and UDP realtime share."""
 
+from collections.abc import Callable
 from itertools import product
 
 import numpy as np
 import pytest
-from colors import DTYPES, ORDERS, WHITES, expected, frame_of, sent
+from colors import (
+    DTYPES,
+    ORDERS,
+    WHITE_MODES,
+    WHITES,
+    captured,
+    expected,
+    frame_of,
+    sent,
+)
 
 from led_protocols import ArtNetSender, DDPSender, UDPRealtimeSender
+from led_protocols._sender import ColorOrder, Wire, _on_wire
 
 
-def ddp(pixels: int, order: str, white: str) -> DDPSender:
-    return DDPSender._test_sender(
-        pixels * 3,
-        destination="127.0.0.1",
-        mode="capture",
-        rgb_order=order,
-        white_mode=white,
+def ddp(pixels: int, order: ColorOrder, white: str) -> DDPSender:
+    return captured(
+        lambda: DDPSender(
+            "127.0.0.1", pixels, color_order=order, white_mode=WHITE_MODES[white]
+        )
     )
 
 
@@ -158,8 +167,6 @@ def test_ddp_and_drgbw_light_an_led_as_art_net_does() -> None:
 )
 def test_unknown_settings_are_refused(order: str, white: str, message: str) -> None:
     with pytest.raises(ValueError, match=message):
-        DDPSender(3, destination="127.0.0.1", rgb_order=order, white_mode=white)
-    with pytest.raises(ValueError, match=message):
         UDPRealtimeSender(
             destination="127.0.0.1",
             pixel_count=1,
@@ -171,8 +178,31 @@ def test_unknown_settings_are_refused(order: str, white: str, message: str) -> N
         )
 
 
-def test_only_whole_leds_have_an_order_or_white() -> None:
-    DDPSender(4, destination="127.0.0.1").close()
-    for order, white in (("GRB", "None"), ("RGB", "Zero")):
-        with pytest.raises(ValueError, match="three channels for each LED"):
-            DDPSender(4, destination="127.0.0.1", rgb_order=order, white_mode=white)
+def test_ddp_names_what_it_takes() -> None:
+    make: Callable[..., DDPSender] = DDPSender
+    with pytest.raises(ValueError, match="color_order must be one of 'RGB', .*'RGBW'"):
+        make("127.0.0.1", 1, color_order="RGBW")
+    with pytest.raises(ValueError, match="white_mode must be one of 'zero', .*'None'"):
+        make("127.0.0.1", 1, white_mode="None")
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("pixels", [1, 5, 360, 361, 1000])
+def test_ddp_sends_the_white_that_a_frame_has(pixels: int, dtype: str) -> None:
+    levels = np.arange(pixels * 4).reshape(pixels, 4) * 71 % 256
+    frame = (levels if dtype in ("uint8", "int16") else levels + 0.75).astype(dtype)
+    for order in ORDERS:
+        with _on_wire(Wire(mode="capture")):
+            sender = DDPSender(
+                "127.0.0.1", pixels, color_order=order, white_mode="given"
+            )
+        sender.send(frame)
+        columns = [*map("RGB".index, order), 3]
+        packets = sent(sender)
+        assert (
+            b"".join(p[10:] for p in packets)
+            == levels[:, columns].astype(np.uint8).tobytes()
+        )
+        assert {p[2] for p in packets} == {0x1B}
+        with pytest.raises(ValueError, match=f"{pixels} LEDs need {pixels * 4} values"):
+            sender.send(bytes(pixels * 3))

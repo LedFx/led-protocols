@@ -1,12 +1,17 @@
 //! Whole-frame DDP/OPC engine sharing owned banks and deadline UDP transport.
 use crate::buffer::{Banks, Levels};
+use crate::clock::{Clock, python_clock};
 use crate::color::{Color, White};
 use crate::destination::SocketDestination;
 use crate::input::Input;
 use crate::output::{Output, lock};
-use crate::transport::{DatagramTransport, Transport, TransportInfo, send_error};
+use crate::transport::{DatagramTransport, FRAME_TIMEOUT, Transport, TransportInfo, send_error};
 use pyo3::{exceptions::PyValueError, prelude::*};
-use std::{io, sync::Mutex};
+use std::{
+    io,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 /// The data types of the DDP specification: bits 3-5 name the colors, and 3 in the
 /// lower bits is eight bits for each channel.
@@ -46,28 +51,66 @@ struct State<T: DatagramTransport> {
     output: Output<T>,
     ddp: bool,
     sequence: u8,
+    clock: Clock,
+    /// When a picture last went out.
+    last: Option<Instant>,
+    /// After how long without one `service` repeats it, if ever.
+    service_interval: Option<Duration>,
 }
 impl<T: DatagramTransport> State<T> {
     fn send(&mut self, kind: u8) -> io::Result<()> {
         self.banks
             .prepare(kind)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        self.transmit(false)?;
+        self.banks.commit();
+        Ok(())
+    }
+
+    /// Send the next picture, or the last one again.
+    fn transmit(&mut self, again: bool) -> io::Result<()> {
+        let packets = if again {
+            &mut self.banks.committed
+        } else {
+            &mut self.banks.staging
+        };
         if self.ddp {
             self.sequence = self.sequence % 15 + 1;
-            for packet in &mut self.banks.staging {
+            for packet in packets.iter_mut() {
                 packet[1] = self.sequence;
             }
         }
-        self.output.send_frame(&self.banks.staging)?;
-        self.banks.commit();
+        let now = Instant::now();
+        self.output.send_before(now + FRAME_TIMEOUT, packets)?;
+        self.last = Some(self.clock.at(now));
         Ok(())
+    }
+
+    /// Send the last picture again if that is due. False if not.
+    fn service(&mut self) -> io::Result<bool> {
+        let (Some(last), Some(interval)) = (self.last, self.service_interval) else {
+            return Ok(false);
+        };
+        if self.output.closed || self.clock.at(Instant::now()) - last < interval {
+            return Ok(false);
+        }
+        self.transmit(true).and(Ok(true))
+    }
+
+    fn close(&mut self, blackout: bool) {
+        if blackout && !self.output.closed {
+            self.banks.darken();
+            // The light may be off already. Its counters have the error.
+            let _ = self.transmit(false);
+        }
+        self.output.close();
     }
 }
 
 #[pyclass]
 pub struct PacketEngine {
     inner: Mutex<State<Transport>>,
-    /// Channels of a frame, and in a row of an array: DDP takes any shape.
+    /// Values in a frame, and in a row of an array: DDP takes any shape.
     channels: usize,
     each: Option<usize>,
 }
@@ -95,31 +138,35 @@ impl PacketEngine {
     }
 
     #[new]
-    #[pyo3(signature=(protocol,count,destination,identifier,mode="socket",backend="batched",batch_size=64,override_destination=None,rgb_order="RGB",white_mode="None"))]
+    #[pyo3(signature=(protocol,pixels,destination,identifier,color_order="RGB",white_mode=None,service_interval=None,mode="socket",backend="batched",batch_size=64,override_destination=None,clock=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         protocol: &str,
-        count: usize,
+        pixels: usize,
         destination: SocketDestination,
         identifier: u8,
+        color_order: &str,
+        white_mode: Option<&str>,
+        service_interval: Option<f64>,
         mode: &str,
         backend: &str,
         batch_size: usize,
         override_destination: Option<SocketDestination>,
-        rgb_order: &str,
-        white_mode: &str,
+        clock: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
-        let color = Color::new(rgb_order, white_mode).map_err(PyValueError::new_err)?;
-        let (channels, each) = match protocol {
-            "opc" => (count.saturating_mul(3), Some(3)),
-            _ => (count, None),
-        };
-        let banks = match protocol {
-            "ddp" => banks(count, identifier, color),
-            "opc" => crate::opc::banks(count, identifier),
+        let color =
+            Color::new(color_order, white_mode.unwrap_or("None")).map_err(PyValueError::new_err)?;
+        let channels = pixels.saturating_mul(color.given_channels());
+        let (banks, each) = match protocol {
+            "ddp" => (banks(channels, identifier, color), None),
+            "opc" => (crate::opc::banks(pixels, identifier), Some(3)),
             _ => return Err(PyValueError::new_err("invalid protocol")),
-        }
-        .map_err(PyValueError::new_err)?;
+        };
+        let service_interval = service_interval
+            .map(Duration::try_from_secs_f64)
+            .transpose()
+            .map_err(|_| PyValueError::new_err("invalid service interval"))?;
+        let banks = banks.map_err(PyValueError::new_err)?;
         let receiver = destination.receiver(override_destination)?;
         let output = Output::open(receiver, mode, backend, batch_size)?;
         Ok(Self {
@@ -128,6 +175,9 @@ impl PacketEngine {
                 output,
                 ddp: protocol == "ddp",
                 sequence: 1,
+                clock: Clock::new(clock.map(python_clock)),
+                last: None,
+                service_interval,
             }),
             channels,
             each,
@@ -143,10 +193,23 @@ impl PacketEngine {
     fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<()> {
         self.send_input(py, Input::new(frame)?)
     }
-    fn close(&self, py: Python<'_>) -> PyResult<()> {
+    fn connect(&self, py: Python<'_>) -> PyResult<()> {
         let output = &mut lock(py, &self.inner)?.output;
-        py.detach(|| output.close());
+        output.check_open()?;
+        py.detach(|| output.transport.connect()).map_err(send_error)
+    }
+    fn service(&self, py: Python<'_>) -> PyResult<bool> {
+        let s = &mut *lock(py, &self.inner)?;
+        py.detach(|| s.service()).map_err(send_error)
+    }
+    fn close(&self, py: Python<'_>, blackout: bool) -> PyResult<()> {
+        let s = &mut *lock(py, &self.inner)?;
+        py.detach(|| s.close(blackout));
         Ok(())
+    }
+    #[getter]
+    fn connected(&self, py: Python<'_>) -> PyResult<bool> {
+        Ok(lock(py, &self.inner)?.output.connected())
     }
     #[getter]
     fn closed(&self, py: Python<'_>) -> PyResult<bool> {

@@ -2,6 +2,7 @@
 
 __version__ = "0.12.0"
 
+from led_protocols._sender import Sender
 from led_protocols.artnet import ArtNetSender, SharedArtNetSender
 from led_protocols.ddp import DDPSender
 from led_protocols.e131 import E131Sender, SharedE131Sender
@@ -26,6 +27,7 @@ __all__ = [
     "NanoleafSender",
     "OPCSender",
     "OSCSender",
+    "Sender",
     "SharedArtNetSender",
     "SharedE131Sender",
     "TwinklySender",

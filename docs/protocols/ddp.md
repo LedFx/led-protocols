@@ -6,28 +6,39 @@
 ```python
 from led_protocols import DDPSender
 
-sender = DDPSender(300, destination="192.0.2.10", rgb_order="GRB")
-sender.send(bytes(300))  # red, green and blue for each of the 100 LEDs
-sender.close()
+with DDPSender("192.0.2.10", 100, color_order="GRB") as light:
+    light.send(bytes(300))  # red, green and blue for each of the 100 LEDs
 ```
+
+It is used [like every sender](../senders.md).
 
 | Argument | Default | |
 | --- | --- | --- |
-| `channel_count` | | The size of a frame: three channels for each LED. |
-| `destination` | | The light: a host name, an IPv4 address or an `IPv4Address`. |
+| `host` | | The light: a host name, an IPv4 address or an `IPv4Address`. |
+| `pixel_count` | | The LEDs in a frame. |
 | `port` | 4048 | |
 | `destination_id` | 1 | The output at the light, 1 to 255. |
-| `rgb_order` | `"RGB"` | See [color order](../colors.md). |
-| `white_mode` | `"None"` | See below. |
+| `color_order` | `"RGB"` | See [color order](../colors.md). |
+| `white_mode` | `None` | See below. |
 
 Up to 1,431,655,765 LEDs fit the protocol's 32 bit offset, 1,073,741,823 with white.
 
+An array can have any shape with the right number of values.
+
+## Keeping the light awake
+
+WLED goes back to its own effect 2.5 seconds after the last frame. `service_interval` is 1 second:
+call `service()` that often, and [a picture stays](../senders.md#a-picture-that-stands-still).
+
 ## White LEDs
 
-With a `white_mode` other than `None` the sender sends four channels for each LED, and the
-packets say so: their data type is 0x1B in place of 0x0B. The specification has this byte as
-`C R TTT SSS`: type 1 is RGB, type 3 is RGBW, and size 3 is eight bits. WLED calls the two
-`DDP_TYPE_RGB24` and `DDP_TYPE_RGBW32`.
+With a `white_mode` the sender sends four channels for each LED, and the packets say so: their
+data type is 0x1B in place of 0x0B. `"zero"`, `"brighter"` and `"accurate"` are those of the
+[page on colors](../colors.md). With `"given"` a frame has four values for each LED: red, green,
+blue and white.
+
+The specification has the data type as `C R TTT SSS`: type 1 is RGB, type 3 is RGBW, and size 3
+is eight bits. WLED calls the two `DDP_TYPE_RGB24` and `DDP_TYPE_RGBW32`.
 
 A receiver that knows no RGBW reads the channels as RGB, so its colors run into each other.
 Choose white only for one that does. WLED reads RGBW over DDP from version 0.14 on. Older
@@ -43,6 +54,7 @@ first, and the white comes out of these bytes.
 A frame is cut into packets of 1440 bytes, and the last one has the PUSH flag, which tells
 the light to show the frame. All packets of a frame have the same sequence number. It starts
 at 2 and goes around from 15 to 1. It goes up by one for each `send` with a valid frame,
-also when the system then fails to send. A frame that is refused doesn't count.
+also when the system then fails to send, and for each frame that `service` repeats. A frame that
+is refused doesn't count.
 
 A frame has 200 ms to go out. After that `send` raises [`OSError`](../errors.md).

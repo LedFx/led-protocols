@@ -8,7 +8,16 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from colors import DTYPES, ORDERS, WHITES, frame_of, sent, shown
+from colors import (
+    DTYPES,
+    ORDERS,
+    WHITE_MODES,
+    WHITES,
+    captured,
+    frame_of,
+    sent,
+    shown,
+)
 from numpy.typing import NDArray
 from reference.original import build
 from reference.wled.simulator import (
@@ -32,6 +41,7 @@ from reference.wled.simulator import (
 )
 
 from led_protocols import ArtNetSender, DDPSender, E131Sender, UDPRealtimeSender
+from led_protocols._sender import ColorOrder
 from led_protocols.e131 import ChannelLayout, E131Destinations
 from led_protocols.encoders import encode_adalight
 
@@ -48,14 +58,17 @@ def show(light: Wled, packets: list[bytes]) -> list[tuple[int, ...]]:
     return light.leds
 
 
-def ddp(pixels: int, order: str = "RGB", white: str = "None", to: int = 1) -> DDPSender:
-    return DDPSender._test_sender(
-        pixels * 3,
-        destination="127.0.0.1",
-        mode="capture",
-        destination_id=to,
-        rgb_order=order,
-        white_mode=white,
+def ddp(
+    pixels: int, order: ColorOrder = "RGB", white: str = "None", to: int = 1
+) -> DDPSender:
+    return captured(
+        lambda: DDPSender(
+            "127.0.0.1",
+            pixels,
+            destination_id=to,
+            color_order=order,
+            white_mode=WHITE_MODES[white],
+        )
     )
 
 
