@@ -23,6 +23,7 @@ mod test_gate;
 pub mod transport;
 mod twinkly;
 pub mod universes;
+mod wiz;
 mod yeelight;
 use crate::buffer::{Levels, NumericPolicy};
 use crate::color::Color;
@@ -58,6 +59,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<test_gate::TestLockGate>()?;
     module.add_class::<nanoleaf::NanoleafEngine>()?;
     module.add_class::<twinkly::TwinklyEngine>()?;
+    module.add_class::<wiz::WizEngine>()?;
     module.add_class::<lifx::LifxEngine>()?;
     module.add_class::<dmx_usb_pro::DmxUsbProEngine>()?;
     module.add_class::<dmx_usb_pro::DmxUsbProEnginePart>()?;

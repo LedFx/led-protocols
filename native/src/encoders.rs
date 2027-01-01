@@ -334,8 +334,15 @@ fn pack_govee(rgb: &[u8], count: usize, stretch: bool) -> Vec<u8> {
     raw.push(raw.iter().fold(0, |sum, b| sum ^ b));
     let mut out = Vec::with_capacity(64 + raw.len().div_ceil(3) * 4);
     out.extend_from_slice(b"{\"msg\": {\"cmd\": \"razer\", \"data\": {\"pt\": \"");
+    push_base64(&mut out, &raw);
+    out.extend_from_slice(b"\"}}}");
+    out
+}
+
+/// Append the bytes as Base64 text, filled up with `=`.
+pub(crate) fn push_base64(out: &mut Vec<u8>, bytes: &[u8]) {
     const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    for chunk in raw.chunks(3) {
+    for chunk in bytes.chunks(3) {
         let a = chunk[0];
         let b = chunk.get(1).copied().unwrap_or(0);
         let c = chunk.get(2).copied().unwrap_or(0);
@@ -354,8 +361,6 @@ fn pack_govee(rgb: &[u8], count: usize, stretch: bool) -> Vec<u8> {
             },
         ]);
     }
-    out.extend_from_slice(b"\"}}}");
-    out
 }
 
 /// Text animData: panel count, then per panel its ID, one frame, RGB, white 0
@@ -423,6 +428,23 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn base64_is_that_of_rfc_4648() {
+        for (bytes, text) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            let mut out = Vec::new();
+            push_base64(&mut out, bytes.as_bytes());
+            assert_eq!(out, text.as_bytes());
         }
     }
 

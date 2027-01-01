@@ -1,0 +1,249 @@
+{
+ "now": 1790441723,
+ "exchanges": [
+  {
+   "name": "red",
+   "signed": false,
+   "sent": "{\"method\":\"setPilot\",\"params\":{\"dimming\":100,\"r\":255,\"g\":0,\"b\":0,\"w\":0,\"state\":true}}",
+   "answer": {
+    "method": "setPilot",
+    "env": "pro",
+    "result": {
+     "success": true
+    }
+   }
+  },
+  {
+   "name": "red",
+   "signed": true,
+   "sent": "{\"method\":\"setPilot\",\"env\":\"pro\",\"params\":{\"dimming\":100,\"r\":255,\"g\":0,\"b\":0,\"w\":0,\"state\":true,\"sigTs\":1790441723},\"hmac\":\"SnSTkbEIaWTnkz7+IZTSRU82GbJ0A7+gwqZcHULfL5I=\"}",
+   "answer": {
+    "method": "setPilot",
+    "env": "pro",
+    "result": {
+     "success": true,
+     "sigTs": 1790441723
+    },
+    "hmac": "tokXRViKmrQfy5NS+iANLoRsgBGmdK6TF+jpgMEbfwQ="
+   }
+  },
+  {
+   "name": "orange at half",
+   "signed": false,
+   "sent": "{\"method\":\"setPilot\",\"params\":{\"dimming\":50,\"r\":255,\"g\":100,\"b\":0,\"w\":32,\"state\":true}}",
+   "answer": {
+    "method": "setPilot",
+    "env": "pro",
+    "result": {
+     "success": true
+    }
+   }
+  },
+  {
+   "name": "orange at half",
+   "signed": true,
+   "sent": "{\"method\":\"setPilot\",\"env\":\"pro\",\"params\":{\"dimming\":50,\"r\":255,\"g\":100,\"b\":0,\"w\":32,\"state\":true,\"sigTs\":1790441723},\"hmac\":\"r01JBKivEnthP3Q0iVosPWOvnxbjYWdcLo8oTJW/2Ps=\"}",
+   "answer": {
+    "method": "setPilot",
+    "env": "pro",
+    "result": {
+     "success": true,
+     "sigTs": 1790441723
+    },
+    "hmac": "tokXRViKmrQfy5NS+iANLoRsgBGmdK6TF+jpgMEbfwQ="
+   }
+  },
+  {
+   "name": "off",
+   "signed": false,
+   "sent": "{\"method\":\"setPilot\",\"params\":{\"state\":false}}",
+   "answer": {
+    "method": "setPilot",
+    "env": "pro",
+    "result": {
+     "success": true
+    }
+   }
+  },
+  {
+   "name": "off",
+   "signed": true,
+   "sent": "{\"method\":\"setPilot\",\"env\":\"pro\",\"params\":{\"state\":false,\"sigTs\":1790441723},\"hmac\":\"v7ogPoUg24nYYxTR0AlwyAPM8+t1ch2arhwOtMIl+n8=\"}",
+   "answer": {
+    "method": "setPilot",
+    "env": "pro",
+    "result": {
+     "success": true,
+     "sigTs": 1790441723
+    },
+    "hmac": "tokXRViKmrQfy5NS+iANLoRsgBGmdK6TF+jpgMEbfwQ="
+   }
+  },
+  {
+   "name": "three runs of a floor light",
+   "signed": false,
+   "sent": "{\"method\":\"setPilot\",\"params\":{\"sceneId\":258,\"elm\":{\"modifier\":100,\"support\":17,\"steps\":[[0,255,132,0,0,0,0,100,0,0,0,0,6],[0,187,0,255,0,0,0,100,0,0,0,0,6],[0,149,255,0,0,0,0,50,0,0,0,0,6]]},\"dimming\":100,\"state\":true}}",
+   "answer": {
+    "method": "setPilot",
+    "env": "pro",
+    "result": {
+     "success": true
+    }
+   }
+  },
+  {
+   "name": "three runs of a floor light",
+   "signed": true,
+   "sent": "{\"method\":\"setPilot\",\"env\":\"pro\",\"params\":{\"sceneId\":258,\"elm\":{\"modifier\":100,\"support\":17,\"steps\":[[0,255,132,0,0,0,0,100,0,0,0,0,6],[0,187,0,255,0,0,0,100,0,0,0,0,6],[0,149,255,0,0,0,0,50,0,0,0,0,6]]},\"dimming\":100,\"state\":true,\"sigTs\":1790441723},\"hmac\":\"blnqpm/9Efr0v202mQ1fV5rSG/AbiZF4XUWrG06FwX0=\"}",
+   "answer": {
+    "method": "setPilot",
+    "env": "pro",
+    "result": {
+     "success": true,
+     "sigTs": 1790441723
+    },
+    "hmac": "tokXRViKmrQfy5NS+iANLoRsgBGmdK6TF+jpgMEbfwQ="
+   }
+  },
+  {
+   "name": "twelve runs",
+   "signed": false,
+   "sent": "{\"method\":\"setPilot\",\"params\":{\"sceneId\":258,\"elm\":{\"modifier\":100,\"support\":17,\"steps\":[[0,0,255,7,0,0,0,100,0,0,0,0,1],[0,20,235,7,0,0,0,99,0,0,0,0,2],[0,40,215,7,0,0,0,98,0,0,0,0,1],[0,60,195,7,0,0,0,97,0,0,0,0,2],[0,80,175,7,0,0,0,96,0,0,0,0,1],[0,100,155,7,0,0,0,95,0,0,0,0,2],[0,120,135,7,0,0,0,94,0,0,0,0,1],[0,140,115,7,0,0,0,93,0,0,0,0,2],[0,160,95,7,0,0,0,92,0,0,0,0,1],[0,180,75,7,0,0,0,91,0,0,0,0,2],[0,200,55,7,0,0,0,90,0,0,0,0,1],[0,220,35,7,0,0,0,89,0,0,0,0,2]]},\"dimming\":100,\"state\":true}}",
+   "answer": {
+    "method": "setPilot",
+    "env": "pro",
+    "result": {
+     "success": true
+    }
+   }
+  },
+  {
+   "name": "twelve runs",
+   "signed": true,
+   "sent": "{\"method\":\"setPilot\",\"env\":\"pro\",\"params\":{\"sceneId\":258,\"elm\":{\"modifier\":100,\"support\":17,\"steps\":[[0,0,255,7,0,0,0,100,0,0,0,0,1],[0,20,235,7,0,0,0,99,0,0,0,0,2],[0,40,215,7,0,0,0,98,0,0,0,0,1],[0,60,195,7,0,0,0,97,0,0,0,0,2],[0,80,175,7,0,0,0,96,0,0,0,0,1],[0,100,155,7,0,0,0,95,0,0,0,0,2],[0,120,135,7,0,0,0,94,0,0,0,0,1],[0,140,115,7,0,0,0,93,0,0,0,0,2],[0,160,95,7,0,0,0,92,0,0,0,0,1],[0,180,75,7,0,0,0,91,0,0,0,0,2],[0,200,55,7,0,0,0,90,0,0,0,0,1],[0,220,35,7,0,0,0,89,0,0,0,0,2]]},\"dimming\":100,\"state\":true,\"sigTs\":1790441723},\"hmac\":\"Inm3PY1pVujf4ymwn223ea3Vzhr3BbwZQ+yHN9MqUh0=\"}",
+   "answer": {
+    "method": "setPilot",
+    "env": "pro",
+    "result": {
+     "success": true,
+     "sigTs": 1790441723
+    },
+    "hmac": "tokXRViKmrQfy5NS+iANLoRsgBGmdK6TF+jpgMEbfwQ="
+   }
+  },
+  {
+   "name": "a dark run",
+   "signed": false,
+   "sent": "{\"method\":\"setPilot\",\"params\":{\"sceneId\":258,\"elm\":{\"modifier\":100,\"support\":17,\"steps\":[[0,9,9,9,0,0,0,0,0,0,0,0,17],[0,0,0,255,0,0,0,100,0,0,0,0,1]]},\"dimming\":100,\"state\":true}}",
+   "answer": {
+    "method": "setPilot",
+    "env": "pro",
+    "result": {
+     "success": true
+    }
+   }
+  },
+  {
+   "name": "a dark run",
+   "signed": true,
+   "sent": "{\"method\":\"setPilot\",\"env\":\"pro\",\"params\":{\"sceneId\":258,\"elm\":{\"modifier\":100,\"support\":17,\"steps\":[[0,9,9,9,0,0,0,0,0,0,0,0,17],[0,0,0,255,0,0,0,100,0,0,0,0,1]]},\"dimming\":100,\"state\":true,\"sigTs\":1790441723},\"hmac\":\"Ck5TklgM0zFisviR9w/J8ANkv+NhTi5Eqpt+RwAO43o=\"}",
+   "answer": {
+    "method": "setPilot",
+    "env": "pro",
+    "result": {
+     "success": true,
+     "sigTs": 1790441723
+    },
+    "hmac": "tokXRViKmrQfy5NS+iANLoRsgBGmdK6TF+jpgMEbfwQ="
+   }
+  },
+  {
+   "name": "not signed",
+   "signed": true,
+   "sent": "{\"method\":\"setPilot\",\"params\":{\"dimming\":100,\"r\":255,\"g\":0,\"b\":0,\"w\":0,\"state\":true}}",
+   "answer": {
+    "method": "setPilot",
+    "env": "pro",
+    "error": {
+     "code": -32602,
+     "message": "Invalid params",
+     "sigTs": 1790441723
+    },
+    "hmac": "HQzZJt35Pgy0I53Pg2Vr5mx9lyKoBc/tEYbI3abkXWw="
+   }
+  },
+  {
+   "name": "another key",
+   "signed": true,
+   "sent": "{\"method\":\"setPilot\",\"env\":\"pro\",\"params\":{\"dimming\":100,\"r\":255,\"g\":0,\"b\":0,\"w\":0,\"state\":true,\"sigTs\":1790441723},\"hmac\":\"wLFF3X1WNrRJs8FynQXJvIfeyZzT/0E+mP7PJUtMHEA=\"}",
+   "answer": {
+    "method": "setPilot",
+    "env": "pro",
+    "error": {
+     "code": -32605,
+     "message": "Security error",
+     "sigTs": 1790441723
+    },
+    "hmac": "WCwME0fLM6GSksDYs7f3V77b1FK+xm+mAQ4DCGE5GEo="
+   }
+  },
+  {
+   "name": "30 seconds old",
+   "signed": true,
+   "sent": "{\"method\":\"setPilot\",\"env\":\"pro\",\"params\":{\"dimming\":100,\"r\":255,\"g\":0,\"b\":0,\"w\":0,\"state\":true,\"sigTs\":1790441693},\"hmac\":\"oNa4WiS/0olIY+BOLg0S9EuMy13tLNvDnH1NZaMo/FA=\"}",
+   "answer": {
+    "method": "setPilot",
+    "env": "pro",
+    "result": {
+     "success": true,
+     "sigTs": 1790441723
+    },
+    "hmac": "tokXRViKmrQfy5NS+iANLoRsgBGmdK6TF+jpgMEbfwQ="
+   }
+  },
+  {
+   "name": "31 seconds old",
+   "signed": true,
+   "sent": "{\"method\":\"setPilot\",\"env\":\"pro\",\"params\":{\"dimming\":100,\"r\":255,\"g\":0,\"b\":0,\"w\":0,\"state\":true,\"sigTs\":1790441692},\"hmac\":\"UEhXQ9GPZhlVxNY8fqqlMBDsnCKgVqHt0p7WemtnMgw=\"}",
+   "answer": {
+    "method": "setPilot",
+    "env": "pro",
+    "error": {
+     "code": -32605,
+     "message": "Security error",
+     "sigTs": 1790441723
+    },
+    "hmac": "WCwME0fLM6GSksDYs7f3V77b1FK+xm+mAQ4DCGE5GEo="
+   }
+  },
+  {
+   "name": "from the future",
+   "signed": true,
+   "sent": "{\"method\":\"setPilot\",\"env\":\"pro\",\"params\":{\"dimming\":100,\"r\":255,\"g\":0,\"b\":0,\"w\":0,\"state\":true,\"sigTs\":1790441783},\"hmac\":\"kw+M/U2+PP08g78EAxmvQv/L1qnXwi2hMJ0VMsnH8sw=\"}",
+   "answer": {
+    "method": "setPilot",
+    "env": "pro",
+    "result": {
+     "success": true,
+     "sigTs": 1790441723
+    },
+    "hmac": "tokXRViKmrQfy5NS+iANLoRsgBGmdK6TF+jpgMEbfwQ="
+   }
+  },
+  {
+   "name": "changed on the way",
+   "signed": true,
+   "sent": "{\"method\":\"setPilot\",\"env\":\"pro\",\"params\":{\"dimming\":100,\"r\":255,\"g\":1,\"b\":0,\"w\":0,\"state\":true,\"sigTs\":1790441723},\"hmac\":\"SnSTkbEIaWTnkz7+IZTSRU82GbJ0A7+gwqZcHULfL5I=\"}",
+   "answer": {
+    "method": "setPilot",
+    "env": "pro",
+    "error": {
+     "code": -32605,
+     "message": "Security error",
+     "sigTs": 1790441723
+    },
+    "hmac": "WCwME0fLM6GSksDYs7f3V77b1FK+xm+mAQ4DCGE5GEo="
+   }
+  }
+ ]
+}

@@ -21,6 +21,7 @@ from led_protocols import (
     OSCSender,
     TwinklySender,
     UDPRealtimeSender,
+    WizSender,
     YeelightSender,
 )
 from led_protocols.e131 import ChannelLayout
@@ -136,6 +137,15 @@ def _lifx(port: int) -> Opened:
     return sender, send
 
 
+def _wiz(port: int) -> Opened:
+    sender = WizSender(destination="127.0.0.1", port=port)
+
+    def send(value: int) -> None:
+        sender.send(_frame(value))
+
+    return sender, send
+
+
 def _yeelight(port: int) -> Opened:
     sender = YeelightSender(destination="127.0.0.1", port=port, method="set_scene")
     answer = {"id": 1, "method": "udp_sess_token", "params": {"token": "0" * 32}}
@@ -159,6 +169,7 @@ UNICAST: dict[str, Callable[[int], Opened]] = {
     "lifx": _lifx,
     "nanoleaf": _nanoleaf,
     "twinkly": _twinkly,
+    "wiz": _wiz,
     "yeelight": _yeelight,
 }
 
