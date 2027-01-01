@@ -2,8 +2,8 @@
 
 Sends LED frames from Python to lights on the network: to WLED, sACN and Art-Net
 controllers, Hue, LIFX, Nanoleaf and Twinkly, and as OSC or Open Pixel Control. It also makes
-the bytes for Adalight, Govee and OpenRGB. You give it the red, green and blue of every LED,
-and it makes the packets and sends them.
+the bytes for Adalight, DMX USB Pro, Govee and OpenRGB. You give it the red, green and blue of
+every LED, and it makes the packets and sends them.
 
 The work is done in Rust, without Python's global lock. NumPy is the only dependency. The
 library comes from [LedFx](https://github.com/LedFx/LedFx) and doesn't need it.
@@ -41,13 +41,14 @@ frames all the time.
 
 The senders own their socket and send. Import them from `led_protocols`. The `encode_`
 functions and `RGBGather` are in `led_protocols.encoders`: they return the bytes, and your
-program sends them.
+program sends them. So does `DmxUsbProEncoder`, which is in `led_protocols`.
 
 | Protocol | In Python | Lights | Most LEDs in one sender |
 | --- | --- | --- | --- |
 | [Adalight](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/adalight.md) | `encode_adalight` | Arduino and others on a serial port | 65,536 |
 | [Art-Net](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/artnet.md) | `ArtNetSender`, `SharedArtNetSender` | WLED, Art-Net nodes, stage lights | 5,592,405 |
 | [DDP](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/ddp.md) | `DDPSender` | WLED and other LED controllers | 1,431,655,765 |
+| [DMX USB Pro](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/dmx-usb-pro.md) | `DmxUsbProEncoder` | DMX lights, through a box on a serial port. Not tried on a real one yet. | 170 on a port |
 | [E1.31 (sACN)](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/e131.md) | `E131Sender`, `SharedE131Sender` | WLED, sACN nodes, stage lights | 10,922,496 |
 | [Govee](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/govee.md) | `encode_govee` | Govee lights with local control | 255 segments |
 | [Hue Entertainment](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/hue.md) | `HueSender`, `encode_hue` | Philips Hue, through the bridge | 256 channels |

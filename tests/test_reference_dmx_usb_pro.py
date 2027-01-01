@@ -1,10 +1,29 @@
 """What lights on a DMX USB Pro show, and what the box answers."""
 
+import numpy as np
 import pytest
+from colors import DTYPES, ORDERS, WHITES, frame_of, shown
 from hypothesis import given
 from hypothesis import strategies as st
+from numpy.typing import NDArray
 from reference.dmx_usb_pro.record import BOXES, Recording, recordings
 from reference.dmx_usb_pro.simulator import DmxUsbPro, Fixture, message
+
+from led_protocols import DmxUsbProEncoder
+from led_protocols.dmx_usb_pro import (
+    DmxUsbProAnswer,
+    DmxUsbProDevice,
+    DmxUsbProLayout,
+    DmxUsbProManufacturer,
+    DmxUsbProParameters,
+    DmxUsbProReader,
+    DmxUsbProSerialNumber,
+    ask_device,
+    ask_manufacturer,
+    ask_parameters,
+    ask_serial_number,
+    set_parameters,
+)
 
 RECORDINGS = recordings()
 
@@ -189,3 +208,276 @@ def test_label_6_goes_to_both_ports_of_an_ultradmx_pro() -> None:
     box = BOXES["ultradmx_pro"]()
     box.receive(universe(1, 2, 3))
     assert box.leds[0] == box.leds[8] == (1, 2, 3)
+
+
+# The encoder, through the box and its lights.
+
+Leds = list[tuple[int, ...]]
+
+
+def chart_of(layout: DmxUsbProLayout) -> str:
+    """The channels of a light for which this layout is right."""
+    group = layout.pixels_per_device
+    if not 0 < group <= layout.pixel_count:
+        group = layout.pixel_count
+    led = layout.rgb_order + ("" if layout.white_mode == "None" else "W")
+    device = "." * len(layout.pre_amble) + led * group + "." * len(layout.post_amble)
+    return device * (layout.pixel_count // group)
+
+
+def light_of(layout: DmxUsbProLayout) -> Fixture:
+    return Fixture(layout.dmx_start_address, chart_of(layout))
+
+
+def lit(layout: DmxUsbProLayout, frame: NDArray[np.generic]) -> Leds:
+    """What the light has to show. LEDs of an incomplete last group aren't there."""
+    leds = shown(frame, white=layout.white_mode)
+    channels = 3 if layout.white_mode == "None" else 4
+    return [led[:channels] for led in leds][: len(light_of(layout).leds)]
+
+
+@pytest.mark.parametrize(("white", "most"), [("None", 170), ("Accurate", 128)])
+def test_lights_of_every_size(white: str, most: int) -> None:
+    for count in range(1, most + 1):
+        layout = DmxUsbProLayout(pixel_count=count, white_mode=white)
+        encoder, box = DmxUsbProEncoder(), DmxUsbPro(light_of(layout))
+        frame = frame_of(count, "uint8", count)
+        encoder.add(layout).fill(frame.tobytes())
+        picture = encoder.encode()
+        assert len(picture) == 518
+        box.receive(picture)
+        assert box.leds == lit(layout, frame) and not box.refused
+    with pytest.raises(ValueError, match="512 channels"):
+        DmxUsbProLayout(pixel_count=most + 1, white_mode=white)
+
+
+@pytest.mark.parametrize("dtype", [*DTYPES, "bool", "uint64", ">f4"])
+@pytest.mark.parametrize("white", WHITES)
+def test_orders_whites_and_dtypes(white: str, dtype: str) -> None:
+    bits: NDArray[np.generic] = np.array([[True, False, True], [True, True, True]] * 4)
+    frame = bits[:7] if dtype == "bool" else frame_of(7, "float64").astype(dtype)
+    for order in ORDERS:
+        layout = DmxUsbProLayout(pixel_count=7, rgb_order=order, white_mode=white)
+        encoder, box = DmxUsbProEncoder(), DmxUsbPro(light_of(layout))
+        encoder.add(layout).fill(frame)
+        box.receive(encoder.encode())
+        assert box.leds == lit(layout, frame)
+
+
+@st.composite
+def lights(draw: st.DrawFn, ports: int) -> list[DmxUsbProLayout]:
+    """Lights that fit one after the other on the lines of a box."""
+    found: list[DmxUsbProLayout] = []
+    for port in range(1, ports + 1):
+        address = draw(st.integers(1, 100))
+        for _ in range(draw(st.integers(0, 4))):
+            layout = DmxUsbProLayout(
+                pixel_count=draw(st.integers(1, 30)),
+                port=port,
+                dmx_start_address=address,
+                pixels_per_device=draw(st.integers(0, 31)),
+                # Few enough that even the last of four lights is within the 512.
+                pre_amble=draw(st.binary(max_size=1)),
+                post_amble=draw(st.binary(max_size=1)),
+                rgb_order=draw(st.sampled_from(ORDERS)),
+                white_mode=draw(st.sampled_from(WHITES)),
+            )
+            end = address + len(chart_of(layout))
+            found.append(layout)
+            address = end + draw(st.integers(0, 5))
+            if address > 300:
+                break
+    return found
+
+
+@given(st.data())
+def test_lights_that_share_a_box(data: st.DataObject) -> None:
+    ports = data.draw(st.integers(1, 2))
+    layouts = data.draw(lights(ports))
+    encoder = DmxUsbProEncoder(ports=ports)
+    on_port = [[light_of(x) for x in layouts if x.port == p + 1] for p in range(2)]
+    box = DmxUsbPro(*on_port[0], second_port=tuple(on_port[1]) if ports == 2 else None)
+    fixtures = [light for lights in on_port for light in lights]
+    parts = [encoder.add(layout) for layout in layouts]
+    showing: list[Leds] = [
+        [(0,) * len(led) for led in light.leds] for light in fixtures
+    ]
+    ambles = [[0] * len(light.other_channels) for light in fixtures]
+    steps = st.lists(st.integers(0, max(len(parts) - 1, 0)), max_size=6)
+    for start, index in enumerate(data.draw(steps) if parts else []):
+        layout = layouts[index]
+        frame = frame_of(layout.pixel_count, "uint8", start)
+        parts[index].fill(frame)
+        showing[index] = lit(layout, frame)
+        devices = len(fixtures[index].other_channels) // max(
+            1, len(layout.pre_amble + layout.post_amble)
+        )
+        ambles[index] = list((layout.pre_amble + layout.post_amble) * devices)
+        box.receive(encoder.encode())
+        box.run(0.025)
+        assert [light.leds for light in fixtures] == showing
+        assert [light.other_channels for light in fixtures] == ambles
+    box.receive(encoder.blackout())
+    box.run(0.025)
+    assert not any(level for led in box.leds for level in led)
+    assert not any(level for light in fixtures for level in light.other_channels)
+    assert not box.refused
+
+
+def test_the_same_bytes_as_ola_and_qlcplus() -> None:
+    levels = bytes((5 + i * 7) % 256 for i in range(510))
+    last = [(5 + i * 7) % 256 for i in (510, 511)]
+    encoder = DmxUsbProEncoder()
+    # 170 LEDs leave two channels, which a program for desks fills as well.
+    encoder.add(DmxUsbProLayout(pixel_count=170, post_amble=bytes(last))).fill(levels)
+    for program, action in (
+        ("ola", "frame"),
+        ("qlcplus", "frame"),
+        ("qlcplus", "eurolite"),
+    ):
+        assert (
+            encoder.encode()
+            == sent(recorded(program, "enttec", action, "512", "5"))[-1]
+        )
+    two = DmxUsbProEncoder(ports=2)
+    for port in (1, 2):
+        ambles = bytes((level + port - 1) % 256 for level in last)
+        layout = DmxUsbProLayout(pixel_count=170, port=port, post_amble=ambles)
+        two.add(layout).fill(bytes((level + port - 1) % 256 for level in levels))
+    for program in ("ola", "qlcplus"):
+        both = sent(recorded(program, "ultradmx_pro", "two_frames", "512", "5"))[-2:]
+        assert two.encode() == b"".join(both)
+
+
+def test_a_light_that_goes_is_dark_and_the_others_stay() -> None:
+    encoder = DmxUsbProEncoder(ports=2)
+    box = DmxUsbPro(
+        Fixture(1, "RGB"), Fixture(4, "RGB"), second_port=(Fixture(1, "RGB"),)
+    )
+    parts = [
+        encoder.add(DmxUsbProLayout(pixel_count=1, port=port, dmx_start_address=first))
+        for port, first in ((1, 1), (1, 4), (2, 1))
+    ]
+    for part in parts:
+        part.fill(b"\1\2\3")
+    box.receive(encoder.encode())
+    assert box.leds == [(1, 2, 3)] * 3
+    parts[0].remove()
+    parts[2].remove()
+    parts[2].remove()
+    box.receive(encoder.encode())
+    box.run(0.025)
+    assert box.leds == [(0, 0, 0), (1, 2, 3), (0, 0, 0)]
+    # The box repeats the dark picture of port 2 by itself.
+    assert len(encoder.encode()) == 518
+    with pytest.raises(RuntimeError, match="removed"):
+        parts[0].fill(b"\1\2\3")
+    encoder.add(DmxUsbProLayout(pixel_count=1)).fill(b"\7\7\7")
+    box.receive(encoder.encode())
+    box.run(0.025)
+    assert box.leds == [(7, 7, 7), (1, 2, 3), (0, 0, 0)]
+
+
+def test_the_lights_stay_dark_although_the_box_repeats() -> None:
+    """Without blackout() they would go on: nothing tells the box that a program ended."""
+    encoder, box = DmxUsbProEncoder(), DmxUsbPro(Fixture(1, ".RGB"))
+    part = encoder.add(DmxUsbProLayout(pixel_count=1, pre_amble=b"\xff"))
+    part.fill(b"\1\2\3")
+    box.receive(encoder.encode())
+    box.run(60)
+    assert box.leds == [(1, 2, 3)]
+    box.receive(encoder.blackout())
+    box.run(60)
+    assert box.leds == [(0, 0, 0)] and box.ports[0].lights[0].other_channels == [0]
+    # A program that goes on has its picture again.
+    box.receive(encoder.encode())
+    box.run(0.025)
+    assert box.leds == [(1, 2, 3)] and box.ports[0].lights[0].other_channels == [255]
+
+
+def test_levels_outside_of_a_byte_clamp() -> None:
+    encoder, box = DmxUsbProEncoder(), DmxUsbPro(Fixture(1, "RGB"))
+    part = encoder.add(DmxUsbProLayout(pixel_count=1))
+    for dtype in ("float32", "float64", "float16", "int16"):
+        part.fill(np.array([[-5, 300, 255]], dtype=dtype))
+        box.receive(encoder.encode())
+        box.run(0.025)
+        assert box.leds == [(0, 255, 255)]
+        part.fill(bytes(3))
+
+
+# The questions to the box, and its answers.
+
+
+def ask(box: DmxUsbPro, *questions: bytes) -> list[DmxUsbProAnswer]:
+    box.receive(b"".join(questions))
+    return DmxUsbProReader().feed(box.answers())
+
+
+def test_the_questions_are_those_of_ola_and_qlcplus() -> None:
+    questions = [
+        ask_manufacturer(),
+        ask_device(),
+        ask_serial_number(),
+        ask_parameters(),
+    ]
+    assert sent(recorded("ola", "ultradmx_pro", "detect")) == questions
+    assert sent(recorded("qlcplus", "ultradmx_pro", "detect"))[:2] == questions[:2]
+    assert sent(recorded("ola", "enttec", "parameters", "10", "2", "30")) == [
+        set_parameters(break_time=10, mark_after_break=2, rate=30),
+        ask_parameters(),
+    ]
+
+
+def test_the_boxes_say_what_they_are() -> None:
+    questions = (
+        ask_manufacturer(),
+        ask_device(),
+        ask_serial_number(),
+        ask_parameters(),
+    )
+    number = DmxUsbProSerialNumber("01234567")
+    parameters = DmxUsbProParameters(
+        firmware=(1, 44), break_time=9, mark_after_break=1, rate=40
+    )
+    assert ask(BOXES["ultradmx_pro"](), *questions) == [
+        DmxUsbProManufacturer(0x6A6B, "DMXking.com"),
+        DmxUsbProDevice(2, "ultraDMX Pro"),
+        number,
+        parameters,
+    ]
+    # Enttec's own box doesn't know the first two.
+    assert ask(BOXES["enttec"](), *questions) == [number, parameters]
+    assert ask(DmxUsbPro(), ask_serial_number()) == [DmxUsbProSerialNumber(None)]
+
+
+def test_the_box_takes_another_rate() -> None:
+    box = DmxUsbPro(Fixture(1, "RGB"))
+    rate = set_parameters(
+        break_time=20, mark_after_break=3, rate=10, user_data=b"LedFx"
+    )
+    assert ask(box, rate, ask_parameters(5)) == [
+        DmxUsbProParameters(
+            firmware=(1, 44),
+            break_time=20,
+            mark_after_break=3,
+            rate=10,
+            user_data=b"LedFx",
+        )
+    ]
+    encoder = DmxUsbProEncoder()
+    encoder.add(DmxUsbProLayout(pixel_count=1)).fill(b"\1\2\3")
+    box.receive(encoder.encode())
+    box.run(0.99)
+    assert len(box.ports[0].sent_at) == 10 and not box.refused
+
+
+def test_a_question_within_a_show_ends_the_output_until_the_next_picture() -> None:
+    encoder, box = DmxUsbProEncoder(), DmxUsbPro(Fixture(1, "RGB"))
+    encoder.add(DmxUsbProLayout(pixel_count=1)).fill(b"\1\2\3")
+    box.receive(encoder.encode() + ask_parameters())
+    assert box.sending == [True]
+    box.receive(ask_serial_number())
+    assert box.sending == [False]
+    box.receive(encoder.encode())
+    assert box.sending == [True]
