@@ -1,12 +1,12 @@
 [project]
 name = "led-protocols"
 version = "0.12.0"
-description = "Send LED frames over E1.31 (sACN), Art-Net, DDP, OPC, OSC, Hue, LIFX, Nanoleaf and Twinkly, with a Rust engine"
+description = "Send LED frames over E1.31 (sACN), Art-Net, DDP, OPC, OSC, Hue, LIFX, Nanoleaf, Twinkly and WiZ, with a Rust engine"
 requires-python = ">=3.11,<3.16"
 dependencies = ["numpy>=2.0.0,<3.0.0"]
 license = { text = "GPL-3.0 License" }
 readme = "README.md"
-keywords = ["led", "e131", "sacn", "artnet", "ddp", "opc", "osc", "wled", "hue", "lifx", "nanoleaf", "twinkly"]
+keywords = ["led", "e131", "sacn", "artnet", "ddp", "opc", "osc", "wled", "hue", "lifx", "nanoleaf", "twinkly", "wiz"]
 authors = [{ name = "LedFx Developers" }]
 
 [project.urls]
@@ -31,7 +31,19 @@ build-backend = "pdm.backend"
 run-setuptools = true
 includes = ["src/led_protocols"]
 source-includes = ["pdm_build.py", "CONTRIBUTING.md", "docs", "native/Cargo.toml", "native/Cargo.lock", "native/src", "native/tests", "native/bench", "native/build.rs", "rust-toolchain.toml", "tests", "ci"]
-excludes = ["native/target/**", "**/__pycache__/**", "**/.pytest_cache/**"]
+excludes = [
+    "native/target/**",
+    "**/__pycache__/**",
+    "**/.pytest_cache/**",
+    # Lights under a copyleft license, and the tests that need them. They are in the
+    # repository only.
+    "tests/reference/adalight/**",
+    "tests/reference/openrgb/**",
+    "tests/reference/wled/**",
+    "tests/test_reference_adalight.py",
+    "tests/test_reference_openrgb.py",
+    "tests/test_reference_wled.py",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

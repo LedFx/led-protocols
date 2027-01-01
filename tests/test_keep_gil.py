@@ -22,7 +22,13 @@ from test_segmentation import (
     twinkly,
 )
 
-from led_protocols import NanoleafSender
+from led_protocols import (
+    DmxUsbProEncoder,
+    NanoleafSender,
+    WizSender,
+    YeelightSender,
+)
+from led_protocols.dmx_usb_pro import DmxUsbProLayout
 from led_protocols.encoders import encode_openrgb
 from led_protocols.frames import Frame
 
@@ -85,6 +91,24 @@ def test_a_small_frame_does_not_wait_for_a_busy_thread(
     with _a_busy_thread():
         waits = _waits(sender.send)
     # The first lets the GIL go, and each after one that was slow.
+    assert waits < 15
+
+
+def test_a_few_pixels_do_not_wait_for_a_busy_thread() -> None:
+    lamp = YeelightSender._test_sender(method="set_scene")
+    bar = WizSender._test_sender(run_widths=(20,) * 12)
+    box = DmxUsbProEncoder()
+    light = box.add(DmxUsbProLayout(pixel_count=LEDS))
+
+    def send(frame: Frame) -> None:
+        assert isinstance(frame, np.ndarray)
+        lamp.send(frame[:1])
+        bar.send(frame[:12])
+        light.fill(frame)
+        box.encode()
+
+    with _a_busy_thread():
+        waits = _waits(send)
     assert waits < 15
 
 

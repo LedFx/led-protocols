@@ -5,7 +5,7 @@ use crate::destination::SocketDestination;
 use crate::input::Input;
 use crate::output::{Output, lock};
 use crate::pace::{self, Sends};
-use crate::transport::{DatagramTransport, Transport, TransportInfo, send_error};
+use crate::transport::{DatagramTransport, LetGo, Transport, TransportInfo, send_error};
 use pyo3::{
     exceptions::{PyOverflowError, PyValueError},
     prelude::*,
@@ -69,8 +69,8 @@ impl<T: DatagramTransport> State<T> {
 }
 
 impl Sends for State<Transport> {
-    fn transport(&mut self) -> &mut Transport {
-        &mut self.output.transport
+    fn keep_gil(&mut self, let_go: Option<LetGo>) {
+        self.output.transport.keep_gil(let_go);
     }
 }
 
