@@ -1,10 +1,8 @@
 //! Owned channel snapshots and two reusable packet banks. No transport policy.
 use crate::color::Color;
 use crate::convert::to_bytes;
-use pyo3::buffer::PyBuffer;
-use pyo3::exceptions::PyValueError;
+use crate::input::Input;
 use pyo3::prelude::*;
-use pyo3::types::PyMemoryView;
 
 pub type Span = (usize, usize, usize, usize);
 
@@ -81,32 +79,13 @@ impl Levels {
         Ok(&self.colored)
     }
 
-    /// Copy once, attached, from an owning built-in memoryview acquired before
-    /// locking. Typed exports of this view cannot call the original exporter:
-    /// the owning view outlives all temporary PyBuffers, so their release cannot
-    /// release its underlying export. No typed PyBuffer survives this method.
-    pub fn snapshot(&mut self, py: Python<'_>, view: &Bound<'_, PyMemoryView>) -> PyResult<u8> {
-        let frame = view.as_any();
-        let kind;
-        if let Ok(buffer) = PyBuffer::<u8>::get(frame) {
-            if !buffer.is_c_contiguous() {
-                return Err(PyValueError::new_err("noncontiguous frame"));
-            }
-            buffer.copy_to_slice(py, &mut self.bytes)?;
-            kind = 0;
-        } else if let Ok(buffer) = PyBuffer::<f32>::get(frame) {
-            if !buffer.is_c_contiguous() {
-                return Err(PyValueError::new_err("noncontiguous frame"));
-            }
-            buffer.copy_to_slice(py, &mut self.floats)?;
-            kind = 1;
-        } else {
-            let buffer = PyBuffer::<f64>::get(frame)?;
-            if !buffer.is_c_contiguous() {
-                return Err(PyValueError::new_err("noncontiguous frame"));
-            }
-            buffer.copy_to_slice(py, &mut self.doubles)?;
-            kind = 2;
+    /// Copy a frame and say which kind it is, as `convert` takes it.
+    pub fn snapshot(&mut self, py: Python<'_>, input: &Input) -> PyResult<u8> {
+        let kind = input.kind().unwrap_or(2);
+        match kind {
+            0 => input.copy(py, &mut self.bytes)?,
+            1 => input.copy(py, &mut self.floats)?,
+            _ => input.copy(py, &mut self.doubles)?,
         }
         Ok(kind)
     }
@@ -181,12 +160,8 @@ impl Banks {
     }
 
     /// See Levels::snapshot.
-    pub fn snapshot_input(
-        &mut self,
-        py: Python<'_>,
-        view: &Bound<'_, PyMemoryView>,
-    ) -> PyResult<u8> {
-        self.levels.snapshot(py, view)
+    pub fn snapshot_input(&mut self, py: Python<'_>, input: &Input) -> PyResult<u8> {
+        self.levels.snapshot(py, input)
     }
 
     #[cfg(test)]

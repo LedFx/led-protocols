@@ -124,7 +124,8 @@ class E131Part:
         Takes what E131Sender.send() takes. Raises RuntimeError once the light is
         removed or the sender closed.
         """
-        self._native.fill(normalize_frame(frame, self.layout.channel_count))
+        if not self._native.fill_common(frame):
+            self._native.fill(normalize_frame(frame, self.layout.channel_count))
 
     def remove(self) -> None:
         """Take the light out of the sender, which clears its channels.
@@ -465,7 +466,8 @@ class E131Sender:
         sync that cannot go out is skipped.
         """
         now = self._sender._clock()
-        self._part.send(normalize_frame(frame, self.layout.channel_count), now)
+        if not self._part.send_common(frame, now):
+            self._part.send(normalize_frame(frame, self.layout.channel_count), now)
 
     def service(self, now: float | None = None) -> None:
         """Send discovery, and refresh the last frame when it is due.

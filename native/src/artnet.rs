@@ -4,6 +4,7 @@ use crate::{
     color::{Color, White},
     convert::{wrap_f32, wrap_f64},
     destination::SocketDestination,
+    input::Input,
     original::Original,
     output::{Output, lock, poisoned, with_descriptors},
     transport::{
@@ -15,7 +16,6 @@ use crate::{
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
-    types::PyMemoryView,
 };
 use std::{
     io,
@@ -315,11 +315,28 @@ pub struct ArtNetEnginePart {
 impl ArtNetEnginePart {
     /// Put a frame into the next picture. Sends nothing.
     fn fill(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<()> {
-        self.put(py, frame, kind, |_| Ok(()))
+        self.put(py, Input::new(frame)?, kind, |_| Ok(()))
     }
     /// Put a frame into the next picture and send that, with no other call in between.
     fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<()> {
-        self.put(py, frame, kind, |state| state.send().map_err(os_error))
+        self.put(py, Input::new(frame)?, kind, |state| {
+            state.send().map_err(os_error)
+        })
+    }
+    /// Like fill and send, for a frame as `Input::common` takes it. False for another:
+    /// nothing was done.
+    fn fill_common(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let Some((input, kind)) = Input::common(frame, self.count, Some(3)) else {
+            return Ok(false);
+        };
+        self.put(py, input, kind, |_| Ok(())).and(Ok(true))
+    }
+    fn send_common(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let Some((input, kind)) = Input::common(frame, self.count, Some(3)) else {
+            return Ok(false);
+        };
+        self.put(py, input, kind, |state| state.send().map_err(os_error))
+            .and(Ok(true))
     }
     /// Take the part out: its channels go dark at once. Gives the error if that failed.
     fn remove(&self, py: Python<'_>) -> PyResult<Option<String>> {
@@ -332,7 +349,7 @@ impl ArtNetEnginePart {
     fn put(
         &self,
         py: Python<'_>,
-        frame: &Bound<'_, PyAny>,
+        input: Input,
         kind: u8,
         then: impl FnOnce(&mut State<Transport>) -> PyResult<()> + Send,
     ) -> PyResult<()> {
@@ -341,7 +358,6 @@ impl ArtNetEnginePart {
             return Err(PyValueError::new_err("invalid Art-Net numeric kind"));
         }
         let ready = kind == 6;
-        let view = PyMemoryView::from(frame)?;
         let result = {
             let mut frame = lock(py, &self.frame)?;
             let (kind, count) = if ready {
@@ -349,7 +365,7 @@ impl ArtNetEnginePart {
             } else {
                 (kind, self.count)
             };
-            frame.input.snapshot(py, &view, kind, count)?;
+            frame.input.snapshot(py, &input, kind, count)?;
             let frame = &mut *frame;
             py.detach(|| {
                 // Only the part is locked for the conversion, so the others go on.
@@ -362,7 +378,7 @@ impl ArtNetEnginePart {
                 then(&mut state)
             })
         };
-        drop(view);
+        drop(input);
         result
     }
 }

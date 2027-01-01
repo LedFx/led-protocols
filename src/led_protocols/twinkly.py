@@ -132,6 +132,8 @@ class TwinklySender:
         may notice only on a later send, so one that succeeds does not prove that the
         receiver is there, and the first after it is back can still raise.
         """
+        if self._engine.send_common(frame):
+            return
         normalized, kind, count = _pixels(
             frame, self._channels, self._pixel_count, "clip"
         )

@@ -194,6 +194,17 @@ draft was given up.
 
 Releases from before this process have no attestations.
 
+## The way of a frame
+
+`native/src/input.rs` takes a common frame, which needs nothing from Python, and the `send` of each
+sender tries that first: `send_common`, or `common_pixels` for what only makes bytes. It does
+nothing for another frame and says so. Only then Python checks the frame, makes an array of it that
+the native code takes, and raises the errors. `tests/test_common_frames.py` sends every kind of
+frame both ways and compares the packets and the errors. Add a new sender to it.
+
+A release build is one unit with link time optimization (`[profile.release]` in
+`native/Cargo.toml`), so measure with `--release`.
+
 ## SIMD
 
 Levels become bytes in `native/src/convert.rs`, with one kernel for each rule (wrap, strict,

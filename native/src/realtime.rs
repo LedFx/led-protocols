@@ -2,12 +2,13 @@
 use crate::{
     color::{Color, White},
     destination::SocketDestination,
+    input::Input,
     original::Original,
     osc,
     output::{Output, lock},
     transport::{DatagramTransport, Transport, TransportInfo, send_error},
 };
-use pyo3::{exceptions::PyValueError, prelude::*, types::PyMemoryView};
+use pyo3::{exceptions::PyValueError, prelude::*};
 use std::{io, sync::Mutex};
 
 /// WLED on an ESP32 reads at most this much of a realtime datagram and drops the rest.
@@ -257,6 +258,19 @@ pub struct StatefulEngine {
     inner: Mutex<State<Transport>>,
     count: usize,
 }
+impl StatefulEngine {
+    fn send_input(&self, py: Python<'_>, input: Input, kind: u8, now: f64) -> PyResult<bool> {
+        let result = {
+            let mut state = lock(py, &self.inner)?;
+            state.output.check_open()?;
+            state.current.snapshot(py, &input, kind, self.count)?;
+            let state = &mut *state;
+            py.detach(|| state.send(now))
+        };
+        drop(input);
+        result.map_err(send_error)
+    }
+}
 #[pymethods]
 impl StatefulEngine {
     #[new]
@@ -316,17 +330,20 @@ impl StatefulEngine {
             }),
         })
     }
-    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8, now: f64) -> PyResult<bool> {
-        let view = PyMemoryView::from(frame)?;
-        let result = {
-            let mut state = lock(py, &self.inner)?;
-            state.output.check_open()?;
-            state.current.snapshot(py, &view, kind, self.count)?;
-            let state = &mut *state;
-            py.detach(|| state.send(now))
+    /// Send a frame as `Input::common` takes it. None for another: nothing was done.
+    fn send_common(
+        &self,
+        py: Python<'_>,
+        frame: &Bound<'_, PyAny>,
+        now: f64,
+    ) -> PyResult<Option<bool>> {
+        let Some((input, kind)) = Input::common(frame, self.count, Some(3)) else {
+            return Ok(None);
         };
-        drop(view);
-        result.map_err(send_error)
+        self.send_input(py, input, kind, now).map(Some)
+    }
+    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8, now: f64) -> PyResult<bool> {
+        self.send_input(py, Input::new(frame)?, kind, now)
     }
     fn frame_counters(&self, py: Python<'_>) -> PyResult<(u64, u64, u64)> {
         let s = lock(py, &self.inner)?;

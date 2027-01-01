@@ -4,13 +4,12 @@ mod config;
 mod io;
 mod session;
 
-use crate::{buffer::NumericPolicy, destination::IpDestination, encoders, test_gate};
+use crate::{buffer::NumericPolicy, destination::IpDestination, encoders, input::Input, test_gate};
 use config::{Cancellation, HueConfig, HueError};
 use io::Client;
 use pyo3::{
     exceptions::{PyConnectionError, PyOSError, PyRuntimeError, PyTimeoutError, PyValueError},
     prelude::*,
-    types::PyMemoryView,
 };
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{
@@ -300,16 +299,16 @@ impl HueEngine {
     }
 
     fn snapshot(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<Vec<u8>> {
-        let view = PyMemoryView::from(frame)?;
+        let input = Input::new(frame)?;
         let mut channels = encoders::Channels::default();
-        channels.snapshot(py, &view, kind, self.layout.count * 3)?;
+        channels.snapshot(py, &input, kind, self.layout.count * 3)?;
         let packet = py.detach(|| {
             channels
                 .convert(NumericPolicy::Strict)
                 .map(|rgb| self.layout.pack(rgb))
         });
         // Release exporter while attached, before any engine/session mutex.
-        drop(view);
+        drop(input);
         packet.map_err(encoders::error)
     }
 }

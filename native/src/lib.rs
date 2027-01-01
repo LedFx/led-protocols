@@ -8,6 +8,7 @@ pub mod ddp;
 mod destination;
 mod encoders;
 mod hue;
+mod input;
 mod lifx;
 mod nanoleaf;
 pub mod opc;
@@ -24,11 +25,12 @@ pub mod universes;
 use crate::buffer::{Levels, NumericPolicy};
 use crate::color::Color;
 use crate::destination::SocketDestination;
+use crate::input::Input;
 use crate::output::{lock, poisoned};
 use crate::sender::Sender;
 use crate::transport::{Destinations, Transport, TransportInfo, os_error, send_error};
 use crate::universes::{Bank, Placement};
-use pyo3::types::{PyDict, PyMemoryView};
+use pyo3::types::PyDict;
 use std::net::SocketAddrV4;
 
 #[pyfunction]
@@ -59,6 +61,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<encoders::RGBGather>()?;
     module.add_class::<hue::HueEngine>()?;
     module.add_function(wrap_pyfunction!(engine_info, module)?)?;
+    module.add_function(wrap_pyfunction!(input::common_pixels, module)?)?;
     module.add_function(wrap_pyfunction!(encoders::encode_adalight, module)?)?;
     module.add_function(wrap_pyfunction!(encoders::encode_openrgb, module)?)?;
     module.add_function(wrap_pyfunction!(encoders::encode_hue, module)?)?;
@@ -88,6 +91,7 @@ pub struct EnginePart {
     engine: Arc<Mutex<Sender<Transport>>>,
     part: usize,
     levels: Mutex<Levels>,
+    count: usize,
 }
 /// The sockets an E1.31 engine needs. Unicast sends every universe and its
 /// sync to one receiver, which its socket connects to; only discovery, which
@@ -130,11 +134,28 @@ fn construct(
 impl EnginePart {
     /// Put a frame into the next picture. Sends nothing.
     fn fill(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<()> {
-        self.put(py, frame, |_| Ok(()))
+        self.put(py, Input::new(frame)?, |_| Ok(()))
     }
     /// Put a frame into the next picture and send that, with no other call in between.
     fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, now: f64) -> PyResult<()> {
-        self.put(py, frame, |sender| sender.send(now).map_err(send_error))
+        self.put(py, Input::new(frame)?, |sender| {
+            sender.send(now).map_err(send_error)
+        })
+    }
+    /// Like fill and send, for a frame as `Input::common` takes it. False for another:
+    /// nothing was done.
+    fn fill_common(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let Some((input, _)) = Input::common(frame, self.count, None) else {
+            return Ok(false);
+        };
+        self.put(py, input, |_| Ok(())).and(Ok(true))
+    }
+    fn send_common(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, now: f64) -> PyResult<bool> {
+        let Some((input, _)) = Input::common(frame, self.count, None) else {
+            return Ok(false);
+        };
+        self.put(py, input, |sender| sender.send(now).map_err(send_error))
+            .and(Ok(true))
     }
     /// Take the part out: its channels go dark at once. `discovery` names the
     /// universes that are left. Gives the error if the dark packets can't go out.
@@ -151,16 +172,12 @@ impl EnginePart {
     fn put(
         &self,
         py: Python<'_>,
-        frame: &Bound<'_, PyAny>,
+        input: Input,
         then: impl FnOnce(&mut Sender<Transport>) -> PyResult<()> + Send,
     ) -> PyResult<()> {
-        // Exporter callbacks run here, before any engine lock. Keep this owning
-        // built-in view alive until after the guard drops, so typed PyBuffer
-        // release during snapshot cannot release the original caller export.
-        let view = PyMemoryView::from(frame)?;
         let result = {
             let mut levels = lock(py, &self.levels)?;
-            let kind = levels.snapshot(py, &view)?;
+            let kind = levels.snapshot(py, &input)?;
             let levels = &mut *levels;
             py.detach(|| {
                 // Only the part is locked for the conversion, so the others go on.
@@ -175,7 +192,7 @@ impl EnginePart {
                 then(&mut sender)
             })
         };
-        drop(view); // Attached exporter release may re-enter; mutex is free.
+        drop(input); // The exporter's release may send again; the locks are free.
         result
     }
 }
@@ -284,6 +301,7 @@ impl Engine {
             engine: Arc::clone(&self.inner),
             part,
             levels: Mutex::new(levels),
+            count,
         })
     }
     /// Send one picture of all parts.

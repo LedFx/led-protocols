@@ -1,6 +1,6 @@
 //! Exact owned numeric snapshots; dyadics are used only for mixed/rare formats.
-use crate::change_mask;
-use pyo3::{buffer::PyBuffer, exceptions::PyValueError, prelude::*, types::PyMemoryView};
+use crate::{change_mask, input::Input};
+use pyo3::{buffer::Element, exceptions::PyValueError, prelude::*};
 
 /// What OSC sends for each byte.
 const OSC_LEVELS: [f32; 256] = {
@@ -110,30 +110,26 @@ impl Original {
     pub fn snapshot(
         &mut self,
         py: Python<'_>,
-        view: &Bound<'_, PyMemoryView>,
+        input: &Input,
         kind: u8,
         count: usize,
     ) -> PyResult<()> {
-        fn copy<T: pyo3::buffer::Element + Copy + Default>(
+        fn copy<T: Element + Default>(
             py: Python<'_>,
-            view: &Bound<'_, PyMemoryView>,
+            input: &Input,
             output: &mut Vec<T>,
             count: usize,
         ) -> PyResult<()> {
-            let buffer = PyBuffer::<T>::get(view.as_any())?;
-            if !buffer.is_c_contiguous() {
-                return Err(PyValueError::new_err("noncontiguous input"));
-            }
             output.resize(count, T::default());
-            buffer.copy_to_slice(py, output)
+            input.copy(py, output)
         }
         match kind {
-            0 => copy(py, view, &mut self.bytes, count)?,
-            1 => copy(py, view, &mut self.floats, count)?,
-            2 => copy(py, view, &mut self.doubles, count)?,
-            3 => copy(py, view, &mut self.signed, count)?,
-            4 => copy(py, view, &mut self.unsigned, count)?,
-            5 => copy(py, view, &mut self.rare, count * 3)?,
+            0 => copy(py, input, &mut self.bytes, count)?,
+            1 => copy(py, input, &mut self.floats, count)?,
+            2 => copy(py, input, &mut self.doubles, count)?,
+            3 => copy(py, input, &mut self.signed, count)?,
+            4 => copy(py, input, &mut self.unsigned, count)?,
+            5 => copy(py, input, &mut self.rare, count * 3)?,
             _ => return Err(PyValueError::new_err("invalid original numeric kind")),
         }
         self.kind = kind;

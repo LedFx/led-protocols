@@ -13,6 +13,13 @@ number of them. `TwinklySender` also takes frames of four channels for RGBW ligh
 
 A frame of the wrong size raises `ValueError`, and nothing is sent.
 
+## The fastest frames
+
+A frame goes straight to the native code if it is `bytes`, a `bytearray`, a `memoryview`, or a
+contiguous NumPy array of `uint8`, `float32` or `float64` in the computer's byte order. All
+others, also those of a subclass of `numpy.ndarray`, go through NumPy first. They give the same
+result. For a few hundred LEDs that takes longer than sending.
+
 ## What becomes of a level
 
 Floats are cut off, not rounded: 254.9 becomes 254. What happens outside 0 to 255 depends

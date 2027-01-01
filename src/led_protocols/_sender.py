@@ -134,9 +134,10 @@ class _PacketSender:
         may notice only on a later send, so one that succeeds does not prove that the
         receiver is there, and the first after it is back can still raise.
         """
-        self._engine.send(
-            _normalize(frame, self.channel_count, self._protocol == "opc")
-        )
+        if not self._engine.send_common(frame):
+            self._engine.send(
+                _normalize(frame, self.channel_count, self._protocol == "opc")
+            )
 
     def close(self) -> None:
         self._engine.close()
@@ -163,12 +164,15 @@ class _StatefulSender:
         may notice only on a later send, so one that succeeds does not prove that the
         receiver is there, and the first after it is back can still raise.
         """
-        from led_protocols.original import original
+        if now is None:
+            now = time.monotonic()
+        sent = self._engine.send_common(frame, now)
+        if sent is None:
+            from led_protocols.original import original
 
-        normalized, kind = original(frame, self.channel_count)
-        return self._engine.send(
-            normalized, kind, time.monotonic() if now is None else now
-        )
+            normalized, kind = original(frame, self.channel_count)
+            sent = self._engine.send(normalized, kind, now)
+        return sent
 
     def close(self) -> None:
         self._engine.close()

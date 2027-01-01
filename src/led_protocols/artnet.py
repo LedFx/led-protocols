@@ -150,7 +150,8 @@ class ArtNetPart:
         Takes what ArtNetSender.send() takes. Raises RuntimeError once the light is
         removed or the sender closed.
         """
-        self._native.fill(*_normalized(frame, self.layout))
+        if not self._native.fill_common(frame):
+            self._native.fill(*_normalized(frame, self.layout))
 
     def remove(self) -> None:
         """Take the light out of the sender, which clears its channels.
@@ -402,7 +403,8 @@ class ArtNetSender:
         receiver is there, and the first after it is back can still raise. A
         broadcast sender reports neither.
         """
-        self._part.send(*_normalized(frame, self._layout))
+        if not self._part.send_common(frame):
+            self._part.send(*_normalized(frame, self._layout))
 
     def close(self, blackout: bool = True) -> None:
         """Wait for any in-flight frame, then use a separate 200ms blackout budget.

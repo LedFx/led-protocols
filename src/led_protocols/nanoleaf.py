@@ -67,8 +67,9 @@ class NanoleafSender:
         may notice only on a later send, so one that succeeds does not prove that the
         receiver is there, and the first after it is back can still raise.
         """
-        normalized, _, _ = _nanoleaf_frame(frame, self._count)
-        self._engine.send(normalized)
+        if not self._engine.send_common(frame):
+            normalized, _, _ = _nanoleaf_frame(frame, self._count)
+            self._engine.send(normalized)
 
     def close(self) -> None:
         self._engine.close()
