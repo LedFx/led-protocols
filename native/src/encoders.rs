@@ -1,6 +1,5 @@
 //! Vendor byte encoding only. The caller retains its serial/SDK/DTLS transport.
 use crate::{
-    buffer::NumericPolicy,
     color::{Color, White},
     convert::to_bytes,
     hue::{self, HueLayout},
@@ -8,12 +7,7 @@ use crate::{
     original::Original,
     transport::os_error,
 };
-use pyo3::{
-    exceptions::{PyOverflowError, PyValueError},
-    prelude::*,
-    sync::MutexExt,
-    types::PyBytes,
-};
+use pyo3::{exceptions::PyValueError, prelude::*, sync::MutexExt, types::PyBytes};
 use std::{io, sync::Mutex};
 
 #[derive(Default)]
@@ -39,30 +33,20 @@ impl Channels {
         self.original.bytes = bytes;
         self.original.kind = 0;
     }
-    pub(crate) fn convert(&mut self, policy: NumericPolicy) -> Result<&[u8], &'static str> {
+    pub(crate) fn convert(&mut self) -> Result<&[u8], &'static str> {
         let input = &self.original;
         if input.kind == 0 {
             return Ok(&input.bytes);
         }
-        // For Hue. The others raise a ValueError for every invalid level.
-        let names_infinity = matches!(policy, NumericPolicy::Strict);
         let bytes = &mut self.converted;
         if input.kind == 1 {
             bytes.resize(input.floats.len(), 0);
-            to_bytes(policy, &input.floats, bytes, names_infinity)?;
+            to_bytes(&input.floats, bytes)?;
         } else {
             bytes.resize(input.doubles.len(), 0);
-            to_bytes(policy, &input.doubles, bytes, names_infinity)?;
+            to_bytes(&input.doubles, bytes)?;
         }
         Ok(&self.converted)
-    }
-}
-
-pub(crate) fn error(message: &'static str) -> PyErr {
-    if message == "infinite channel level" {
-        PyOverflowError::new_err(message)
-    } else {
-        PyValueError::new_err(message)
     }
 }
 
@@ -75,7 +59,7 @@ pub(crate) enum SendError {
 impl From<SendError> for PyErr {
     fn from(failure: SendError) -> Self {
         match failure {
-            SendError::Frame(message) => error(message),
+            SendError::Frame(message) => PyValueError::new_err(message),
             SendError::Transport(failure) => os_error(failure),
         }
     }
@@ -117,7 +101,7 @@ impl RGBGather {
             state.snapshot(py, &input, kind, self.indices.len() * 3)?;
             let state = &mut *state;
             py.detach(|| {
-                let rgb = state.convert(NumericPolicy::Wrap)?;
+                let rgb = state.convert()?;
                 let mut output = Vec::with_capacity(rgb.len());
                 for &index in &self.indices {
                     output.extend_from_slice(&rgb[index * 3..index * 3 + 3]);
@@ -126,7 +110,7 @@ impl RGBGather {
             })
         };
         drop(input);
-        Ok(PyBytes::new(py, &result.map_err(error)?).unbind())
+        Ok(PyBytes::new(py, &result.map_err(PyValueError::new_err)?).unbind())
     }
 }
 
@@ -135,13 +119,12 @@ fn encode<F>(
     frame: &Bound<'_, PyAny>,
     kind: u8,
     count: usize,
-    policy: NumericPolicy,
     pack: F,
 ) -> PyResult<Py<PyBytes>>
 where
     F: FnOnce(&[u8]) -> Vec<u8> + Send,
 {
-    let packet = convert(py, frame, kind, count, policy, pack)?;
+    let packet = convert(py, frame, kind, count, pack)?;
     Ok(PyBytes::new(py, &packet).unbind())
 }
 
@@ -151,7 +134,6 @@ fn convert<F, T>(
     frame: &Bound<'_, PyAny>,
     kind: u8,
     count: usize,
-    policy: NumericPolicy,
     pack: F,
 ) -> PyResult<T>
 where
@@ -161,9 +143,9 @@ where
     let input = Input::new(frame)?;
     let mut channels = Channels::default();
     channels.snapshot(py, &input, kind, count * 3)?;
-    let result = py.detach(|| channels.convert(policy).map(pack));
+    let result = py.detach(|| channels.convert().map(pack));
     drop(input);
-    result.map_err(error)
+    result.map_err(PyValueError::new_err)
 }
 
 #[pyfunction]
@@ -186,7 +168,7 @@ pub fn encode_adalight(
         "BGR" => [2, 1, 0],
         _ => return Err(PyValueError::new_err("invalid RGB order")),
     };
-    encode(py, frame, kind, count, NumericPolicy::Wrap, |rgb| {
+    encode(py, frame, kind, count, |rgb| {
         pack_adalight(rgb, count, indices)
     })
 }
@@ -202,7 +184,7 @@ pub fn encode_openrgb(
     if !(1..=65535).contains(&count) {
         return Err(PyValueError::new_err("invalid OpenRGB count"));
     }
-    encode(py, frame, kind, count, NumericPolicy::Wrap, |rgb| {
+    encode(py, frame, kind, count, |rgb| {
         pack_openrgb(rgb, count, device_id)
     })
 }
@@ -222,9 +204,7 @@ pub fn encode_hue(
     if ids.len() != count {
         return Err(PyValueError::new_err("invalid Hue metadata"));
     }
-    encode(py, frame, kind, count, NumericPolicy::Strict, |rgb| {
-        layout.into_packet(rgb)
-    })
+    encode(py, frame, kind, count, |rgb| layout.into_packet(rgb))
 }
 
 #[pyfunction]
@@ -238,7 +218,7 @@ pub fn encode_govee(
     if !(1..=255).contains(&count) {
         return Err(PyValueError::new_err("invalid Govee count"));
     }
-    encode(py, frame, kind, count, NumericPolicy::Wrap, |rgb| {
+    encode(py, frame, kind, count, |rgb| {
         pack_govee(rgb, count, stretch)
     })
 }
@@ -256,7 +236,7 @@ pub fn encode_nanoleaf_anim_data(
     if ids.len() != count {
         return Err(PyValueError::new_err("invalid Nanoleaf panel layout"));
     }
-    convert(py, frame, kind, count, NumericPolicy::Clip, |rgb| {
+    convert(py, frame, kind, count, |rgb| {
         pack_nanoleaf_anim_data(rgb, &ids)
     })
 }
@@ -540,10 +520,11 @@ mod tests {
                     for _ in 0..repeats {
                         match operation {
                             0 => {
-                                black_box(crate::convert::wrap_f64(
+                                crate::convert::to_bytes(
                                     black_box(&floats),
                                     black_box(&mut converted),
-                                ));
+                                )
+                                .unwrap();
                             }
                             1 => {
                                 black_box(pack_adalight(black_box(&input), pixels, [2, 0, 1]));

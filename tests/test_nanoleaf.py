@@ -43,7 +43,6 @@ def test_clipping_avoids_platform_dependent_int_overflow() -> None:
     before = s._engine.committed_copy()
     for frame in (
         np.array([[1, 2, np.nan]]),
-        np.array([[1, 2, np.inf]]),
         np.zeros((2, 3)),
     ):
         with pytest.raises(ValueError):

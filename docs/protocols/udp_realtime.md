@@ -49,7 +49,7 @@ WLED is what receives them. WLED takes these packets on its Hyperion port, 19446
 packet, also the one that `DRGBW` falls back to for more LEDs, has the whole color in red,
 green and blue. Without a `white_mode` the white in `DRGBW` is 0.
 
-Levels outside 0 to 255 [wrap](../frames.md#what-becomes-of-a-level).
+Levels outside 0 to 255 [are clamped](../frames.md#what-becomes-of-a-level).
 
 ## Frames that don't change
 

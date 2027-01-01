@@ -74,10 +74,11 @@ on, until none has come for four seconds.
 
 ## Levels
 
-Levels outside 0 to 255 [wrap](../frames.md#what-becomes-of-a-level). White comes out of the
-original levels, before they become bytes, with the precision of their type. `Accurate`
-can't subtract booleans and raises `TypeError` for them. NaN and infinity raise
-`ValueError`, also if the subtraction makes them.
+White comes out of the levels as you give them, with the precision of their type. Only then
+they become bytes, and what is outside 0 to 255
+[is clamped](../frames.md#what-becomes-of-a-level). So red 300, green 200 and blue 100 with
+`Accurate` are red 200, green 100, blue 0 and white 100. `Accurate` can't subtract booleans and
+raises `TypeError` for them.
 
 ## Time and closing
 

@@ -22,27 +22,18 @@ result. For a few hundred LEDs that takes longer than sending.
 
 ## What becomes of a level
 
-Floats are cut off, not rounded: 254.9 becomes 254. What happens outside 0 to 255 depends
-on the protocol:
+Every protocol has the same rule: a level goes from 0 to 255. What is below becomes 0, and what
+is above becomes 255. Floats are cut off, not rounded, so 254.9 becomes 254. Infinity is a level
+like any other.
 
-| Rule | -1 | 300 | 1e300 | NaN | Infinity | Used by |
-| --- | --- | --- | --- | --- | --- | --- |
-| wrap | 255 | 44 | 0 | `ValueError` | `ValueError` | DDP, Art-Net, UDP realtime, Adalight, Govee, OpenRGB, `RGBGather` |
-| clamp | 0 | 255 | 255 | `ValueError` | `ValueError`, for OPC `OverflowError` | OPC, LIFX, Nanoleaf, Twinkly |
-| strict | `ValueError` | `ValueError` | `ValueError` | `ValueError` | `ValueError`, for Hue `OverflowError` | E1.31, Hue |
+| Level | -1 | 254.9 | 300 | 1e300 | Infinity | -Infinity | NaN |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Sent | 0 | 254 | 255 | 255 | 255 | 0 | `ValueError` |
 
-- **wrap** is the value modulo 256. A float counts from -2³¹ up to, but not including, 2³¹;
-  outside of that it becomes 0. Integers of any size keep their low byte. The result is the
-  same for every input type and processor, where NumPy's own cast of such a float to
-  `uint8` depends on the platform.
-- **strict** takes floats between -1 and 256, both excluded, and integers from 0 to 255.
-- OSC sends floats, not bytes, and has [a rule of its own](protocols/osc.md#levels).
+Every level is checked before anything is sent: a frame with one NaN changes nothing at the
+light. `longdouble` and `float16` keep their precision until they become bytes.
 
-Every level is checked before anything is sent. A frame with one bad level changes nothing
-at the light. `longdouble` and `float16` keep their precision until they become bytes.
-
-If your levels can leave 0 to 255, clip them first (`numpy.clip(frame, 0, 255)`). Then all
-protocols agree.
+OSC sends the same whole numbers [divided by 255](protocols/osc.md#levels).
 
 ## Who owns the frame
 

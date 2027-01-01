@@ -12,7 +12,8 @@ assert packet[:3] == b"Ada"
 ```
 
 A frame has 1 to 65,536 LEDs. `color_order` is one of `RGB`, `RBG`, `GRB`, `GBR`, `BRG` and
-`BGR`. Levels outside 0 to 255 [wrap](../frames.md#what-becomes-of-a-level).
+`BGR`. Levels outside 0 to 255
+[are clamped](../frames.md#what-becomes-of-a-level).
 
 The header has the number of LEDs less one, as
 [Adafruit's original receiver](https://github.com/adafruit/Adalight/blob/b9d88f8a05e5a3099e9b855cea88b3b29351652c/Arduino/LEDstream/LEDstream.pde#L183-L189)

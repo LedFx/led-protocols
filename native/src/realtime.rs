@@ -105,10 +105,10 @@ impl Layout {
         }
     }
     /// Fill the packets. True when they carry every LED, also those that didn't change.
-    fn pack(&mut self, bytes: &[u8], floats: &[f32], mask: &[bool], changed: usize) -> bool {
+    fn pack(&mut self, bytes: &[u8], mask: &[bool], changed: usize) -> bool {
         match self {
             Self::Osc(l) => {
-                l.pack(floats);
+                l.pack(bytes);
                 true
             }
             Self::Realtime {
@@ -173,7 +173,6 @@ struct State<T: DatagramTransport> {
     previous: Original,
     initialized: bool,
     bytes: Vec<u8>,
-    floats: Vec<f32>,
     mask: Vec<bool>,
     layout: Layout,
     committed: Vec<Vec<u8>>,
@@ -202,13 +201,11 @@ impl<T: DatagramTransport> State<T> {
         let interval_over = |since: Option<f64>| since.is_none_or(|t| now > t + self.interval);
         let suppress = self.minimise && !interval_over(self.last);
         let whole_due = interval_over(self.last_whole);
-        // Equality to a successfully validated same-dtype common snapshot proves
-        // OSC domain validity. Snapshot shape/export validation already ran under
-        // the GIL. Rare/cross-dtype and realtime routes retain validation first.
+        // A frame that equals one of its own kind which went out has no NaN either, so
+        // it needs no conversion.
         let typed_osc_change = if self.layout.is_osc()
             && suppress
             && self.initialized
-            && self.current.kind <= 4
             && self.current.kind == self.previous.kind
         {
             Some(self.current.changed(&self.previous, true, &mut self.mask))
@@ -221,7 +218,7 @@ impl<T: DatagramTransport> State<T> {
             return Ok(false);
         }
         self.current
-            .encode(self.layout.is_osc(), &mut self.bytes, &mut self.floats)
+            .encode(&mut self.bytes)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         let mut changed = match typed_osc_change {
             Some(changed) => changed,
@@ -242,9 +239,7 @@ impl<T: DatagramTransport> State<T> {
             self.mask.fill(true);
             changed = self.mask.len();
         }
-        let whole = self
-            .layout
-            .pack(&self.bytes, &self.floats, &self.mask, changed);
+        let whole = self.layout.pack(&self.bytes, &self.mask, changed);
         self.output.send_frame(self.layout.packets())?;
         // pack() writes all that changes, whatever the packets had before.
         std::mem::swap(&mut self.committed, self.layout.packets_mut());
@@ -347,7 +342,6 @@ impl StatefulEngine {
                 previous: Original::default(),
                 initialized: false,
                 bytes: vec![0; count],
-                floats: vec![0.0; count],
                 mask: vec![false; pixels],
                 committed: layout.packets().to_vec(),
                 layout,

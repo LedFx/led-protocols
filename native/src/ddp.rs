@@ -1,14 +1,11 @@
 //! Whole-frame DDP/OPC engine sharing owned banks and deadline UDP transport.
-use crate::buffer::{Banks, Levels, NumericPolicy};
+use crate::buffer::{Banks, Levels};
 use crate::color::{Color, White};
 use crate::destination::SocketDestination;
 use crate::input::Input;
 use crate::output::{Output, lock};
 use crate::transport::{DatagramTransport, Transport, TransportInfo, send_error};
-use pyo3::{
-    exceptions::{PyOverflowError, PyValueError},
-    prelude::*,
-};
+use pyo3::{exceptions::PyValueError, prelude::*};
 use std::{io, sync::Mutex};
 
 /// The data types of the DDP specification: bits 3-5 name the colors, and 3 in the
@@ -40,7 +37,7 @@ fn banks(count: usize, id: u8, color: Color) -> Result<Banks, &'static str> {
         spans.push((templates.len(), start, 0, len));
         templates.push(p);
     }
-    let levels = Levels::new(count, NumericPolicy::Wrap, color)?;
+    let levels = Levels::new(count, color)?;
     Banks::with_levels(templates, spans, levels, 10)
 }
 
@@ -84,13 +81,7 @@ impl PacketEngine {
             py.detach(|| s.send(kind))
         };
         drop(input);
-        result.map_err(|e| {
-            if e.to_string() == "infinite channel level" {
-                PyOverflowError::new_err(e.to_string())
-            } else {
-                send_error(e)
-            }
-        })
+        result.map_err(send_error)
     }
 }
 #[pymethods]

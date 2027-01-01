@@ -4,12 +4,10 @@ import struct
 import time
 from collections.abc import Callable
 from ipaddress import IPv4Address
-from typing import cast
 
 import numpy as np
 import pytest
 from busy_engine import assert_waits_without_the_gil
-from numpy.typing import NDArray
 
 from led_protocols import OSCSender, UDPRealtimeSender
 
@@ -64,6 +62,11 @@ def decode(data: bytes) -> tuple[str, str, tuple[float, ...]]:
     return path, tags, struct.unpack(f">{tags.count('f')}f", data[offset:])
 
 
+def osc_level(value: float | np.generic) -> float:
+    """What goes out for a level: 0 to 1, as a float of 32 bits."""
+    return struct.unpack(">f", struct.pack(">f", min(255, max(0, int(value))) / 255))[0]
+
+
 @pytest.mark.parametrize("mode", MODES)
 def test_osc_literal_wire_and_duplicate(mode: str) -> None:
     sender = osc(mode)
@@ -81,7 +84,7 @@ def test_osc_literal_wire_and_duplicate(mode: str) -> None:
         }[mode]
     )
     expected = tuple(
-        struct.unpack(">6f", (values.astype(np.int64) / 255).astype(">f4").tobytes())
+        struct.unpack(">6f", struct.pack(">6f", 0, 0, 1 / 255, 1, 1, 7 / 255))
     )
     assert packets == [
         (f"/test/{7 + i:04d}", tags, expected[i * width : (i + 1) * width])
@@ -99,12 +102,11 @@ def test_invalid_osc_is_atomic(kind: str) -> None:
     sender = osc()
     sender.send(np.ones((2, 3)), now=0)
     before = sender._engine.counters(), sender._engine.committed_copy()
-    for value in [np.nan, np.inf, -np.inf, 2**63, -(2**64)]:
-        data = np.ones((2, 3), dtype=kind)
-        data[-1, -1] = value
-        with pytest.raises(ValueError):
-            sender.send(data, now=1)
-        assert (sender._engine.counters(), sender._engine.committed_copy()) == before
+    data = np.ones((2, 3), dtype=kind)
+    data[-1, -1] = np.nan
+    with pytest.raises(ValueError):
+        sender.send(data, now=1)
+    assert (sender._engine.counters(), sender._engine.committed_copy()) == before
 
 
 @pytest.mark.parametrize("protocol", ["osc", "realtime"])
@@ -384,23 +386,6 @@ def test_send_reads_the_monotonic_clock(
     assert sender.send(bytes(6), now=time.monotonic() + 1001)
 
 
-def test_osc_i64_boundaries() -> None:
-    sender = osc(pixels=1)
-    sender.send(np.array([[-(2**63), 2**63 - 1, 0]], dtype=np.int64), now=0)
-    expected = struct.pack(">3f", float(-(2**63)) / 255, float(2**63 - 1) / 255, 0)
-    assert sender._engine.captures()[0][0].endswith(expected)
-    kind = np.longdouble
-    upper = kind(2) ** 63
-    data = cast(
-        NDArray[np.generic],
-        np.array([[np.nextafter(upper, kind(0)), -upper, 0]], dtype=kind),
-    )
-    sender.send(data, now=1)
-    assert sender._engine.captures()[-1][0].endswith(
-        struct.pack(">3f", float(int(data[0, 0])) / 255, float(-(2**63)) / 255, 0)
-    )
-
-
 @pytest.mark.parametrize("protocol", ["osc", "realtime"])
 @pytest.mark.parametrize("operation", ["send", "close"])
 def test_contended_calls_release_gil(protocol: str, operation: str) -> None:
@@ -432,19 +417,15 @@ def test_strides_tails_and_numeric_reference(protocol: str, dtype: str) -> None:
         sender.send(frame, now=0)
         if protocol == "osc":
             wire = [v for p, _ in sender._engine.captures() for v in decode(p)[2]]
-            expected = [
-                struct.unpack(">f", struct.pack(">f", float(int(v)) / 255))[0]
-                for v in frame.flat
-            ]
-            assert wire == expected
+            assert wire == [osc_level(v) for v in frame.flat]
         else:
             assert sender._engine.captures()[0][0][2:] == bytes(
-                int(v) % 256 for v in frame.flat
+                min(255, int(v)) for v in frame.flat
             )
 
 
 @pytest.mark.parametrize("protocol", ["osc", "realtime"])
-def test_rare_limb_boundaries_and_padding_independence(protocol: str) -> None:
+def test_long_doubles_and_their_edges(protocol: str) -> None:
     kind = np.longdouble
     values = [
         kind(0),
@@ -464,12 +445,11 @@ def test_rare_limb_boundaries_and_padding_independence(protocol: str) -> None:
     assert sender._engine.frame_counters() == (2, 1, 1)
     if protocol == "osc":
         assert [v for p, _ in sender._engine.captures() for v in decode(p)[2]] == [
-            struct.unpack(">f", struct.pack(">f", float(int(v)) / 255))[0]
-            for v in frame.flat
+            osc_level(v) for v in frame.flat
         ]
     else:
         assert sender._engine.captures()[0][0][2:] == bytes(
-            int(v) % 256 if -(2**31) <= v < 2**31 else 0 for v in frame.flat
+            min(255, max(0, int(v))) for v in frame.flat
         )
 
 

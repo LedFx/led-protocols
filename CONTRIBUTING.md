@@ -207,22 +207,19 @@ A release build is one unit with link time optimization (`[profile.release]` in
 
 ## SIMD
 
-Levels become bytes in `native/src/convert.rs`, with one kernel for each rule (wrap, strict,
-clamp) and for `float32` and `float64`. Every kernel looks at every level, and there is no way
-around the check. Which one runs is decided when the program runs. Nothing is built for the CPU
+Levels become bytes in `native/src/convert.rs`, with one kernel for `float32` and one for
+`float64`. Every kernel looks at every level, and there is no way around the check. Which one runs is decided when the program runs. Nothing is built for the CPU
 of the build computer.
 
 | | x86-64 | AArch64 | Others |
 | --- | --- | --- | --- |
-| Levels to bytes | AVX-512 (F, DQ, BW, VL), AVX2 or SSE2 | NEON for wrap and for strict `float64`. The compiler's loops for the rest. | portable |
-| OSC levels (`osc_numeric.rs`) | AVX-512, AVX, or the compiler's loop | NEON on Linux, the compiler's loop on macOS | portable |
+| Levels to bytes | AVX-512 (F, DQ, BW, VL), AVX2 or SSE2 | the compiler's loop | portable |
 | Changed LEDs of `float64` (`change_mask.rs`) | AVX2, or the compiler's loop | the compiler's loop | portable |
 | Order and white of bytes (`color.rs`), also for OpenRGB | SSSE3 | NEON for white on Linux | portable |
 | White of Art-Net floats (`color.rs`) | the compiler's loop | NEON on Linux | portable |
 
 "The compiler's loop" means plain Rust that was measured at least as fast there. ARMv7 uses the
-portable code. `float32` levels for OSC become `float64` first. Rare types (`float16`,
-`longdouble`, other integers) go through NumPy or exact portable code.
+portable code. Rare types (`float16`, `longdouble`, other integers) go through NumPy.
 
 Packing has faster routes too, all plain Rust: Art-Net copies groups of up to 32 channels
 with a route of its own on x86-64. Adalight with an order other than RGB and OpenRGB fill a buffer
