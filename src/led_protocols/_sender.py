@@ -1,5 +1,6 @@
 """Shared packet and stateful sender implementation details."""
 
+import time
 from ipaddress import IPv4Address, IPv6Address
 from typing import ClassVar, Self, cast
 
@@ -155,8 +156,13 @@ class _PacketSender:
 class _StatefulSender:
     _protocol: ClassVar[str]
 
-    def send(self, frame: Frame, now: float) -> None:
+    def send(self, frame: Frame, now: float | None = None) -> bool:
         """Send one frame, unless it is suppressed as unchanged.
+
+        Returns True when something was sent, also if that was only the repeat of an
+        unchanged frame, and False when the frame was suppressed. now is the time in
+        seconds, by default that of time.monotonic(). Callers that give it must use one
+        clock for all frames.
 
         Raises ConnectionRefusedError when the receiver's port is closed, and
         OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
@@ -167,7 +173,9 @@ class _StatefulSender:
         from led_protocols.original import original
 
         normalized, kind = original(frame, self.channel_count)
-        self._engine.send(normalized, kind, now)
+        return self._engine.send(
+            normalized, kind, time.monotonic() if now is None else now
+        )
 
     def close(self) -> None:
         self._engine.close()

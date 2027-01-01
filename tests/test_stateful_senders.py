@@ -1,6 +1,8 @@
 """Literal OSC/realtime wire and original numeric state contracts."""
 
 import struct
+import time
+from collections.abc import Callable
 from ipaddress import IPv4Address
 from typing import cast
 
@@ -31,14 +33,17 @@ def osc(
 
 
 def realtime(
-    mode: str = "DRGB", pixels: int = 2, minimise: bool = True
+    mode: str = "DRGB",
+    pixels: int = 2,
+    minimise: bool = True,
+    keepalive_interval: float = 0.975,
 ) -> UDPRealtimeSender:
     return UDPRealtimeSender._test_sender(
         destination="127.0.0.1",
         pixel_count=pixels,
         packet_type=mode,
         timeout=2,
-        keepalive_interval=0.975,
+        keepalive_interval=keepalive_interval,
         minimise_traffic=minimise,
         mode="capture",
     )
@@ -291,6 +296,38 @@ def test_adaptive_tie_and_original_delta() -> None:
     data[3] = 0.1
     sender.send(data, now=0.2)
     assert sender._engine.captures()[-1][0] == bytes([1, 2, 3, 0, 0, 0])
+
+
+@pytest.mark.parametrize("make", [osc, realtime])
+def test_send_tells_whether_the_frame_was_sent(
+    make: Callable[..., OSCSender | UDPRealtimeSender],
+) -> None:
+    sender = make(keepalive_interval=1.0)
+    assert sender.send(bytes(6), now=0) is True
+    assert sender.send(bytes(6), now=0.5) is False
+    assert sender.send(np.zeros((2, 3)), now=0.6) is False
+    assert sender.send(bytes([0, 0, 0, 0, 0, 1]), now=0.7) is True
+    assert sender.send(bytes([0, 0, 0, 0, 0, 1]), now=1.8) is True
+    assert sender._engine.frame_counters() == (5, 2, 3)
+
+
+def test_send_is_true_for_a_packet_without_leds() -> None:
+    sender = realtime("WARLS", minimise=False)
+    assert sender.send(bytes(6), now=0) is True
+    assert sender.send(bytes(6), now=0.5) is True
+    assert sender._engine.captures()[-1][0] == bytes([1, 2])
+
+
+@pytest.mark.parametrize("make", [osc, realtime])
+def test_send_reads_the_monotonic_clock(
+    make: Callable[..., OSCSender | UDPRealtimeSender],
+) -> None:
+    sender = make(keepalive_interval=1000.0)
+    sender.send(bytes(6), now=time.monotonic() - 1001)
+    assert sender.send(bytes(6))
+    assert not sender.send(bytes(6))
+    assert not sender.send(bytes(6), now=time.monotonic())
+    assert sender.send(bytes(6), now=time.monotonic() + 1001)
 
 
 def test_osc_i64_boundaries() -> None:

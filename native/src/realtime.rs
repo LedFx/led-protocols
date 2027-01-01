@@ -183,7 +183,8 @@ struct State<T: DatagramTransport> {
     frames: u64,
 }
 impl<T: DatagramTransport> State<T> {
-    fn send(&mut self, now: f64) -> io::Result<()> {
+    /// False when the frame was suppressed as unchanged.
+    fn send(&mut self, now: f64) -> io::Result<bool> {
         if !now.is_finite() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -207,7 +208,7 @@ impl<T: DatagramTransport> State<T> {
         if typed_osc_change == Some(0) && suppress {
             self.attempts += 1;
             self.suppressed += 1;
-            return Ok(());
+            return Ok(false);
         }
         self.current
             .encode(self.layout.is_osc(), &mut self.bytes, &mut self.floats)
@@ -219,7 +220,7 @@ impl<T: DatagramTransport> State<T> {
         self.attempts += 1;
         if changed == 0 && suppress {
             self.suppressed += 1;
-            return Ok(());
+            return Ok(false);
         }
         if changed == 0 && refresh_due {
             // No LED at all would only renew WLED's realtime lock, and a light that
@@ -271,7 +272,7 @@ impl<T: DatagramTransport> State<T> {
             self.last = Some(now);
         }
         self.frames += 1;
-        Ok(())
+        Ok(true)
     }
 }
 #[pyclass]
@@ -355,7 +356,7 @@ impl StatefulEngine {
             }),
         })
     }
-    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8, now: f64) -> PyResult<()> {
+    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8, now: f64) -> PyResult<bool> {
         let view = PyMemoryView::from(frame)?;
         let result = {
             let mut state = self
