@@ -63,6 +63,10 @@ Python 3.12 or newer, and are skipped where the system forbids it, as Ubuntu doe
 To run them there, allow it until the next restart:
 `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.
 
+Property tests use [Hypothesis](https://hypothesis.readthedocs.io). `tests/conftest.py` takes
+away its time limits for all of them, since some computers in CI are very slow. So keep an
+example small: bound what a test draws.
+
 `tests/test_docs.py` runs every `python` block of the documentation by itself, with the
 lights' addresses changed to 127.0.0.1. In an example write a light's address as `192.0.2.10`,
 which is reserved for documentation. Another address fails the test.
@@ -140,8 +144,9 @@ comes from the locked `rtc` crates with `ring` only. The audit's artifact has th
 SHA-256 of each wheel.
 
 The source distribution has the Rust sources, the locked dependencies, the build hook, the
-documentation, the tests with their fixtures, and the CI scripts. CI builds and tests it outside
-a checkout.
+documentation, the tests with their fixtures, and the CI scripts. It leaves out the simulated
+lights under a copyleft license and their tests, which `excludes` in `pyproject.toml` names. CI
+builds and tests it outside a checkout.
 
 Which wheels are built is set in `[tool.cibuildwheel]` in `pyproject.toml`, and on which runner
 in `[[tool.release-ci.targets]]`. cibuildwheel's version is pinned once, in the `wheel-build`
@@ -151,6 +156,20 @@ group: change it together with `uv.lock`. PyO3 0.29 doesn't support free-threade
 The oldest macOS for a wheel comes from both Rust and Python: on Intel 10.12 for CPython 3.11,
 10.13 for 3.12 and 3.13, and 10.15 from 3.14 on, and on ARM64 11.0. These are what the build aims
 at. NumPy may need a newer one.
+
+### Licenses of the crates
+
+`LICENSE-THIRD-PARTY.txt` has the licenses of the Rust crates, and of the parts of Rust's standard
+library, that are compiled into a wheel on any platform. It is in every wheel and in the source
+distribution. CI fails if it is not current: when a crate comes or goes, when a license text
+changes, or sometimes with a new version of Rust. Then run
+
+```sh
+mise run licenses                        # or: uv run --no-project --python 3.12 python ci/third_party_licenses.py
+```
+
+and look at what changed: a crate under a new kind of license needs a decision. If a crate is
+published without its license file, take the file from its repository into `ci/licenses/`.
 
 ## Releases
 
@@ -216,15 +235,16 @@ of the build computer.
 | Levels to bytes | AVX-512 (F, DQ, BW, VL), AVX2 or SSE2 | the compiler's loop | portable |
 | Changed LEDs of `float64` (`change_mask.rs`) | AVX2, or the compiler's loop | the compiler's loop | portable |
 | Order and white of bytes (`color.rs`), also for OpenRGB | SSSE3 | NEON for white on Linux | portable |
+| Check bytes of AWA (`awa.rs`) | AVX2 | portable | portable |
 | White of Art-Net floats (`color.rs`) | the compiler's loop | NEON on Linux | portable |
 
 "The compiler's loop" means plain Rust that was measured at least as fast there. ARMv7 uses the
 portable code. Rare types (`float16`, `longdouble`, other integers) go through NumPy.
 
 Packing has faster routes too, all plain Rust: Art-Net copies groups of up to 32 channels
-with a route of its own on x86-64. Adalight with an order other than RGB and OpenRGB fill a buffer
-made in advance from 128 LEDs on, on the platforms where that was measured (x86-64 and ARM64, for
-OpenRGB without Intel macOS). Adalight in RGB is one copy. Everything else uses the plain version.
+with a route of its own on x86-64. OpenRGB fills a buffer made in advance from 128 LEDs on, on the
+platforms where that was measured (x86-64 without Intel macOS, and ARM64). Adalight and AWA use
+`color.rs`, and one copy for RGB. Everything else uses the plain version.
 
 A new kernel needs a portable version, a test that compares the two over many lengths and
 alignments, and a benchmark. Keep it only where it is measured faster.
@@ -252,7 +272,8 @@ What was found so far:
 
 - [Whole calls on five platforms](https://github.com/LedFx/led-protocols/actions/runs/37236053291)
   are why the packing routes above are used where they are. 128 LEDs is a careful choice,
-  not the measured best. Adalight was measured in BRG, and in RGB separately.
+  not the measured best. Adalight was measured in BRG, and in RGB separately, when it still had
+  code of its own for the order.
 - With 50,000 LEDs in RGB, encoding for Adalight took about as long as LedFx's earlier NumPy
   code for `uint8`. For `float64` it reached only about 0.38 times its throughput. The old
   code checked less and did not copy the frame. This is still so.

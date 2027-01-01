@@ -58,5 +58,5 @@ PY
 fi
 "$python" -I "$src/ci/native_wheel_smoke.py"
 "$python" -I "$src/ci/hue_wheel_smoke.py"
-"$python" -I -m pytest --noconftest -p no:cacheprovider "$src/tests" \
+"$python" -I -m pytest -p no:cacheprovider "$src/tests" \
   -m "not native_probe and not hue_oracle" -q -rs

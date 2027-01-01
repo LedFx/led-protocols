@@ -15,6 +15,8 @@ for 0.12 needs these changes. What goes out is the same as before, except where 
 | OPC, LIFX, Nanoleaf, Twinkly | 0, 255, and `ValueError` or `OverflowError` for infinity | 0, 255, 255 |
 | OSC | -0.0039, 1.176, and `ValueError` for infinity | 0.0, 1.0, 1.0 |
 
+AWA, DMX USB Pro, WiZ and Yeelight are new in 0.13 and have the same rule.
+
 - If your program counted on 256 being 0 again, take the level modulo 256 yourself:
   `frame % 256`.
 - No sender raises `OverflowError` any more. NaN raises `ValueError` everywhere, as before.

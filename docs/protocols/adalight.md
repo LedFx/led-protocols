@@ -19,4 +19,5 @@ The header has the number of LEDs less one, as
 [Adafruit's original receiver](https://github.com/adafruit/Adalight/blob/b9d88f8a05e5a3099e9b855cea88b3b29351652c/Arduino/LEDstream/LEDstream.pde#L183-L189)
 reads it. LedFx wrote the number itself there before it used this library.
 
-How many frames a second arrive depends on the baud rate of the port.
+How many frames a second arrive depends on the baud rate of the port. HyperSerial boards take
+[AWA](awa.md) instead, which has check bytes.

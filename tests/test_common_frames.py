@@ -11,15 +11,19 @@ from numpy.typing import DTypeLike
 from led_protocols import (
     ArtNetSender,
     DDPSender,
+    DmxUsbProEncoder,
     LifxSender,
     NanoleafSender,
     OPCSender,
     OSCSender,
     TwinklySender,
     UDPRealtimeSender,
+    WizSender,
+    YeelightSender,
     _native,
     encoders,
 )
+from led_protocols.dmx_usb_pro import DmxUsbProLayout
 from led_protocols.e131 import ChannelLayout, E131Destinations, E131Sender
 from led_protocols.frames import Frame
 
@@ -27,8 +31,27 @@ LEDS = 6
 CHANNELS = LEDS * 3
 
 
+class DmxUsbProLight:
+    """A light of a box, whose pictures are its packets."""
+
+    def __init__(self) -> None:
+        self._engine = self
+        self._encoder = DmxUsbProEncoder()
+        self.part = self._encoder.add(DmxUsbProLayout(pixel_count=LEDS))
+
+    def send(self, frame: Frame) -> None:
+        self.part.fill(frame)
+
+    def captures(self) -> list[bytes]:
+        return [self._encoder.encode()]
+
+    def close(self) -> None:
+        self.part.remove()
+
+
 Sender = (
-    E131Sender
+    DmxUsbProLight
+    | E131Sender
     | ArtNetSender
     | DDPSender
     | OPCSender
@@ -37,6 +60,16 @@ Sender = (
     | NanoleafSender
     | TwinklySender
     | LifxSender
+    | WizSender
+    | YeelightSender
+)
+# These answer with a bool of their own.
+WITH_AN_ANSWER = (
+    LifxSender,
+    OSCSender,
+    UDPRealtimeSender,
+    WizSender,
+    YeelightSender,
 )
 
 
@@ -138,6 +171,8 @@ MAKERS: dict[str, Callable[[], Sender]] = {
         pixel_count=LEDS,
         source_pixels=tuple(range(LEDS)),
     ),
+    "wiz": lambda: WizSender._test_sender(run_widths=(1,) * LEDS),
+    "dmx_usb_pro": DmxUsbProLight,
 }
 REFUSALS = (TypeError, ValueError, OverflowError, RuntimeError, BufferError)
 # These count the levels of an array, whatever its shape.
@@ -227,10 +262,19 @@ SHAPED: dict[str, Callable[[], object]] = {
 }
 
 
-def native(sender: Sender) -> tuple[str, object]:
-    """Where a sender keeps what its send() calls."""
-    name = "_part" if hasattr(sender, "_part") else "_engine"
-    return name, getattr(sender, name)
+def native(sender: Sender) -> tuple[object, str]:
+    """Who has what send() calls, and under which name."""
+    if isinstance(sender, DmxUsbProLight):
+        return sender.part, "_native"
+    return sender, "_part" if hasattr(sender, "_part") else "_engine"
+
+
+def through_python(sender: Sender) -> Sender:
+    """The same sender, for which no frame is common."""
+    owner, name = native(sender)
+    answer = None if isinstance(sender, WITH_AN_ANSWER) else False
+    setattr(owner, name, ThroughPython(getattr(owner, name), answer))
+    return sender
 
 
 def outcome(sender: Sender, frame: Callable[[], object]) -> tuple[object, ...]:
@@ -253,31 +297,57 @@ def outcome(sender: Sender, frame: Callable[[], object]) -> tuple[object, ...]:
 def test_both_ways_give_the_same(
     make: Callable[[], Sender], frame: Callable[[], object]
 ) -> None:
-    sender, slow = make(), make()
-    name, engine = native(slow)
-    # LIFX and the stateful senders answer with a bool of their own.
-    answer = (
-        None if isinstance(slow, (LifxSender, OSCSender, UDPRealtimeSender)) else False
+    assert outcome(make(), frame) == outcome(through_python(make()), frame)
+
+
+def yeelight() -> YeelightSender:
+    sender = YeelightSender._test_sender(method="set_scene", clock=lambda: 0.0)
+    sender.open_session()
+    token = b"0123456789abcdef" * 2
+    sender._engine._test_answer(
+        b'{"method":"udp_sess_token","params":{"token":"%b"}}' % token
     )
-    setattr(slow, name, ThroughPython(engine, answer))
-    assert outcome(sender, frame) == outcome(slow, frame)
+    return sender
+
+
+def test_a_pixel_is_the_same_both_ways() -> None:
+    frames: list[object] = [
+        *(levels(dtype)[:1] for dtype in (np.uint8, "f4", "f8", ">f4", "i8", "f2")),
+        levels().tobytes()[:3],
+        with_level(float("nan"), np.float32)[3:4],
+        with_level(-3.5, np.float64)[3:4],
+        levels()[:2],
+        levels()[0],
+        bytes(4),
+        None,
+    ]
+    for frame in frames:
+        outcomes = [
+            outcome(sender, lambda frame=frame: frame)
+            for sender in (yeelight(), through_python(yeelight()))
+        ]
+        assert outcomes[0] == outcomes[1], frame
+    assert yeelight()._engine.send_common(levels()[:1], 0.0) is True
+    assert yeelight()._engine.send_common(levels("i8")[:1], 0.0) is None
 
 
 def is_common(sender: Sender, frame: object) -> bool:
-    name, _ = native(sender)
-    send_common = getattr(sender, name).send_common
+    engine = getattr(*native(sender))
+    if isinstance(sender, DmxUsbProLight):
+        return engine.fill_common(frame)
     clock = isinstance(sender, (E131Sender, OSCSender, UDPRealtimeSender))
-    return send_common(frame, *[0.0] * clock) not in (None, False)
+    return engine.send_common(frame, *[0.0] * clock) not in (None, False)
 
 
 @pytest.mark.parametrize("name", MAKERS)
 def test_which_frames_are_common(name: str) -> None:
     for frame in ("uint8", "float32", "float64", "read_only", "bytes", "bytearray"):
         assert is_common(MAKERS[name](), COMMON[frame]()), frame
+    nothing = MAKERS[name]()._engine.captures()
     for label, uncommon in UNCOMMON.items():
         sender = MAKERS[name]()
         assert not is_common(sender, uncommon()), label
-        assert sender._engine.captures() == [], label
+        assert sender._engine.captures() == nothing, label
     for label, shaped in SHAPED.items():
         assert is_common(MAKERS[name](), shaped()) == (name in ANY_SHAPE), label
 
@@ -286,7 +356,7 @@ def test_which_frames_are_common(name: str) -> None:
 def test_a_closed_sender_refuses_a_common_frame(name: str) -> None:
     sender = MAKERS[name]()
     sender.close()
-    with pytest.raises(RuntimeError, match="sender closed"):
+    with pytest.raises(RuntimeError, match="sender closed|part removed"):
         sender.send(levels())
 
 
