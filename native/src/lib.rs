@@ -46,7 +46,6 @@ fn engine_info(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
 // Exporter callbacks occur outside it; lock_py_attached cooperates with GC.
 #[pymodule(gil_used = false)]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_class::<buffer::PacketBanks>()?;
     module.add_class::<Engine>()?;
     module.add_class::<EnginePart>()?;
     module.add_class::<ddp::PacketEngine>()?;
@@ -60,7 +59,6 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<encoders::RGBGather>()?;
     module.add_class::<hue::HueEngine>()?;
     module.add_function(wrap_pyfunction!(engine_info, module)?)?;
-    module.add_function(wrap_pyfunction!(channel_spans, module)?)?;
     module.add_function(wrap_pyfunction!(encoders::encode_adalight, module)?)?;
     module.add_function(wrap_pyfunction!(encoders::encode_openrgb, module)?)?;
     module.add_function(wrap_pyfunction!(encoders::encode_hue, module)?)?;
@@ -180,32 +178,6 @@ impl EnginePart {
         drop(view); // Attached exporter release may re-enter; mutex is free.
         result
     }
-}
-/// The runs of a frame's bytes in the universes of a layout, for `ChannelLayout`.
-#[pyfunction]
-#[allow(clippy::too_many_arguments)]
-fn channel_spans(
-    count: usize,
-    rgb_order: &str,
-    white_mode: &str,
-    pixels_per_device: usize,
-    channel_offset: usize,
-    universe_size: usize,
-    pre_amble: Vec<u8>,
-    post_amble: Vec<u8>,
-) -> PyResult<Vec<crate::buffer::Span>> {
-    let color = Color::new(rgb_order, white_mode).map_err(PyValueError::new_err)?;
-    let placement = Placement::new(
-        count,
-        color,
-        pixels_per_device,
-        channel_offset,
-        universe_size,
-        &pre_amble,
-        &post_amble,
-    )
-    .map_err(PyValueError::new_err)?;
-    Ok(placement.spans)
 }
 #[pymethods]
 impl Engine {

@@ -250,7 +250,6 @@ def test_discovery_exact_ten_second_boundary() -> None:
     assert sum(d == "239.255.250.214:5568" for _, d in sender._engine.captures()) == 2
 
 
-@pytest.mark.parametrize("target", ["engine", "banks"])
 @pytest.mark.parametrize("callback", ["export", "release"])
 @pytest.mark.parametrize("wrapped", [False, True])
 @pytest.mark.skipif(
@@ -258,7 +257,6 @@ def test_discovery_exact_ten_second_boundary() -> None:
     reason="PEP 688 Python buffer exporters require Python 3.12",
 )
 def test_buffer_protocol_reentrancy_under_subprocess_watchdog(
-    target: str,
     callback: str,
     wrapped: bool,
 ) -> None:
@@ -268,20 +266,14 @@ def test_buffer_protocol_reentrancy_under_subprocess_watchdog(
     script = textwrap.dedent("""
         import sys
         from led_protocols import E131Sender
-        from led_protocols.e131 import E131Destinations
-        from led_protocols.e131_buffer import ChannelLayout, PacketBanks
-        target, callback, wrapped = sys.argv[1:]
+        from led_protocols.e131 import ChannelLayout, E131Destinations
+        callback, wrapped = sys.argv[1:]
         events = []
-        if target == 'engine':
-            sender = E131Sender._test_sender(ChannelLayout(3), E131Destinations.multicast(), source_name='test',
-                                           mode='capture')
-            native = sender._engine
-            def update(frame): sender._part.send(frame, 0.0)
-            def inspect(): return native.closed
-        else:
-            native = PacketBanks(ChannelLayout(3)).native
-            update = native.update
-            inspect = native.snapshot
+        sender = E131Sender._test_sender(ChannelLayout(3), E131Destinations.multicast(), source_name='test',
+                                       mode='capture')
+        native = sender._engine
+        def update(frame): sender._part.send(frame, 0.0)
+        def inspect(): return native.closed, native.committed_copy()
         class Exporter:
             def __buffer__(self, flags):
                 events.append('export')
@@ -303,13 +295,11 @@ def test_buffer_protocol_reentrancy_under_subprocess_watchdog(
             update(exporter)
         assert events == ['export', 'release'], events
         expected = [4, 1] if callback == 'export' else [1, 7]
-        if target == 'engine':
-            assert [p[126] for p, _ in native.captures() if len(p) == 638] == expected
-        else:
-            assert native.snapshot()[0][126] == expected[-1]
+        assert [p[126] for p, _ in native.captures() if len(p) == 638] == expected
+        assert native.committed_copy()[0][126] == expected[-1]
     """)
     result = subprocess.run(
-        [sys.executable, "-c", script, target, callback, str(wrapped)],
+        [sys.executable, "-c", script, callback, str(wrapped)],
         capture_output=True,
         check=False,
         text=True,
@@ -318,24 +308,12 @@ def test_buffer_protocol_reentrancy_under_subprocess_watchdog(
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize(
-    "target,failure",
-    [
-        ("engine", "count"),
-        ("banks", "count"),
-        ("engine", "float"),
-        ("banks", "float"),
-        ("engine", "closed"),
-    ],
-)
+@pytest.mark.parametrize("failure", ["count", "float", "closed"])
 @pytest.mark.skipif(
     sys.version_info < (3, 12),
     reason="PEP 688 Python buffer exporters require Python 3.12",
 )
-def test_buffer_release_reentrancy_on_native_errors(
-    target: str,
-    failure: str,
-) -> None:
+def test_buffer_release_reentrancy_on_native_errors(failure: str) -> None:
     import subprocess
     import textwrap
 
@@ -343,21 +321,15 @@ def test_buffer_release_reentrancy_on_native_errors(
         import sys
         from array import array
         from led_protocols import E131Sender
-        from led_protocols.e131 import E131Destinations
-        from led_protocols.e131_buffer import ChannelLayout, PacketBanks
-        target, failure = sys.argv[1:]
+        from led_protocols.e131 import ChannelLayout, E131Destinations
+        failure = sys.argv[1]
         events = []
-        if target == 'engine':
-            sender = E131Sender._test_sender(ChannelLayout(3), E131Destinations.multicast(), source_name='test',
-                                           mode='capture')
-            native = sender._engine
-            def update(frame): sender._part.send(frame, 0.0)
-            def inspect(): return native.closed
-            if failure == 'closed': native.close(False, 0.0)
-        else:
-            native = PacketBanks(ChannelLayout(3)).native
-            update = native.update
-            inspect = native.snapshot
+        sender = E131Sender._test_sender(ChannelLayout(3), E131Destinations.multicast(), source_name='test',
+                                       mode='capture')
+        native = sender._engine
+        def update(frame): sender._part.send(frame, 0.0)
+        def inspect(): return native.closed, native.committed_copy()
+        if failure == 'closed': native.close(False, 0.0)
         class Exporter:
             def __buffer__(self, flags):
                 events.append('export')
@@ -376,7 +348,7 @@ def test_buffer_release_reentrancy_on_native_errors(
         assert events == ['export','release'], events
     """)
     result = subprocess.run(
-        [sys.executable, "-c", script, target, failure],
+        [sys.executable, "-c", script, failure],
         capture_output=True,
         check=False,
         text=True,

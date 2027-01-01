@@ -19,14 +19,22 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
+/// Two universes, a few slots into the first. 93 is what no light may write over.
+fn e131_banks() -> Banks {
+    let spans = vec![(0, 0, 7, 505), (1, 505, 0, 8)];
+    Banks::with_policy(
+        vec![vec![93; 638]; 2],
+        spans,
+        513,
+        126,
+        NumericPolicy::Strict,
+    )
+    .unwrap()
+}
+
 #[test]
 fn atomicity_and_zero_allocations_after_warmup() {
-    let mut banks = Banks::new(
-        vec![vec![93; 638]; 2],
-        vec![(0, 0, 7, 505), (1, 505, 0, 8)],
-        513,
-    )
-    .unwrap();
+    let mut banks = e131_banks();
     banks.levels.floats.fill(1.9);
     banks.prepare(1).unwrap();
     banks.commit();
@@ -60,12 +68,7 @@ fn failed_conversion_never_scatters_any_packet() {
     for kind in [1, 2] {
         for position in [0, 7, 512] {
             for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0, 256.0] {
-                let mut banks = Banks::new(
-                    vec![vec![93; 638]; 2],
-                    vec![(0, 0, 7, 505), (1, 505, 0, 8)],
-                    513,
-                )
-                .unwrap();
+                let mut banks = e131_banks();
                 banks.levels.floats.fill(17.9);
                 banks.levels.doubles.fill(17.9);
                 let staging = banks.staging.clone();

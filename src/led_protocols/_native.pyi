@@ -1,10 +1,7 @@
 from collections.abc import Sequence
 from ipaddress import IPv4Address, IPv6Address
-from typing import TypeAlias
 
 from led_protocols._destination import SocketDestination
-
-Span: TypeAlias = tuple[int, int, int, int]
 
 def engine_info() -> dict[str, str]: ...
 
@@ -14,25 +11,6 @@ class _TestLockGate:
     def release(self) -> None: ...
     @property
     def timed_out(self) -> bool: ...
-
-class PacketBanks:
-    def __init__(
-        self, templates: Sequence[bytes], spans: Sequence[Span], count: int
-    ) -> None: ...
-    def update(self, frame: object) -> None: ...
-    def snapshot(self, staging: bool = False) -> tuple[bytes, ...]: ...
-    def capacities(self) -> list[int]: ...
-
-def channel_spans(
-    count: int,
-    rgb_order: str,
-    white_mode: str,
-    pixels_per_device: int,
-    channel_offset: int,
-    universe_size: int,
-    pre_amble: bytes,
-    post_amble: bytes,
-) -> list[Span]: ...
 
 class EnginePart:
     def fill(self, frame: object) -> None:
