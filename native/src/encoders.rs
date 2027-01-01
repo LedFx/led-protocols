@@ -1,6 +1,7 @@
 //! Vendor byte encoding only. The caller retains its serial/SDK/DTLS transport.
 use crate::{
     buffer::NumericPolicy,
+    color::{Color, White},
     convert::to_bytes,
     hue::{self, HueLayout},
     original::Original,
@@ -396,16 +397,11 @@ fn pack_openrgb_bulk(rgb: &[u8], count: usize, device_id: u32) -> Vec<u8> {
     output[12..16].copy_from_slice(&((count * 4 + 6) as u32).to_le_bytes());
     output[16..20].copy_from_slice(&((count * 4 + 6) as u32).to_le_bytes());
     output[20..22].copy_from_slice(&(count as u16).to_le_bytes());
-    for (out, pixel) in output[22..]
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(rgb.as_chunks::<3>().0)
-    {
-        out[0] = pixel[0];
-        out[1] = pixel[1];
-        out[2] = pixel[2];
-    }
+    let color = Color {
+        white: White::Zero,
+        ..Color::RGB
+    };
+    color.apply(rgb, &mut output[22..]);
     output
 }
 
