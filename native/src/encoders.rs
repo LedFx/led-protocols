@@ -5,6 +5,7 @@ use crate::{
     hue::{self, HueLayout},
     original::Original,
     transport::os_error,
+    yeelight,
 };
 use pyo3::{
     exceptions::{PyOverflowError, PyValueError},
@@ -256,6 +257,21 @@ pub fn encode_nanoleaf_anim_data(
     }
     convert(py, frame, kind, count, NumericPolicy::Clip, |rgb| {
         pack_nanoleaf_anim_data(rgb, &ids)
+    })
+}
+
+#[pyfunction]
+pub fn encode_yeelight(
+    py: Python<'_>,
+    frame: &Bound<'_, PyAny>,
+    kind: u8,
+    method: &str,
+    message_id: u32,
+    off_for_black: bool,
+) -> PyResult<Py<PyBytes>> {
+    let method = yeelight::Method::new(method).map_err(PyValueError::new_err)?;
+    encode(py, frame, kind, 1, NumericPolicy::Clip, |rgb| {
+        yeelight::music_lines(method, [rgb[0], rgb[1], rgb[2]], message_id, off_for_black)
     })
 }
 
