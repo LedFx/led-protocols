@@ -59,7 +59,11 @@ impl Layout {
             // HyperHDR drops a longer datagram, and everything that isn't plain RGB.
             "RGB (HyperHDR)" => return Err("RGB (HyperHDR) takes at most 500 LEDs"),
             "DRGB" | "WARLS" | "DRGBW" | "adaptive_smallest" => {
-                if pixels <= DRGB_PIXELS { 2 } else { 4 }
+                if pixels <= DRGB_PIXELS {
+                    2
+                } else {
+                    4
+                }
             }
             _ => return Err("invalid realtime packet type"),
         };
