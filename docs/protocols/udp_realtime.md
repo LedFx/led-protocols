@@ -3,8 +3,6 @@
 `UDPRealtimeSender` sends WLED's realtime UDP packets, or plain RGB as HyperHDR takes it.
 
 ```python
-import time
-
 from led_protocols import UDPRealtimeSender
 
 sender = UDPRealtimeSender(
@@ -14,7 +12,7 @@ sender = UDPRealtimeSender(
     timeout=2,
     minimise_traffic=True,
 )
-sender.send(bytes(300), now=time.monotonic())
+sender.send(bytes(300))  # red, green and blue for each of the 100 LEDs
 sender.close()
 ```
 
@@ -32,7 +30,7 @@ sender.close()
 | `packet_type` | Most LEDs | What a packet has |
 | --- | --- | --- |
 | `DRGB` | 486 | All LEDs. |
-| `WARLS` | 255 | Only the LEDs that changed, each with its number. |
+| `WARLS` | 255 | The LEDs that changed, each with its number. All of them when a repeat is due. |
 | `adaptive_smallest` | 255 | `WARLS` or `DRGB`, whichever is smaller for this frame. `DRGB` if they are equal. |
 | `DRGBW` | 364 | All LEDs, with white. |
 | `DNRGB` | 65,536 | 485 LEDs, and the number of the first. A frame has as many packets as it needs. |
@@ -54,9 +52,17 @@ Levels outside 0 to 255 [wrap](../frames.md#what-becomes-of-a-level).
 
 ## Frames that don't change
 
-With `minimise_traffic` a frame equal to the last one is sent again only once more than
-`keepalive_interval` seconds have passed, all its packets together. `now` is the time in
-seconds from a clock that never goes back, such as `time.monotonic()`.
+With `minimise_traffic` a frame equal to the last one is left out until more than
+`keepalive_interval` seconds have passed. Then it is sent again with every LED, all its
+packets together, so that a light that lost a packet or restarted catches up. That also
+holds for `WARLS`, and for `adaptive_smallest`, which uses `DRGB` for it.
+
+Without `minimise_traffic` every frame is sent. With `WARLS` and `adaptive_smallest` a packet
+for an unchanged frame can then be without LEDs: it only keeps the light in realtime mode.
+
+`send` returns `True` when something was sent, also if that was only a repeat, and `False`
+when the frame was left out as unchanged. Its second argument, `now`, is the time in seconds
+and defaults to `time.monotonic()`. If you give it, use one clock for all frames.
 
 The first frame is always sent. After a `send` that failed, the same frame counts as new.
 Frames are compared by their original values, before they become bytes, and `WARLS` finds

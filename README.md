@@ -60,8 +60,7 @@ program sends them.
 | [UDP realtime](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/udp_realtime.md) | `UDPRealtimeSender` | WLED, HyperHDR | 65,536 |
 | [The SDK of a maker](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/rgb_gather.md) | `RGBGather` | Lights with a library of their own | 1,000,000 |
 
-The numbers are what the sender takes. Most lights take far fewer. `send` takes the frame, and
-for OSC and UDP realtime the time too: their pages say why.
+The numbers are what the sender takes. Most lights take far fewer.
 
 [Color order, white LEDs and groups](https://github.com/LedFx/led-protocols/blob/main/docs/colors.md) and
 [several lights in the same universes](https://github.com/LedFx/led-protocols/blob/main/docs/shared_universes.md) have pages of their own.

@@ -65,6 +65,9 @@ To run them there, allow it until the next restart:
 lights' addresses changed to 127.0.0.1. In an example write a light's address as `192.0.2.10`,
 which is reserved for documentation. Another address fails the test.
 
+[`tests/reference/`](tests/reference/README.md) has simulated lights, each made from the
+light's own source or its maker's specification, and the rules for a new one.
+
 ### The Hue oracle
 
 The Hue tests talk to a DTLS server of their own, made with OpenSSL. It never gets into a

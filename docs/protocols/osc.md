@@ -4,8 +4,6 @@
 OSC, such as media servers and lighting software.
 
 ```python
-import time
-
 from led_protocols import OSCSender
 
 sender = OSCSender(
@@ -16,7 +14,7 @@ sender = OSCSender(
     send_type="Three_Arguments",
     keepalive_interval=1.0,
 )
-sender.send(bytes(300), now=time.monotonic())
+sender.send(bytes(300))  # red, green and blue for each of the 100 LEDs
 sender.close()
 ```
 
@@ -47,8 +45,9 @@ A frame equal to the last one is not sent. With `keepalive_interval` it is sent 
 more than that many seconds have passed. This finds a receiver that is gone while nothing
 changes, and lets one that missed a packet catch up. `None` never repeats a frame.
 
-`now` is the time in seconds from a clock that never goes back, such as
-`time.monotonic()`.
+`send` returns `True` when something was sent, also if that was only a repeat, and `False`
+when the frame was left out as unchanged. Its second argument, `now`, is the time in seconds
+and defaults to `time.monotonic()`. If you give it, use one clock for all frames.
 
 The first frame is always sent. After a `send` that failed, the same frame counts as new.
 Frames are compared by their original values, before any conversion. Equal numbers of
