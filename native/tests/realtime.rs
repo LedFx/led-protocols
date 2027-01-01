@@ -43,6 +43,7 @@ fn state(pixels: usize, osc: bool) -> State<Probe> {
         minimise: true,
         interval: 0.5,
         last: None,
+        last_whole: None,
         closed: false,
         datagrams: 0,
         wire_bytes: 0,
@@ -210,21 +211,27 @@ fn realtime_keepalive_restores_successful_values_after_failed_changed_frame() {
 
 #[test]
 fn a_failed_whole_refresh_stays_due() {
-    for minimise in [true, false] {
+    // Of a picture that stands still, and of one that changes.
+    for (minimise, level) in [(true, 42), (false, 42), (true, 43), (false, 43)] {
         let mut s = state(4, false);
         s.layout = Layout::realtime(4, "WARLS", 1, Color::RGB).unwrap();
         s.committed = s.layout.packets().to_vec();
         s.minimise = minimise;
         s.send(0.0).unwrap();
-        let whole = s.committed.clone();
-        assert_eq!(whole[0].len(), 2 + 4 * 4);
-        s.current.bytes = vec![42; 12];
+        let next = || {
+            let mut bytes = vec![42; 12];
+            bytes[0] = level;
+            bytes
+        };
+        s.current.bytes = next();
         s.transport.prefix = 0;
         assert!(s.send(0.6).is_err());
-        assert_eq!(s.last, Some(0.0));
+        assert_eq!((s.last, s.last_whole), (Some(0.0), Some(0.0)));
         s.transport.prefix = 1024;
+        s.current.bytes = next();
         s.send(0.61).unwrap();
-        assert_eq!((s.last, s.frames), (Some(0.61), 2));
-        assert_eq!(s.committed, whole);
+        assert_eq!((s.last_whole, s.frames), (Some(0.61), 2));
+        assert_eq!(s.committed[0].len(), 2 + 4 * 4);
+        assert_eq!(s.committed[0][2..5], [0, level, 42]);
     }
 }

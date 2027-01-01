@@ -169,11 +169,13 @@ struct State<T: DatagramTransport> {
     transport: T,
     destination: SocketAddrV4,
     minimise: bool,
-    /// Seconds before an unchanged frame is sent again, whole: infinite for never.
+    /// Seconds after which an unchanged frame is sent again, and after which a frame
+    /// carries every LED: infinite for never.
     interval: f64,
-    /// When the interval began: with the last frame sent, or if none is suppressed,
-    /// with the last one that carried every LED.
+    /// When a frame was last sent.
     last: Option<f64>,
+    /// When a frame with every LED was last sent.
+    last_whole: Option<f64>,
     closed: bool,
     datagrams: u64,
     wire_bytes: u64,
@@ -191,8 +193,9 @@ impl<T: DatagramTransport> State<T> {
                 "nonfinite timestamp",
             ));
         }
-        let refresh_due = self.last.is_none_or(|last| now > last + self.interval);
-        let suppress = self.minimise && !refresh_due;
+        let interval_over = |since: Option<f64>| since.is_none_or(|t| now > t + self.interval);
+        let suppress = self.minimise && !interval_over(self.last);
+        let whole_due = interval_over(self.last_whole);
         // Equality to a successfully validated same-dtype common snapshot proves
         // OSC domain validity. Snapshot shape/export validation already ran under
         // the GIL. Rare/cross-dtype and realtime routes retain validation first.
@@ -222,9 +225,9 @@ impl<T: DatagramTransport> State<T> {
             self.suppressed += 1;
             return Ok(false);
         }
-        if changed == 0 && refresh_due {
-            // No LED at all would only renew WLED's realtime lock, and a light that
-            // lost a packet or restarted would stay wrong.
+        if whole_due {
+            // With only its changes, a light that lost a packet or restarted would stay
+            // wrong. Without any LED, WLED only renews its realtime lock.
             self.mask.fill(true);
             changed = self.mask.len();
         }
@@ -268,8 +271,9 @@ impl<T: DatagramTransport> State<T> {
         }
         std::mem::swap(&mut self.current, &mut self.previous);
         self.initialized = true;
-        if self.minimise || whole {
-            self.last = Some(now);
+        self.last = Some(now);
+        if whole {
+            self.last_whole = Some(now);
         }
         self.frames += 1;
         Ok(true)
@@ -346,6 +350,7 @@ impl StatefulEngine {
                 minimise,
                 interval: interval.unwrap_or(f64::INFINITY),
                 last: None,
+                last_whole: None,
                 closed: false,
                 datagrams: 0,
                 wire_bytes: 0,
