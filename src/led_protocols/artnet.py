@@ -342,32 +342,6 @@ class ArtNetSender:
         self._engine = sender._engine
         self._part = sender.add(layout)._native
 
-    @staticmethod
-    def validate_layout(
-        *,
-        pixel_count: int,
-        universe: int,
-        packet_size: int,
-        dmx_start_address: int,
-        pixels_per_device: int,
-        pre_amble: bytes,
-        post_amble: bytes,
-        rgb_order: str,
-        white_mode: str,
-    ) -> None:
-        """Raise ValueError or TypeError for a layout that ArtNetLayout refuses."""
-        ArtNetLayout(
-            pixel_count=pixel_count,
-            universe=universe,
-            packet_size=packet_size,
-            dmx_start_address=dmx_start_address,
-            pixels_per_device=pixels_per_device,
-            pre_amble=pre_amble,
-            post_amble=post_amble,
-            rgb_order=rgb_order,
-            white_mode=white_mode,
-        )
-
     @classmethod
     def _test_sender(
         cls,

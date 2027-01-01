@@ -44,8 +44,7 @@ All arguments are keywords, and only `sync` has a default. `SharedArtNetSender` 
 | `sync` | Whether an ArtSync follows every frame. Off by default. |
 
 The whole light has to fit below universe 32768. That is 5,570,560 RGB LEDs with 510
-channels in each universe, or 5,592,405 with 512. `ArtNetSender.validate_layout(...)` checks
-a layout without making a sender.
+channels in each universe, or 5,592,405 with 512.
 
 ## Packets
 
