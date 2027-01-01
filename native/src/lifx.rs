@@ -6,6 +6,7 @@ use crate::{
     encoders::{Channels, SendError},
     input::Input,
     output::{Output, lock},
+    pace::{self, Sends},
     transport::{DatagramTransport, Transport},
 };
 use pyo3::{exceptions::PyValueError, prelude::*};
@@ -297,6 +298,12 @@ impl<T: DatagramTransport> State<T> {
     }
 }
 
+impl Sends for State<Transport> {
+    fn transport(&mut self) -> &mut Transport {
+        &mut self.output.transport
+    }
+}
+
 #[pyclass]
 pub struct LifxEngine {
     inner: Mutex<State<Transport>>,
@@ -309,7 +316,7 @@ impl LifxEngine {
             state.output.check_open()?;
             state.channels.snapshot(py, &input, kind, self.channels)?;
             let state = &mut *state;
-            py.detach(|| state.send(Instant::now()))
+            pace::work(py, state, self.channels, |state| state.send(Instant::now()))
         };
         drop(input);
         Ok(result?)

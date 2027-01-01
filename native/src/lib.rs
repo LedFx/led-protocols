@@ -16,6 +16,7 @@ mod original;
 mod osc;
 mod osc_numeric;
 pub mod output;
+mod pace;
 mod realtime;
 pub mod sender;
 mod test_gate;
@@ -26,7 +27,8 @@ use crate::buffer::{Levels, NumericPolicy};
 use crate::color::Color;
 use crate::destination::SocketDestination;
 use crate::input::Input;
-use crate::output::{lock, poisoned};
+use crate::output::lock;
+use crate::pace::Sends;
 use crate::sender::Sender;
 use crate::transport::{Destinations, Transport, TransportInfo, os_error, send_error};
 use crate::universes::{Bank, Placement};
@@ -92,6 +94,11 @@ pub struct EnginePart {
     part: usize,
     levels: Mutex<Levels>,
     count: usize,
+}
+impl Sends for Sender<Transport> {
+    fn transport(&mut self) -> &mut Transport {
+        &mut self.transport
+    }
 }
 /// The sockets an E1.31 engine needs. Unicast sends every universe and its
 /// sync to one receiver, which its socket connects to; only discovery, which
@@ -178,19 +185,24 @@ impl EnginePart {
         let result = {
             let mut levels = lock(py, &self.levels)?;
             let kind = levels.snapshot(py, &input)?;
-            let levels = &mut *levels;
-            py.detach(|| {
-                // Only the part is locked for the conversion, so the others go on.
-                let bytes = levels.convert(kind).map_err(PyValueError::new_err)?;
-                let mut sender = self.engine.lock().map_err(poisoned)?;
-                if sender.closed {
-                    return Err(PyRuntimeError::new_err("sender closed"));
-                }
-                if !sender.universes.fill(self.part, bytes) {
-                    return Err(PyRuntimeError::new_err("part removed"));
-                }
-                then(&mut sender)
-            })
+            pace::part_work(
+                py,
+                &mut *levels,
+                self.count,
+                &self.engine,
+                |levels, engine| {
+                    let bytes = levels.convert(kind).map_err(PyValueError::new_err)?;
+                    engine.with(|sender| {
+                        if sender.closed {
+                            return Err(PyRuntimeError::new_err("sender closed"));
+                        }
+                        if !sender.universes.fill(self.part, bytes) {
+                            return Err(PyRuntimeError::new_err("part removed"));
+                        }
+                        then(sender)
+                    })
+                },
+            )
         };
         drop(input); // The exporter's release may send again; the locks are free.
         result
@@ -312,7 +324,7 @@ impl Engine {
                 return Err(PyRuntimeError::new_err("sender closed"));
             }
             let sender = &mut *guard;
-            py.detach(|| sender.send(now))
+            pace::work(py, sender, 0, |sender| sender.send(now))
         };
         result.map_err(send_error)
     }

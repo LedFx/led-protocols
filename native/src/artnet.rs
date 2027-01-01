@@ -6,7 +6,8 @@ use crate::{
     destination::SocketDestination,
     input::Input,
     original::Original,
-    output::{Output, lock, poisoned, with_descriptors},
+    output::{Output, lock, with_descriptors},
+    pace::{self, Sends},
     transport::{
         Datagram, DatagramTransport, Destinations, FRAME_TIMEOUT, Transport, TransportInfo,
         os_error,
@@ -296,6 +297,12 @@ impl<T: DatagramTransport> State<T> {
         self.output.close();
     }
 }
+impl Sends for State<Transport> {
+    fn transport(&mut self) -> &mut Transport {
+        &mut self.output.transport
+    }
+}
+
 /// One Art-Net output: a socket, and the universes that its parts share.
 #[pyclass]
 pub struct ArtNetEngine {
@@ -366,17 +373,22 @@ impl ArtNetEnginePart {
                 (kind, self.count)
             };
             frame.input.snapshot(py, &input, kind, count)?;
-            let frame = &mut *frame;
-            py.detach(|| {
-                // Only the part is locked for the conversion, so the others go on.
-                let bytes = frame.convert(ready).map_err(PyValueError::new_err)?;
-                let mut state = self.engine.lock().map_err(poisoned)?;
-                state.output.check_open()?;
-                if !state.universes.fill(self.part, bytes) {
-                    return Err(PyRuntimeError::new_err("part removed"));
-                }
-                then(&mut state)
-            })
+            pace::part_work(
+                py,
+                &mut *frame,
+                self.count,
+                &self.engine,
+                |frame, engine| {
+                    let bytes = frame.convert(ready).map_err(PyValueError::new_err)?;
+                    engine.with(|state| {
+                        state.output.check_open()?;
+                        if !state.universes.fill(self.part, bytes) {
+                            return Err(PyRuntimeError::new_err("part removed"));
+                        }
+                        then(state)
+                    })
+                },
+            )
         };
         drop(input);
         result
@@ -463,7 +475,7 @@ impl ArtNetEngine {
             let mut state = lock(py, &self.inner)?;
             state.output.check_open()?;
             let state = &mut *state;
-            py.detach(|| state.send())
+            pace::work(py, state, 0, |state| state.send())
         };
         result.map_err(os_error)
     }

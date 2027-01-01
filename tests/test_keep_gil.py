@@ -1,0 +1,141 @@
+"""A small frame is sent with the GIL, and nobody waits for a send that waits."""
+
+import sys
+import sysconfig
+import threading
+import time
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+
+import numpy as np
+import pytest
+from network_namespace import run_in_network_namespace
+from test_segmentation import (
+    Sender,
+    Way,
+    art_net,
+    ddp,
+    e131,
+    lifx,
+    osc,
+    realtime,
+    twinkly,
+)
+
+from led_protocols import NanoleafSender
+from led_protocols.encoders import encode_openrgb
+from led_protocols.frames import Frame
+
+pytestmark = pytest.mark.skipif(
+    bool(sysconfig.get_config_var("Py_GIL_DISABLED")), reason="there is no GIL"
+)
+
+LEDS = 20
+SWITCH_S = 0.05
+FRAMES = 1000
+MEMORY = Way("capture", "127.0.0.1", 9999)
+
+
+@contextmanager
+def _a_busy_thread() -> Generator[None]:
+    """One that computes in Python, and lets others run only every SWITCH_S."""
+    interval = sys.getswitchinterval()
+    done = threading.Event()
+
+    def compute() -> None:
+        while not done.is_set():
+            pass
+
+    thread = threading.Thread(target=compute)
+    sys.setswitchinterval(SWITCH_S)
+    try:
+        thread.start()
+        yield
+    finally:
+        done.set()
+        thread.join()
+        sys.setswitchinterval(interval)
+
+
+def nanoleaf(leds: int, way: Way) -> NanoleafSender:
+    return NanoleafSender._test_sender(
+        destination=way.host,
+        port=way.port,
+        version=2,
+        panel_ids=tuple(range(leds)),
+        mode=way.mode,
+    )
+
+
+def _waits(send: Callable[[Frame], object]) -> float:
+    """How often FRAMES frames waited for the busy thread."""
+    began = time.monotonic()
+    for level in range(FRAMES):
+        send(np.full((LEDS, 3), level % 256, np.uint8))
+    return (time.monotonic() - began) / SWITCH_S
+
+
+@pytest.mark.parametrize(
+    "make", [e131, art_net, ddp, realtime, osc, twinkly, lifx, nanoleaf]
+)
+def test_a_small_frame_does_not_wait_for_a_busy_thread(
+    make: Callable[[int, Way], Sender | NanoleafSender],
+) -> None:
+    sender = make(LEDS, MEMORY)
+    with _a_busy_thread():
+        waits = _waits(sender.send)
+    # The first lets the GIL go, and each after one that was slow.
+    assert waits < 15
+
+
+def test_encoding_a_small_frame_does_not_wait_for_a_busy_thread() -> None:
+    with _a_busy_thread():
+        waits = _waits(lambda frame: encode_openrgb(frame, 0))
+    assert waits < 15
+
+
+def test_other_threads_run_while_a_send_waits_for_the_system() -> None:
+    result = run_in_network_namespace(
+        """
+import subprocess, threading, time
+from led_protocols import DDPSender
+
+shaped = subprocess.run(
+    "tc qdisc add dev lo root tbf rate 8kbit burst 2kb limit 100mb",
+    shell=True, capture_output=True, text=True,
+)
+if shaped.returncode:
+    print(f"no tbf queue: {shaped.stderr}", file=sys.stderr)
+    sys.exit(77)
+light = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+light.bind(("127.0.0.1", 0))
+ticks, done = 0, False
+
+def tick():
+    global ticks
+    while not done:
+        time.sleep(0.005)
+        ticks += 1
+
+thread = threading.Thread(target=tick, daemon=True)
+thread.start()
+sender = DDPSender(1440, destination="127.0.0.1", port=light.getsockname()[1])
+error = None
+for frame in range(10000):
+    before = ticks
+    try:
+        sender.send(bytes(1440))
+    except OSError as caught:
+        error = str(caught)
+        break
+during = ticks - before
+done = True
+thread.join()
+print(json.dumps({"frames": frame, "error": error, "ticks": during}))
+"""
+    )
+    # It found room for many frames first, which were sent with the GIL.
+    frames, ticks = result["frames"], result["ticks"]
+    assert isinstance(frames, int) and frames > 20, result
+    assert result["error"] == "UDP deadline", result
+    assert isinstance(ticks, int) and ticks >= 5, result

@@ -581,6 +581,7 @@ dependencies = [
  "bytes",
  "libc",
  "pyo3",
+ "pyo3-build-config",
  "ring",
  "rtc-crypto",
  "rtc-dtls",

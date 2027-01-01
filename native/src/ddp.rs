@@ -4,6 +4,7 @@ use crate::color::{Color, White};
 use crate::destination::SocketDestination;
 use crate::input::Input;
 use crate::output::{Output, lock};
+use crate::pace::{self, Sends};
 use crate::transport::{DatagramTransport, Transport, TransportInfo, send_error};
 use pyo3::{
     exceptions::{PyOverflowError, PyValueError},
@@ -67,6 +68,12 @@ impl<T: DatagramTransport> State<T> {
     }
 }
 
+impl Sends for State<Transport> {
+    fn transport(&mut self) -> &mut Transport {
+        &mut self.output.transport
+    }
+}
+
 #[pyclass]
 pub struct PacketEngine {
     inner: Mutex<State<Transport>>,
@@ -81,7 +88,7 @@ impl PacketEngine {
             s.output.check_open()?;
             let kind = s.banks.snapshot_input(py, &input)?;
             let s = &mut *s;
-            py.detach(|| s.send(kind))
+            pace::work(py, s, self.channels, |s| s.send(kind))
         };
         drop(input);
         result.map_err(|e| {
