@@ -14,6 +14,15 @@ class UDPRealtimeSender(_StatefulSender):
     wrap policy, independently of original-value comparisons. No input aliases
     survive send; callers must not mutate input during send.
 
+    keepalive_interval: seconds after which an unchanged frame is sent again with every
+    LED, so that a light that lost a packet or restarted catches up. None, the default,
+    is half the timeout. In WARLS and adaptive_smallest a changed frame has only its
+    changed LEDs.
+
+    minimise_traffic: leave out an unchanged frame until then. Otherwise every frame is
+    sent. In WARLS and adaptive_smallest an unchanged one then has no LEDs and only keeps
+    the light in realtime mode, but for one with every LED once per interval.
+
     rgb_order and white_mode are those of ArtNetSender. Only DRGBW packets have room
     for white, for 364 LEDs at most. Any other packets, also those that DRGBW falls
     back to for more LEDs, carry the whole color in red, green and blue.
