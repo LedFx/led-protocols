@@ -4,33 +4,9 @@ from itertools import product
 
 import numpy as np
 import pytest
-from numpy.typing import NDArray
+from colors import DTYPES, ORDERS, WHITES, expected, frame_of, sent
 
 from led_protocols import ArtNetSender, DDPSender, UDPRealtimeSender
-
-ORDERS = ("RGB", "RBG", "GRB", "GBR", "BRG", "BGR")
-WHITES = ("None", "Zero", "Brighter", "Accurate")
-DTYPES = ("uint8", "float32", "float64", "int16", "float16", "longdouble")
-
-
-def expected(frame: NDArray[np.generic], order: str, white: str) -> bytes:
-    """What goes out, one LED at a time, from the levels as whole numbers."""
-    sent = bytearray()
-    for led in frame:
-        levels: dict[str, int] = {n: int(v) for n, v in zip("RGB", led, strict=True)}
-        least = min(levels.values())
-        taken = least if white == "Accurate" else 0
-        sent += bytes(levels[name] - taken for name in order)
-        if white != "None":
-            sent.append(0 if white == "Zero" else least)
-    return bytes(sent)
-
-
-def frame_of(pixels: int, dtype: str) -> NDArray[np.generic]:
-    levels = np.arange(pixels * 3).reshape(pixels, 3) * 71 % 256
-    if dtype not in ("uint8", "int16"):
-        levels = levels + 0.75
-    return levels.astype(dtype)
 
 
 def ddp(pixels: int, order: str, white: str) -> DDPSender:
@@ -56,10 +32,6 @@ def realtime(
         white_mode=white,
         mode="capture",
     )
-
-
-def sent(sender: DDPSender | UDPRealtimeSender | ArtNetSender) -> list[bytes]:
-    return [packet for packet, _ in sender._engine.captures()]
 
 
 @pytest.mark.parametrize("dtype", DTYPES)
