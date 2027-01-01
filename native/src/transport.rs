@@ -38,8 +38,7 @@ pub enum Transport {
 impl Transport {
     /// The mode is "socket", or for tests "capture", which keeps the datagrams, or
     /// "discard". The backend is "batched", "segmented", which doesn't spare a receiver on
-    /// this computer, or "portable" for one datagram at a time, as
-    /// every system but Linux sends.
+    /// this computer, or "portable" for one datagram at a time, as macOS sends.
     pub fn open(
         destinations: Destinations,
         broadcast: bool,
@@ -56,7 +55,7 @@ impl Transport {
             "socket" => {
                 let socket = SocketTransport::new(destinations, backend != "portable", batch_size)
                     .map_err(os_error)?;
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", windows))]
                 if let Some(receiver) = socket.receiver.as_ref().filter(|_| backend == "segmented")
                 {
                     receiver.spares_this_computer.set(false);
@@ -144,15 +143,15 @@ pub enum Destinations {
 }
 
 /// The most datagrams in one send with segmentation. Linux before 6.9 takes no more.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 const MAX_SEGMENTS: usize = 64;
 /// The most bytes in one send: what fits in an IPv4 packet after its and UDP's headers.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 const MAX_SEND: usize = 65_507;
 
 /// How many of these datagrams, from the first on, one send with segmentation carries:
 /// those to the same address with the same size, of which the last may be shorter.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn joined(packets: &[Datagram<'_>]) -> usize {
     let Some((first, others)) = packets.split_first() else {
         return 0;
@@ -176,6 +175,48 @@ fn joined(packets: &[Datagram<'_>]) -> usize {
         }
     }
     count
+}
+
+/// Windows' UDP send offload (UDP_SEND_MSG_SIZE): it cuts one send into datagrams of the
+/// size that the socket is set to. The card does it, or else Windows.
+#[cfg(windows)]
+mod windows_segmentation {
+    use std::io;
+    use std::net::UdpSocket;
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock;
+
+    /// Sets the size, or 0 for no segmentation. Fails before Windows 10 version 2004.
+    pub fn cut(socket: &UdpSocket, size: u32) -> io::Result<()> {
+        // SAFETY: the option value is one live u32, and its size is given.
+        let result = unsafe {
+            WinSock::setsockopt(
+                socket.as_raw_socket() as WinSock::SOCKET,
+                WinSock::IPPROTO_UDP,
+                WinSock::UDP_SEND_MSG_SIZE,
+                (&raw const size).cast(),
+                size_of::<u32>() as i32,
+            )
+        };
+        if result == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    /// Whether a send failed because of the segmentation. Nothing went out then.
+    pub fn refused(error: &io::Error) -> bool {
+        matches!(
+            error.raw_os_error(),
+            Some(
+                WinSock::WSAEINVAL
+                    | WinSock::WSAEMSGSIZE
+                    | WinSock::WSAENOPROTOOPT
+                    | WinSock::WSAEOPNOTSUPP
+            )
+        )
+    }
 }
 
 /// Linux's UDP segmentation offload (UDP_SEGMENT): one message with many datagrams of one
@@ -245,12 +286,15 @@ struct ReceiverSocket {
     connected: Cell<bool>,
     /// Whether the OS cuts one send into datagrams (segmentation offload). False from the
     /// first refusal on.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     segmentation: Cell<bool>,
     /// A program on this computer gets a send with segmentation faster than it can read,
     /// and its buffer holds only some of a large frame. False only in tests.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     spares_this_computer: Cell<bool>,
+    /// The size that Windows cuts every send into, or 0.
+    #[cfg(windows)]
+    message_size: Cell<u32>,
     /// Whether the sender reads what the receiver answers (`receive`).
     #[cfg(windows)]
     answers_read: Cell<bool>,
@@ -269,8 +313,12 @@ impl ReceiverSocket {
         Ok(Self {
             #[cfg(target_os = "linux")]
             segmentation: Cell::new(linux_segmentation::known(&socket)),
-            #[cfg(target_os = "linux")]
+            #[cfg(windows)]
+            segmentation: Cell::new(windows_segmentation::cut(&socket, 0).is_ok()),
+            #[cfg(any(target_os = "linux", windows))]
             spares_this_computer: Cell::new(true),
+            #[cfg(windows)]
+            message_size: Cell::new(0),
             socket,
             address,
             connected: Cell::new(false),
@@ -287,7 +335,7 @@ impl ReceiverSocket {
     fn connected(&self) -> io::Result<&Self> {
         if !self.connected.get() {
             self.socket.connect(self.address)?;
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             if self.spares_this_computer.get() && self.on_this_computer() {
                 self.segmentation.set(false);
             }
@@ -298,18 +346,62 @@ impl ReceiverSocket {
 
     /// Whether the receiver is a program on this computer: one can bind only its own
     /// addresses.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     fn on_this_computer(&self) -> bool {
         UdpSocket::bind((*self.address.ip(), 0)).is_ok()
     }
 
     /// How many of these datagrams the next send carries, if they go out in a batch.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     fn in_one_send(&self, packets: &[Datagram<'_>]) -> usize {
         if self.segmentation.get() {
             joined(packets)
         } else {
             packets.len().min(1)
+        }
+    }
+
+    /// Have Windows cut every send from now on, which takes a call only for a new size.
+    #[cfg(windows)]
+    fn cut(&self, size: usize) -> io::Result<()> {
+        let size = size as u32;
+        if self.message_size.get() != size {
+            windows_segmentation::cut(&self.socket, size)?;
+            self.message_size.set(size);
+        }
+        Ok(())
+    }
+
+    /// Send the first of these datagrams, and with segmentation all that go with it.
+    #[cfg(windows)]
+    fn send(&self, packets: &[Datagram<'_>]) -> io::Result<usize> {
+        let first = &packets[0];
+        let packets = &packets[..self.in_one_send(packets)];
+        if packets.len() == 1 {
+            // What an earlier send was cut into would cut a longer datagram too.
+            if first.bytes.len() > self.message_size.get() as usize {
+                self.cut(0)?;
+            }
+            return send_one(Route::Receiver(self), first);
+        }
+        let sent = self.cut(first.bytes.len()).and_then(|()| {
+            let mut buffers = [io::IoSlice::new(&[]); MAX_SEGMENTS];
+            for (buffer, packet) in buffers.iter_mut().zip(packets) {
+                *buffer = io::IoSlice::new(packet.bytes);
+            }
+            socket2::SockRef::from(&self.socket).send_vectored(&buffers[..packets.len()])
+        });
+        let bytes: usize = packets.iter().map(|p| p.bytes.len()).sum();
+        match sent {
+            Ok(sent) if sent == bytes => Ok(packets.len()),
+            Ok(_) => Err(short_write()),
+            Err(error) if windows_segmentation::refused(&error) => {
+                // Nothing went out. The same datagrams go again, each in its own send.
+                self.segmentation.set(false);
+                self.cut(0)?;
+                Err(io::ErrorKind::Interrupted.into())
+            }
+            Err(error) => Err(refused_not_reset(error)),
         }
     }
 
@@ -970,7 +1062,12 @@ impl DatagramTransport for SocketTransport {
                         _ => result,
                     }
                 }
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(windows)]
+                match route {
+                    Route::Receiver(receiver) if self.batched => receiver.send(run),
+                    _ => send_one(route, &run[0]),
+                }
+                #[cfg(not(any(target_os = "linux", windows)))]
                 send_one(route, &run[0])
             },
             |deadline| match last_socket.get() {

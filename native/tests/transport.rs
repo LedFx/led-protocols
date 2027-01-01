@@ -468,7 +468,7 @@ fn batches() -> Vec<Vec<usize>> {
     ]
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn a_send_joins_datagrams_of_one_size_and_address() {
     let here: SocketAddrV4 = "192.0.2.1:1".parse().unwrap();
@@ -516,7 +516,7 @@ fn refuse_segmentation(transport: &SocketTransport) {
 }
 
 /// A transport that joins datagrams on loopback too, where users' senders don't.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn segmented(destination: SocketAddrV4) -> SocketTransport {
     let transport = SocketTransport::new(Destinations::Receiver(destination), true, 64).unwrap();
     let receiver = transport.receiver.as_ref().unwrap();
@@ -547,7 +547,7 @@ fn every_way_to_send_delivers_the_same_datagrams_in_order() {
         ),
         ("batched, not connected", open(Destinations::Groups, true)),
     ];
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     ways.push(("segmented", segmented(destination)));
     #[cfg(target_os = "linux")]
     {

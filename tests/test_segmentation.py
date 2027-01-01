@@ -218,14 +218,14 @@ def test_a_socket_gets_the_packets_that_a_sender_makes(
 
 
 def test_a_frame_takes_few_calls_where_the_os_cuts_it() -> None:
-    """65 packets, of which Linux takes 64 in a call."""
+    """65 packets, of which Windows takes 45 in a send, and Linux 64 in a call."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as light:
         light.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
         light.bind(("127.0.0.1", 0))
         host, port = light.getsockname()
         sender = ddp(65 * 480, Way("socket", host, port, "segmented"))
         sender.send(numbered(65 * 480))
-    submissions = 2 if sys.platform == "linux" else 65
+    submissions = 2 if sys.platform in ("linux", "win32") else 65
     assert sender._engine.transport_info()[2] == submissions
 
 

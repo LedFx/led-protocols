@@ -6,9 +6,9 @@ the system at once. `send` waits until it has taken them, for 200 ms at most.
 ## One send for many packets
 
 Most of the time of a large frame is the system's, which handles each packet by itself. So on
-Linux a sender gives it the packets of one size together, up to 64 in one piece
-(`UDP_SEGMENT`, in Linux since 4.18). The network card cuts the piece into the packets, or the
-kernel does if the card can't. The light gets the same packets in the same order.
+Linux and Windows a sender gives it the packets of one size together, up to 64 in one piece
+(`UDP_SEGMENT`, in Linux since 4.18, and `UDP_SEND_MSG_SIZE`, in Windows since 10 version 2004).
+The network card cuts the piece into the packets, or the system does if the card can't. The light gets the same packets in the same order.
 
 This is done for a sender to one address. It isn't
 
