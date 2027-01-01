@@ -77,7 +77,10 @@ def art_net(
 
 
 def sacn(
-    pixels: int, order: str = "RGB", white: str = "None", sync_universe: int = 63999
+    pixels: int,
+    order: str = "RGB",
+    white: str = "None",
+    sync_universe: int | None = 63999,
 ) -> E131Sender:
     return E131Sender._test_sender(
         ChannelLayout(
@@ -162,7 +165,8 @@ def test_the_universes_of_e131_change_together() -> None:
 
 
 def test_a_node_that_is_told_not_to_wait_never_waits() -> None:
-    """Why no packet sets Force_Synchronization, bit 5 of the options.
+    """Why no packet of a stream with sync packets sets Force_Synchronization, bit 5 of
+    the options.
 
     With it the node wouldn't freeze when the sync packets stop. But it doesn't wait
     for them either, so the universes change one by one.
@@ -182,6 +186,26 @@ def test_a_node_that_is_told_not_to_wait_never_waits() -> None:
             assert levels_of(node) == shown
         node.receive(packets[start + 4])
         assert levels_of(node) == frame.tobytes()
+
+
+def test_a_node_that_waited_shows_a_stream_without_sync() -> None:
+    """Why every packet of a stream without sync packets sets Force_Synchronization: the
+    node goes on waiting for those of an earlier stream otherwise."""
+    node, synchronized, sender = SacnNode(600), sacn(600), sacn(600, sync_universe=None)
+    synchronized.send(frame_of(600, "uint8"))
+    synchronized.close()
+    for packet in sent(synchronized):
+        node.receive(packet)
+    shown = []
+    for number in range(30):
+        frame = frame_of(600, "uint8", number + 1)
+        sender.send(frame)
+        for packet in sent(sender)[-4:]:
+            node.receive(packet)
+        shown.append(levels_of(node) == frame.tobytes())
+        node.wait(0.1)
+    # 2.5 s after the last sync packet
+    assert shown == [False] * 25 + [True] * 5
 
 
 def test_no_frame_of_e131_is_out_of_sequence() -> None:

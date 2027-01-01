@@ -79,13 +79,16 @@ def realtime(
     )
 
 
-def sacn(layout: ChannelLayout, priority: int = 100) -> E131Sender:
+def sacn(
+    layout: ChannelLayout, priority: int = 100, sync_universe: int | None = None
+) -> E131Sender:
     return E131Sender._test_sender(
         layout,
         E131Destinations.unicast("127.0.0.1"),
         source_name="test",
         mode="capture",
         priority=priority,
+        sync_universe=sync_universe,
     )
 
 
@@ -340,8 +343,16 @@ def test_e131_lights_every_led(pixels: int, dtype: str) -> None:
         sender.send(frame)
         assert show(light, sent(sender)) == shown(frame, order)
         assert light.mode == MODE_E131
-        # It has no use for the sync packet behind the picture.
-        assert light.refused == ["E1.31: not a data packet with levels"]
+        assert not light.refused
+
+
+def test_wled_has_no_use_for_the_sync_packet_of_e131() -> None:
+    light = Wled(340, port=SACN_PORT)
+    sender = sacn(ChannelLayout(1020), sync_universe=63999)
+    frame = frame_of(340, "uint8")
+    sender.send(frame)
+    assert show(light, sent(sender)) == shown(frame)
+    assert light.refused == ["E1.31: not a data packet with levels"]
 
 
 @pytest.mark.parametrize("dtype", DTYPES)
@@ -376,7 +387,7 @@ def test_no_frame_of_e131_is_out_of_sequence() -> None:
         before = len(sent(sender))
         sender.send(frame)
         assert show(light, sent(sender)[before:]) == shown(frame)
-    assert set(light.refused) == {"E1.31: not a data packet with levels"}
+    assert not light.refused
 
 
 def test_a_closed_e131_sender_leaves_the_light_dark() -> None:
