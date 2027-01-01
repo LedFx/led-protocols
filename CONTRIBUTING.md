@@ -261,7 +261,7 @@ cargo test --locked --release --lib convert::tests::benchmark_supported_kernels 
 The workflow "Manual SIMD validation and measurements" (`simd-benchmark.yml`) is started by hand.
 On Linux x86-64 and ARM64, macOS Intel and ARM64 and Windows it tests the kernels, measures them
 against the scalar code, and compares whole calls of today's build with the pinned build of
-`12d9030`. The wheels, programs, sources and their SHA-256 are frozen before and checked after. It
+`12d9030`. Or choose one runner, and another commit to compare with. The wheels, programs, sources and their SHA-256 are frozen before and checked after. It
 releases nothing, and no release waits for it.
 
 Say what a number is of. A kernel's time has neither the copy of the frame nor the packing and the
