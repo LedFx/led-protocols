@@ -42,7 +42,8 @@ receiver.bind(("127.0.0.1", 0))
 receiver.settimeout(2)
 port = receiver.getsockname()[1]
 sender = E131Sender.unicast(
-    ChannelLayout(3, universe_size=1), "127.0.0.1", source_name="test", port=port
+    ChannelLayout(3, universe_size=1), "127.0.0.1", source_name="test", port=port,
+    sync_universe=63999,
 )
 sizes = []
 for value in range(5):

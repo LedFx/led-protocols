@@ -21,7 +21,8 @@ for _ in range(2):
     receiver.settimeout(2)
     receivers.append(receiver)
 sender = E131Sender.broadcast(
-    ChannelLayout(3, universe_size=1), "127.255.255.255", source_name="test"
+    ChannelLayout(3, universe_size=1), "127.255.255.255", source_name="test",
+    sync_universe=63999,
 )
 sender.send(bytes([1, 2, 3]))
 # Discovery still goes to its group, which this host has no route to.
@@ -51,6 +52,7 @@ def test_data_and_sync_go_to_the_address_and_discovery_to_its_group() -> None:
         ChannelLayout(2, universe_size=1),
         E131Destinations.broadcast("192.0.2.255", 6000),
         source_name="test",
+        sync_universe=63999,
         mode="capture",
         clock=lambda: 0.0,
     )

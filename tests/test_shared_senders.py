@@ -887,7 +887,9 @@ def test_shared_senders_over_a_socket() -> None:
             art.add(ArtNetLayout(pixel_count=1, dmx_start_address=c)) for c in (1, 4)
         ]
         source = SharedE131Sender(
-            E131Destinations.unicast("127.0.0.1", port), source_name="test"
+            E131Destinations.unicast("127.0.0.1", port),
+            source_name="test",
+            sync_universe=63999,
         )
         source_lights = [source.add(ChannelLayout(3, channel_offset=c)) for c in (0, 3)]
         for shared, lights, start in (
