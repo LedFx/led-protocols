@@ -93,14 +93,17 @@ def outcome(sender, value):
 
 def arrived(at=receiver, headers=0):
     # Loopback delivers before send returns, so whatever was sent is waiting.
+    # A raw socket gets the datagrams of one send with segmentation in one piece.
     frames = []
     at.setblocking(False)
     while True:
         try:
-            packet = at.recv(2048)[headers:]
+            sent = at.recv(65535)[headers:]
         except BlockingIOError:
             return frames
-        frames.append((int.from_bytes(packet[4:8], "big") // 1440, packet[10]))
+        for start in range(0, len(sent), 1450):
+            packet = sent[start:start + 1450]
+            frames.append((int.from_bytes(packet[4:8], "big") // 1440, packet[10]))
 """
 
 
@@ -175,7 +178,7 @@ print(json.dumps({"errors": errors, "received": received}))
     assert result["received"] == "received\n"
 
 
-@pytest.mark.parametrize("backend", ["portable", "batched"])
+@pytest.mark.parametrize("backend", ["portable", "batched", "segmented"])
 @pytest.mark.parametrize(
     "kind,code,expected",
     [
@@ -287,12 +290,14 @@ def answered(sender, datagrams, undisturbed, wire, headers):
 
 # The backend, its batch size, and the submissions that 40 datagrams take without
 # an error. In a batch of 64 Linux stops at the error and says only how many went
-# out. After a whole batch, here of one, the next submission fails with it.
+# out. After a whole batch, here of one, the next submission fails with it. With
+# segmentation a batch goes out whole or not at all.
 _BACKENDS = pytest.mark.parametrize(
     "backend,batch_size,undisturbed",
     [
         pytest.param("portable", 64, 40, id="portable"),
         pytest.param("batched", 64, 1, id="batched"),
+        pytest.param("segmented", 16, 3, id="segmented"),
         pytest.param("batched", 1, 40, id="batched-one-by-one"),
     ],
 )
@@ -440,7 +445,7 @@ print(json.dumps({"outcomes": outcomes, "frames": frames}))
     }
 
 
-@pytest.mark.parametrize("backend", ["portable", "batched"])
+@pytest.mark.parametrize("backend", ["portable", "batched", "segmented"])
 def test_a_full_device_queue_still_drops_silently(backend: str) -> None:
     result = run_in_network_namespace(
         _FORGED
