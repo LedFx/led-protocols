@@ -36,7 +36,8 @@ sender.close()
 | `DNRGB` | 65,536 | 485 LEDs, and the number of the first. A frame has as many packets as it needs. |
 | `RGB (HyperHDR)` | 500 | All LEDs, without a header. |
 
-With more LEDs than that, the sender uses `DRGB` up to 486 LEDs and `DNRGB` above.
+With more LEDs than that, the sender uses `DRGB` up to 486 LEDs and `DNRGB` above. Only
+`RGB (HyperHDR)` raises `ValueError`, as HyperHDR reads none of the others.
 
 WLED on an ESP32 reads only the first 1460 bytes of a realtime packet, and the limits keep
 to that, except for `RGB (HyperHDR)`. 500 LEDs make 1500 bytes there, so keep to 486 LEDs if
