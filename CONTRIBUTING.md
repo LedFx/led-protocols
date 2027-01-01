@@ -1,0 +1,269 @@
+# Contributing
+
+## Build
+
+You need rustup 1.28 or newer, a C linker, and [uv](https://docs.astral.sh/uv/) or
+[mise](https://mise.jdx.dev). `rust-toolchain.toml` has the version of Rust. The build uses
+PDM's setuptools hook with setuptools-rust, and the locked dependencies of Cargo.
+
+With mise, which brings uv and the other tools in the versions that CI uses, but not Rust:
+
+```sh
+rustup toolchain install
+mise install
+mise run setup                           # builds the extension into .venv
+mise run test                            # the tests that need nothing else
+mise run check                           # ruff, Pyrefly, actionlint, zizmor, ...
+mise run fix                             # repairs what can be repaired
+mise exec -- hk install --mise           # optional: git checks each commit
+```
+
+With uv alone:
+
+```sh
+rustup toolchain install
+uv sync --locked --group dev --python 3.12
+uv run --locked --group dev python -m pytest tests -m "not native_probe and not hue_oracle" --deselect tests/test_distribution.py::test_installed_hue_api_and_typing_probe
+uv run --frozen --only-group dev --python 3.12 python ci/check_types.py
+uv run --frozen --only-group dev ruff check .
+uv run --frozen --only-group dev ruff format --check .
+uv build
+```
+
+After a change in `native/` build again with
+`mise run setup --reinstall-package led-protocols`, or the same option for `uv sync`. `setup`
+alone keeps the old extension. Release builds hold no debug information: a
+panic still names its source line, but a native backtrace has function names only. For its
+lines build with `CARGO_PROFILE_RELEASE_DEBUG=1`.
+
+## Checks
+
+The checks run in [hk](https://hk.jdx.dev), which has no build for Intel Macs. There, `check`
+and `fix` don't work: use the uv commands, and leave the other checks to CI. Most checks come
+from [LedFx/.github](https://github.com/LedFx/.github#checks). `hk.pkl` names its commit and
+adds Pyrefly.
+
+Types are strict in every Python file and stub: the package, tests, `ci/`, the build hook and
+the receiver's checks. There is no baseline and no explicit `Any`. Ruff's ANN rules want
+annotations on all parameters and returns. A test puts untyped files into these folders and
+checks that both tools refuse them. NumPy and setuptools-rust are in the dev group so that the
+types resolve without a build of the native library.
+
+## Tests
+
+`mise run test` leaves out
+
+- the tests in `ci/`: `uv run --locked --group dev python -m pytest ci`
+- the Rust tests: `cargo test --locked` in `native/`
+- `native_probe` and `hue_oracle`, which need the headers of OpenSSL 3 (below)
+- one that needs an installed wheel.
+
+Tests send to loopback only, or in a network namespace of their own. Those need Linux and
+Python 3.12 or newer, and are skipped where the system forbids it, as Ubuntu does since 24.04.
+To run them there, allow it until the next restart:
+`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.
+
+`tests/test_docs.py` runs every `python` block of the documentation by itself, with the
+lights' addresses changed to 127.0.0.1. In an example write a light's address as `192.0.2.10`,
+which is reserved for documentation. Another address fails the test.
+
+[`tests/reference/`](tests/reference/README.md) has simulated lights, each made from the
+light's own source or its maker's specification, and the rules for a new one.
+
+### The Hue oracle
+
+The Hue tests talk to a DTLS server of their own, made with OpenSSL. It never gets into a
+wheel.
+
+```sh
+uv run python ci/build_hue_oracle.py --output /tmp/hue-oracle --openssl-prefix /usr
+HUE_ORACLE=/tmp/hue-oracle mise exec -- uv run --locked --group dev python -m pytest tests -m hue_oracle
+```
+
+The script prints the versions of the headers, the linked library and the OpenSSL command. It
+fails if the headers, import libraries, compiler or command are missing. Without
+`--openssl-prefix` it takes the system's OpenSSL 3 on Linux, Homebrew's `openssl@3` on macOS,
+and on Windows `%ProgramFiles%\OpenSSL`, as on
+[GitHub's runners](https://github.com/actions/runner-images), with the x64 tools of Visual
+Studio.
+
+### The lock gate
+
+The private `_TestLockGate` and `Engine._test_hold_lock` let a test hold the real lock of an
+engine for at most 30 seconds, while Python has a separate signal to let it go. `send`,
+`service` and `close` take the lock as they always do. This shows that the GIL is free while
+one waits for the lock. It says nothing about speed. No frame looks at the gate, and the
+helper lets the lock go before it takes the GIL again, also after a timeout.
+
+The private `_native` module and the `_test_*` methods are not part of the API.
+
+## Documentation
+
+`README.md` is also the page on PyPI, so its links are full addresses. Each protocol has a page
+in `docs/protocols/` and a row in the README's table. Correct the page in the pull request that
+changes what the sender does.
+
+## Pull requests and CI
+
+The title is a [Conventional Commit](https://www.conventionalcommits.org), since it becomes the
+commit on `main` and the line in the changelog. CI checks it. Two checks are required:
+`CI passed` and `Conventional PR title`.
+
+CI builds 42 wheels: seven Pythons (3.11 to 3.15, 3.14t and 3.15t) for Linux on x86-64, ARM64
+and ARMv7, Windows on x86-64, and macOS on Intel and ARM64. What runs when:
+
+| | |
+| --- | --- |
+| Pull request | Everything, but Intel macOS only if native or packaging code changes. |
+| Merge queue | Lint, the Rust tests, and the Linux x86-64 and Windows wheels on Python 3.11 and 3.15. |
+| `main`, tags, weekly, started by hand | Everything. |
+| A release's version bump, or the changelog alone | Lint. Its tag runs everything before publishing. |
+
+So a fault on Intel macOS alone, or one that the [merge queue](https://github.com/LedFx/.github/blob/main/docs/merge-queue.md)
+doesn't look for, can show after a merge, but not after a release. If you change how the Intel
+jobs run, start CI by hand on your branch.
+
+Wheels are tested where they are installed, without a checkout on the import path. They must
+have the native engine and no LedFx, and free-threaded Pythons must keep the GIL off, also while
+threads send at the same time. cibuildwheel itself runs only the two smoke scripts,
+`ci/native_wheel_smoke.py` and `ci/hue_wheel_smoke.py`, and the runtime jobs run the test suite
+on each wheel. That makes 35 cells of Python and platform, all with the Hue oracle.
+
+ARMv7 wheels are built and tested in 32-bit containers on ARM64 runners, under QEMU where the
+runner can't run 32-bit code. PyPI has no NumPy wheels for ARMv7. So each of the seven is
+installed and its extension loaded, and the one for Debian's Python 3.13 runs the smoke scripts
+and the suite too, without the Hue oracle.
+
+Repaired wheels are audited with `auditwheel show`, `delocate-listdeps` or
+`dumpbin /DEPENDENTS`. OpenSSL, mbedTLS, AWS-LC or the test oracle in one blocks the release. DTLS
+comes from the locked `rtc` crates with `ring` only. The audit's artifact has the commit and the
+SHA-256 of each wheel.
+
+The source distribution has the Rust sources, the locked dependencies, the build hook, the
+documentation, the tests with their fixtures, and the CI scripts. CI builds and tests it outside
+a checkout.
+
+Which wheels are built is set in `[tool.cibuildwheel]` in `pyproject.toml`, and on which runner
+in `[[tool.release-ci.targets]]`. cibuildwheel's version is pinned once, in the `wheel-build`
+group: change it together with `uv.lock`. PyO3 0.29 doesn't support free-threaded 3.13t
+([changelog](https://pyo3.rs/v0.29.2/changelog.html), #5865).
+
+The oldest macOS for a wheel comes from both Rust and Python: on Intel 10.12 for CPython 3.11,
+10.13 for 3.12 and 3.13, and 10.15 from 3.14 on, and on ARM64 11.0. These are what the build aims
+at. NumPy may need a newer one.
+
+## Releases
+
+Renovate keeps the locked versions up to date, with the settings in `LedFx/renovate-config`.
+
+Release Please opens a pull request with the next version in the Python, Rust and lock files.
+**Merging it is the release.** Add it to the merge queue only when the queue is empty: what is
+ahead of it would be in the release but not in its notes.
+
+1. Release Please makes the tag and a draft release, with the token of the automation App.
+2. The tag starts `.github/workflows/ci.yml`. It stops at once if the tag and the versions in
+   `pyproject.toml`, `__init__.py`, `native/Cargo.toml`, both lock files and the release manifest
+   differ.
+3. All six platforms are built, and the 43 installed wheels (35, and eight on ARMv7), the
+   source distribution and the Rust and Hue tests must pass.
+4. One job publishes the files of this same run with the
+   [shared release steps](https://github.com/LedFx/release-ci), pinned by SHA. It checks that no
+   wheel is missing, the metadata, the tag and the hashes, uploads to PyPI, checks GitHub's
+   provenance for `ci.yml`, and last turns the draft into the release.
+
+Nothing is built again for publishing. Pull requests, branches, weekly runs and runs by hand
+can't publish, not even on a tag. One publishing job runs at a time.
+
+PyPI trusts the owner `LedFx`, the repository `led-protocols`, the workflow `ci.yml` and the
+environment `pypi`. Only the publishing job has `id-token: write`. There is no PyPI token. The App's
+token writes contents and attestations on GitHub. The uploader gets a copy of the files in
+`pypi-dist/` and leaves its `.publish.attestation` files there, so `dist/` stays as it was tested.
+
+### When publishing fails
+
+Run the failed jobs of the same run again, and don't build the version anew. Files that are
+already on PyPI with the same SHA-256 are kept. A different hash, a missing draft or an unexpected
+file stops the job, and it overwrites nothing. The run's artifacts have the snapshot and the
+attestations. The [recovery guide](https://github.com/LedFx/release-ci#failure-and-recovery) has
+the details.
+
+If the repair needs a change to a workflow or a pinned action, release a new patch version: a run
+that is started again keeps its old commit and pins. Leave the failed version's tag and draft as
+they are. A newer draft or release keeps an older version from becoming "latest", also if that
+draft was given up.
+
+Releases from before this process have no attestations.
+
+## SIMD
+
+Levels become bytes in `native/src/convert.rs`, with one kernel for each rule (wrap, strict,
+clamp) and for `float32` and `float64`. Every kernel looks at every level, and there is no way
+around the check. Which one runs is decided when the program runs. Nothing is built for the CPU
+of the build computer.
+
+| | x86-64 | AArch64 | Others |
+| --- | --- | --- | --- |
+| Levels to bytes | AVX-512 (F, DQ, BW, VL), AVX2 or SSE2 | NEON for wrap and for strict `float64`. The compiler's loops for the rest. | portable |
+| OSC levels (`osc_numeric.rs`) | AVX-512, AVX, or the compiler's loop | NEON on Linux, the compiler's loop on macOS | portable |
+| Changed LEDs of `float64` (`change_mask.rs`) | AVX2, or the compiler's loop | the compiler's loop | portable |
+| Order and white of bytes (`color.rs`) | SSSE3 | NEON for white on Linux | portable |
+| White of Art-Net floats (`color.rs`) | the compiler's loop | NEON on Linux | portable |
+
+"The compiler's loop" means plain Rust that was measured at least as fast there. ARMv7 uses the
+portable code. Rare types (`float16`, `longdouble`, other integers) go through NumPy or exact
+portable code.
+
+Packing has faster routes too, all plain Rust: Art-Net copies groups of up to 32 channels
+with a route of its own on x86-64. Adalight with an order other than RGB and OpenRGB fill a buffer
+made in advance from 128 LEDs on, on the platforms where that was measured (x86-64 and ARM64, for
+OpenRGB without Intel macOS). Adalight in RGB is one copy. Everything else uses the plain version.
+
+A new kernel needs a portable version, a test that compares the two over many lengths and
+alignments, and a benchmark. Keep it only where it is measured faster.
+
+## Benchmarks
+
+The benchmarks of the kernels are tests that are left out by default:
+
+```sh
+cd native
+cargo test --locked --release --lib convert::tests::benchmark_supported_kernels -- --ignored --exact --nocapture --test-threads=1
+```
+
+The workflow "Manual SIMD validation and measurements" (`simd-benchmark.yml`) is started by hand.
+On Linux x86-64 and ARM64, macOS Intel and ARM64 and Windows it tests the kernels, measures them
+against the scalar code, and compares whole calls of today's build with the pinned build of
+`12d9030`. The wheels, programs, sources and their SHA-256 are frozen before and checked after. It
+releases nothing, and no release waits for it.
+
+Say what a number is of. A kernel's time has neither the copy of the frame nor the packing and the
+way through Python. A whole call has them. Neither says how many frames a network or a light takes.
+Runners are shared, so a small difference proves nothing. 32-bit ARM has not been measured.
+
+What was found so far:
+
+- [Whole calls on five platforms](https://github.com/LedFx/led-protocols/actions/runs/37236053291)
+  are why the packing routes above are used where they are. 128 LEDs is a careful choice,
+  not the measured best. Adalight was measured in BRG, and in RGB separately.
+- With 50,000 LEDs in RGB, encoding for Adalight took about as long as LedFx's earlier NumPy
+  code for `uint8`. For `float64` it reached only about 0.38 times its throughput. The old
+  code checked less and did not copy the frame. This is still so.
+- A frame of OSC that doesn't change can cost more than it did in LedFx, as the sender copies it
+  before it compares.
+
+`validation/` lists the evidence of earlier measurements, and the commit that has it.
+
+### The receiver
+
+`native/bench/receiver` has `ledfx-receiver`, a program that counts which frames arrive whole. It
+takes only loopback. Its [README](native/bench/receiver/README.md) has the protocols and what the
+numbers mean.
+
+`ledfx-receiver ddp-structural PIXELS portable|batched LOOPBACK_ADDRESS` takes frames of any
+content, and doesn't change them. Write `snapshot` or `stop` to its standard input. Each
+snapshot is a line of JSON with the packets, bytes, pushes, whole and invalid frames so far, the
+seconds since the start, and, where the system has them, the CPU time and the packets that the
+kernel dropped. Take a rate from two snapshots and the time between them. A frame that began before
+the first may end in the second. DDP numbers packets only up to 15, so gaps and incomplete frames
+are counted as events and can't be tied to one frame. `stop` counts a frame that is still open as
+one incomplete event.

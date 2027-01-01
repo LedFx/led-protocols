@@ -1,5 +1,14 @@
 # Native ARM OSC routing
 
+`evidence.tar.gz` is no longer in this folder. Nothing reads it, and the four of them
+had 24 MB. It is in commit
+[`f53d3a5`](https://github.com/LedFx/led-protocols/blob/f53d3a5f40d1d95ea90fa5ac6b43c9ade2b1d23e/validation/task9-arm-routing/evidence.tar.gz),
+and `manifest.json` has its SHA-256:
+
+```sh
+git show f53d3a5f40d1d95ea90fa5ac6b43c9ade2b1d23e:validation/task9-arm-routing/evidence.tar.gz > evidence.tar.gz
+```
+
 Actual native hosted run37206750275 on039e0ad passed all five ISA jobs and
 independent scalar/candidate correctness tests. Raw artifact members, run.json,
 local delta checks and lossless hashes are in evidence.tar.gz/manifest.json.

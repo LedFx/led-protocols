@@ -1,5 +1,14 @@
 # OSC/realtime implementation checkpoint
 
+`evidence.tar.gz` is no longer in this folder. Nothing reads it, and the four of them
+had 24 MB. It is in commit
+[`f53d3a5`](https://github.com/LedFx/led-protocols/blob/f53d3a5f40d1d95ea90fa5ac6b43c9ade2b1d23e/validation/task9-checkpoint/evidence.tar.gz),
+and `manifest.json` has its SHA-256:
+
+```sh
+git show f53d3a5f40d1d95ea90fa5ac6b43c9ade2b1d23e:validation/task9-checkpoint/evidence.tar.gz > evidence.tar.gz
+```
+
 Base: `cd180015e2492592be8e0451343b139bd55b0371`. This checkpoint adds
 stateful senders, exact numeric snapshots, selected x86 f64 kernels, independent
 OSC/realtime receive parsing, E1.31 malformed-control validation and hosted

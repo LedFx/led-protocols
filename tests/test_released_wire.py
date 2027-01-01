@@ -1,4 +1,5 @@
-"""With the settings of 0.9.1, the senders send what 0.9.1 sends, byte for byte."""
+"""With the settings of 0.9.1, the senders send what 0.9.1 sends, byte for byte, but for
+the digests that released_wire.py names."""
 
 import json
 from pathlib import Path
