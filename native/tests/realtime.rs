@@ -1,4 +1,6 @@
 use super::*;
+use crate::transport::Datagram;
+use std::time::{Duration, Instant};
 struct Probe {
     prefix: usize,
     deadlines: Vec<Instant>,
@@ -35,19 +37,17 @@ fn state(pixels: usize, osc: bool) -> State<Probe> {
         mask: vec![false; pixels],
         committed: layout.packets().to_vec(),
         layout,
-        transport: Probe {
-            prefix: 1024,
-            deadlines: vec![],
-        },
-        destination: "127.0.0.1:1234".parse().unwrap(),
+        output: Output::new(
+            Probe {
+                prefix: 1024,
+                deadlines: vec![],
+            },
+            "127.0.0.1:1234".parse().unwrap(),
+        ),
         minimise: true,
         interval: 0.5,
         last: None,
         last_whole: None,
-        closed: false,
-        datagrams: 0,
-        wire_bytes: 0,
-        errors: 0,
         attempts: 0,
         suppressed: 0,
         frames: 0,
@@ -58,13 +58,13 @@ fn partial_frame_never_commits_suppression_or_refresh() {
     for osc in [false, true] {
         let mut s = state(1000, osc);
         let before = s.committed.clone();
-        s.transport.prefix = 1;
+        s.output.transport.prefix = 1;
         assert!(s.send(0.0).is_err());
         assert!(!s.initialized);
         assert_eq!(s.last, None);
         assert_eq!(s.committed, before);
-        assert_eq!(s.datagrams, 1);
-        s.transport.prefix = 1024;
+        assert_eq!(s.output.counters.datagrams, 1);
+        s.output.transport.prefix = 1024;
         s.send(0.1).unwrap();
         assert!(s.initialized);
         assert_eq!(s.frames, 1);
@@ -78,14 +78,15 @@ fn all_osc_packets_have_one_budget() {
     let mut s = state(1000, true);
     let now = Instant::now();
     s.send(0.0).unwrap();
-    assert_eq!(s.transport.deadlines.len(), 3);
+    assert_eq!(s.output.transport.deadlines.len(), 3);
     assert!(
-        s.transport
+        s.output
+            .transport
             .deadlines
             .iter()
-            .all(|d| *d == s.transport.deadlines[0])
+            .all(|d| *d == s.output.transport.deadlines[0])
     );
-    assert!(s.transport.deadlines[0] >= now + Duration::from_millis(200));
+    assert!(s.output.transport.deadlines[0] >= now + Duration::from_millis(200));
 }
 #[test]
 fn invalid_late_value_preserves_wire_counters_and_time() {
@@ -96,14 +97,20 @@ fn invalid_late_value_preserves_wire_counters_and_time() {
     s.current.doubles[2999] = f64::NAN;
     let before = (
         s.committed.clone(),
-        s.datagrams,
-        s.errors,
+        s.output.counters.datagrams,
+        s.output.counters.errors,
         s.attempts,
         s.last,
     );
     assert_eq!(s.send(1.0).unwrap_err().kind(), io::ErrorKind::InvalidInput);
     assert_eq!(
-        (s.committed, s.datagrams, s.errors, s.attempts, s.last),
+        (
+            s.committed,
+            s.output.counters.datagrams,
+            s.output.counters.errors,
+            s.attempts,
+            s.last
+        ),
         before
     );
 }
@@ -144,7 +151,7 @@ fn equal_typed_osc_frames_keep_validation_and_signed_zero_contracts() {
         s.current.doubles[0] = 1.0;
         s.current.signed[0] = 1;
         s.current.unsigned[0] = 1;
-        s.transport.prefix = 0;
+        s.output.transport.prefix = 0;
         assert!(s.send(0.3).is_err());
         if kind == 1 || kind == 2 || kind == 4 {
             s.current.floats[2] = f32::NAN;
@@ -158,7 +165,7 @@ fn equal_typed_osc_frames_keep_validation_and_signed_zero_contracts() {
             assert_eq!(s.attempts, attempts);
         }
         input(&mut s, kind);
-        s.transport.prefix = 1024;
+        s.output.transport.prefix = 1024;
         s.send(0.4).unwrap();
         assert_eq!(s.suppressed, 2);
         assert_eq!(s.committed, committed);
@@ -171,10 +178,10 @@ fn a_failed_osc_repeat_stays_due() {
     s.send(0.0).unwrap();
     let expected = s.committed.clone();
     s.current.bytes = vec![42; 3000];
-    s.transport.prefix = 1;
+    s.output.transport.prefix = 1;
     assert!(s.send(0.6).is_err());
     assert_eq!(s.last, Some(0.0));
-    s.transport.prefix = 1024;
+    s.output.transport.prefix = 1024;
     s.send(0.61).unwrap();
     assert_eq!((s.last, s.frames), (Some(0.61), 2));
     assert_eq!(s.committed, expected);
@@ -199,10 +206,10 @@ fn realtime_keepalive_restores_successful_values_after_failed_changed_frame() {
     s.send(0.0).unwrap();
     let expected = s.committed.clone();
     s.current.bytes = vec![43; 3000];
-    s.transport.prefix = 1;
+    s.output.transport.prefix = 1;
     assert!(s.send(0.1).is_err());
     s.current.bytes = vec![42; 3000];
-    s.transport.prefix = 1024;
+    s.output.transport.prefix = 1024;
     s.send(2.0).unwrap();
     assert_eq!(s.committed, expected);
     assert_eq!(s.frames, 2);
@@ -224,10 +231,10 @@ fn a_failed_whole_refresh_stays_due() {
             bytes
         };
         s.current.bytes = next();
-        s.transport.prefix = 0;
+        s.output.transport.prefix = 0;
         assert!(s.send(0.6).is_err());
         assert_eq!((s.last, s.last_whole), (Some(0.0), Some(0.0)));
-        s.transport.prefix = 1024;
+        s.output.transport.prefix = 1024;
         s.current.bytes = next();
         s.send(0.61).unwrap();
         assert_eq!((s.last_whole, s.frames), (Some(0.61), 2));

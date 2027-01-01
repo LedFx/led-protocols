@@ -28,6 +28,28 @@ impl SocketDestination {
             Self::Address(IpAddr::V6(_), _) => Err(PyValueError::new_err(IPV6_UNSUPPORTED)),
         }
     }
+
+    /// The one receiver of an engine, or for a test the loopback address `instead`.
+    pub fn receiver(&self, instead: Option<Self>) -> PyResult<SocketAddrV4> {
+        let receiver = self.ipv4("invalid IPv4 destination")?;
+        let receiver = Self::loopback(instead)?.unwrap_or(receiver);
+        if receiver.port() == 0 {
+            return Err(PyValueError::new_err("invalid port"));
+        }
+        Ok(receiver)
+    }
+
+    /// Where a test sends everything instead. Never an address on the network.
+    pub fn loopback(instead: Option<Self>) -> PyResult<Option<SocketAddrV4>> {
+        let Some(instead) = instead else {
+            return Ok(None);
+        };
+        let address = instead.ipv4("invalid override")?;
+        if !address.ip().is_loopback() {
+            return Err(PyValueError::new_err("override must be loopback"));
+        }
+        Ok(Some(address))
+    }
 }
 
 /// A Hue bridge address: a numeric IP string as before, or an

@@ -3,20 +3,11 @@ use crate::{
     buffer::NumericPolicy,
     destination::SocketDestination,
     encoders::{Channels, SendError},
-    sender::Transport,
-    transport::DatagramTransport,
+    output::{Output, lock},
+    transport::{DatagramTransport, Transport},
 };
-use pyo3::{
-    exceptions::{PyRuntimeError, PyValueError},
-    prelude::*,
-    sync::MutexExt,
-    types::{PyBytes, PyMemoryView},
-};
-use std::{
-    net::SocketAddrV4,
-    ops::Range,
-    sync::{Mutex, MutexGuard},
-};
+use pyo3::{exceptions::PyValueError, prelude::*, types::PyMemoryView};
+use std::{ops::Range, sync::Mutex};
 
 type Token = [u8; 8];
 /// Every version has its number first, then the token.
@@ -147,9 +138,7 @@ impl Datagrams {
 struct State<T: DatagramTransport> {
     datagrams: Datagrams,
     channels: Channels,
-    transport: T,
-    destination: SocketAddrV4,
-    closed: bool,
+    output: Output<T>,
 }
 impl<T: DatagramTransport> State<T> {
     /// Send the snapshot in `channels`. The packets change only once every
@@ -160,8 +149,8 @@ impl<T: DatagramTransport> State<T> {
             .convert(NumericPolicy::Clip)
             .map_err(SendError::Frame)?;
         self.datagrams.fill(pixels);
-        self.transport
-            .send_frame(&self.datagrams.packets, self.destination)
+        self.output
+            .send_frame(&self.datagrams.packets)
             .map_err(SendError::Transport)
     }
 }
@@ -169,20 +158,6 @@ impl<T: DatagramTransport> State<T> {
 #[pyclass]
 pub struct TwinklyEngine {
     inner: Mutex<State<Transport>>,
-}
-impl TwinklyEngine {
-    fn lock(&self, py: Python<'_>) -> PyResult<MutexGuard<'_, State<Transport>>> {
-        self.inner
-            .lock_py_attached(py)
-            .map_err(|_| PyRuntimeError::new_err("engine lock poisoned"))
-    }
-    fn lock_open(&self, py: Python<'_>) -> PyResult<MutexGuard<'_, State<Transport>>> {
-        let state = self.lock(py)?;
-        if state.closed {
-            return Err(PyRuntimeError::new_err("sender closed"));
-        }
-        Ok(state)
-    }
 }
 #[pymethods]
 impl TwinklyEngine {
@@ -197,28 +172,24 @@ impl TwinklyEngine {
         channel_order: Vec<usize>,
         mode: &str,
     ) -> PyResult<Self> {
-        let destination = destination.ipv4("invalid IPv4 destination")?;
-        if destination.port() == 0 {
-            return Err(PyValueError::new_err("invalid port"));
-        }
+        let receiver = destination.receiver(None)?;
         let datagrams = ChannelOrder::new(&channel_order)
             .and_then(|order| Datagrams::new(version, token, pixel_count, source_pixels, order))
             .map_err(PyValueError::new_err)?;
-        let transport = Transport::to_receiver(mode, destination, true, datagrams.packets.len())?;
+        let output = Output::open(receiver, mode, "batched", datagrams.packets.len())?;
         Ok(Self {
             inner: Mutex::new(State {
                 datagrams,
                 channels: Channels::default(),
-                transport,
-                destination,
-                closed: false,
+                output,
             }),
         })
     }
     fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<()> {
         let view = PyMemoryView::from(frame)?;
         let result = {
-            let mut state = self.lock_open(py)?;
+            let mut state = lock(py, &self.inner)?;
+            state.output.check_open()?;
             let count = state.datagrams.pixel_count * state.datagrams.order.channels();
             state.channels.snapshot(py, &view, kind, count)?;
             let state = &mut *state;
@@ -228,48 +199,29 @@ impl TwinklyEngine {
         Ok(result?)
     }
     fn set_token(&self, py: Python<'_>, token: Token) -> PyResult<()> {
-        self.lock_open(py)?.datagrams.set_token(token);
+        let mut state = lock(py, &self.inner)?;
+        state.output.check_open()?;
+        state.datagrams.set_token(token);
         Ok(())
     }
     fn close(&self, py: Python<'_>) -> PyResult<()> {
-        let mut state = self.lock(py)?;
-        let state = &mut *state;
-        py.detach(|| {
-            state.transport.close();
-            state.closed = true;
-        });
+        let output = &mut lock(py, &self.inner)?.output;
+        py.detach(|| output.close());
         Ok(())
     }
     #[getter]
     fn closed(&self, py: Python<'_>) -> PyResult<bool> {
-        Ok(self.lock(py)?.closed)
+        Ok(lock(py, &self.inner)?.output.closed)
     }
-    fn captures(&self, py: Python<'_>) -> PyResult<Vec<(Py<PyBytes>, String)>> {
-        let packets = match &self.lock(py)?.transport {
-            Transport::Memory(memory) => memory.packets.clone(),
-            Transport::Socket(_) => Vec::new(),
-        };
-        Ok(packets
-            .into_iter()
-            .map(|(packet, address)| (PyBytes::new(py, &packet).unbind(), address))
-            .collect())
+    fn captures(&self, py: Python<'_>) -> PyResult<Vec<(Vec<u8>, String)>> {
+        Ok(lock(py, &self.inner)?.output.transport.captures())
     }
     fn _test_hold_lock(
         &self,
         py: Python<'_>,
         gate: &crate::test_gate::TestLockGate,
     ) -> PyResult<()> {
-        let shared = std::sync::Arc::clone(&gate.shared);
-        py.detach(|| {
-            let guard = self
-                .inner
-                .try_lock()
-                .map_err(|_| "engine must be idle before test gate")?;
-            let result = shared.hold();
-            drop(guard);
-            result
-        })
-        .map_err(PyRuntimeError::new_err)
+        gate.hold_lock(py, &self.inner)
     }
 }
 

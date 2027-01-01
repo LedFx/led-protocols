@@ -4,19 +4,13 @@ use crate::{
     buffer::NumericPolicy,
     destination::SocketDestination,
     encoders::{Channels, SendError},
-    sender::Transport,
-    transport::DatagramTransport,
+    output::{Output, lock},
+    transport::{DatagramTransport, Transport},
 };
-use pyo3::{
-    exceptions::{PyRuntimeError, PyValueError},
-    prelude::*,
-    sync::MutexExt,
-    types::{PyBytes, PyMemoryView},
-};
+use pyo3::{exceptions::PyValueError, prelude::*, types::PyMemoryView};
 use std::{
-    net::SocketAddrV4,
     ops::Range,
-    sync::{Mutex, MutexGuard},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -273,9 +267,7 @@ struct State<T: DatagramTransport> {
     in_flight: InFlight,
     next_sequence: u8,
     channels: Channels,
-    transport: T,
-    destination: SocketAddrV4,
-    closed: bool,
+    output: Output<T>,
 }
 impl<T: DatagramTransport> State<T> {
     /// Send the snapshot in `channels`, or drop it and return false if the light
@@ -285,7 +277,8 @@ impl<T: DatagramTransport> State<T> {
             .channels
             .convert(NumericPolicy::Clip)
             .map_err(SendError::Frame)?;
-        self.transport
+        self.output
+            .transport
             .receive(&mut |datagram| self.in_flight.take_answer(datagram))
             .inspect_err(|_| self.in_flight.frames.clear())
             .map_err(SendError::Transport)?;
@@ -294,8 +287,8 @@ impl<T: DatagramTransport> State<T> {
         }
         self.packets.fill(pixels);
         let acknowledged = self.packets.number(&mut self.next_sequence);
-        self.transport
-            .send_frame(&self.packets.bytes, self.destination)
+        self.output
+            .send_frame(&self.packets.bytes)
             // A light that is gone answers no more: the first frame after it is
             // back must not wait for those before.
             .inspect_err(|_| self.in_flight.frames.clear())
@@ -308,13 +301,6 @@ impl<T: DatagramTransport> State<T> {
 #[pyclass]
 pub struct LifxEngine {
     inner: Mutex<State<Transport>>,
-}
-impl LifxEngine {
-    fn lock(&self, py: Python<'_>) -> PyResult<MutexGuard<'_, State<Transport>>> {
-        self.inner
-            .lock_py_attached(py)
-            .map_err(|_| PyRuntimeError::new_err("engine lock poisoned"))
-    }
 }
 #[pymethods]
 impl LifxEngine {
@@ -329,10 +315,7 @@ impl LifxEngine {
         source_pixels: Vec<Option<usize>>,
         mode: &str,
     ) -> PyResult<Self> {
-        let destination = destination.ipv4("invalid IPv4 destination")?;
-        if destination.port() == 0 {
-            return Err(PyValueError::new_err("invalid port"));
-        }
+        let receiver = destination.receiver(None)?;
         let shape = tile_size.map_or(Shape::Strip, |(width, height)| Shape::Tiles {
             width,
             height,
@@ -340,7 +323,7 @@ impl LifxEngine {
         let packets = Packets::new(serial, source, shape, pixel_count, source_pixels)
             .map_err(PyValueError::new_err)?;
         let batch_size = packets.bytes.len().min(1024);
-        let transport = Transport::to_receiver(mode, destination, true, batch_size)?;
+        let output = Output::open(receiver, mode, "batched", batch_size)?;
         Ok(Self {
             inner: Mutex::new(State {
                 packets,
@@ -350,19 +333,15 @@ impl LifxEngine {
                 },
                 next_sequence: 0,
                 channels: Channels::default(),
-                transport,
-                destination,
-                closed: false,
+                output,
             }),
         })
     }
     fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<bool> {
         let view = PyMemoryView::from(frame)?;
         let result = {
-            let mut state = self.lock(py)?;
-            if state.closed {
-                return Err(PyRuntimeError::new_err("sender closed"));
-            }
+            let mut state = lock(py, &self.inner)?;
+            state.output.check_open()?;
             let count = state.packets.pixel_count * 3;
             state.channels.snapshot(py, &view, kind, count)?;
             let state = &mut *state;
@@ -372,44 +351,23 @@ impl LifxEngine {
         Ok(result?)
     }
     fn close(&self, py: Python<'_>) -> PyResult<()> {
-        let mut state = self.lock(py)?;
-        let state = &mut *state;
-        py.detach(|| {
-            state.transport.close();
-            state.closed = true;
-        });
+        let output = &mut lock(py, &self.inner)?.output;
+        py.detach(|| output.close());
         Ok(())
     }
     #[getter]
     fn closed(&self, py: Python<'_>) -> PyResult<bool> {
-        Ok(self.lock(py)?.closed)
+        Ok(lock(py, &self.inner)?.output.closed)
     }
-    fn captures(&self, py: Python<'_>) -> PyResult<Vec<(Py<PyBytes>, String)>> {
-        let packets = match &self.lock(py)?.transport {
-            Transport::Memory(memory) => memory.packets.clone(),
-            Transport::Socket(_) => Vec::new(),
-        };
-        Ok(packets
-            .into_iter()
-            .map(|(packet, address)| (PyBytes::new(py, &packet).unbind(), address))
-            .collect())
+    fn captures(&self, py: Python<'_>) -> PyResult<Vec<(Vec<u8>, String)>> {
+        Ok(lock(py, &self.inner)?.output.transport.captures())
     }
     fn _test_hold_lock(
         &self,
         py: Python<'_>,
         gate: &crate::test_gate::TestLockGate,
     ) -> PyResult<()> {
-        let shared = std::sync::Arc::clone(&gate.shared);
-        py.detach(|| {
-            let guard = self
-                .inner
-                .try_lock()
-                .map_err(|_| "engine must be idle before test gate")?;
-            let result = shared.hold();
-            drop(guard);
-            result
-        })
-        .map_err(PyRuntimeError::new_err)
+        gate.hold_lock(py, &self.inner)
     }
 }
 

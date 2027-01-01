@@ -4,21 +4,11 @@ use crate::{
     destination::SocketDestination,
     original::Original,
     osc,
-    sender::Transport,
-    transport::{Datagram, DatagramTransport, send_error},
+    output::{Output, lock},
+    transport::{DatagramTransport, Transport, TransportInfo, send_error},
 };
-use pyo3::{
-    exceptions::{PyOSError, PyRuntimeError, PyValueError},
-    prelude::*,
-    sync::MutexExt,
-    types::{PyBytes, PyMemoryView},
-};
-use std::{
-    io,
-    net::SocketAddrV4,
-    sync::Mutex,
-    time::{Duration, Instant},
-};
+use pyo3::{exceptions::PyValueError, prelude::*, types::PyMemoryView};
+use std::{io, sync::Mutex};
 
 /// WLED on an ESP32 reads at most this much of a realtime datagram and drops the rest.
 const WLED_READS: usize = 1460;
@@ -173,8 +163,7 @@ struct State<T: DatagramTransport> {
     mask: Vec<bool>,
     layout: Layout,
     committed: Vec<Vec<u8>>,
-    transport: T,
-    destination: SocketAddrV4,
+    output: Output<T>,
     minimise: bool,
     /// Seconds after which an unchanged frame is sent again, and after which a frame
     /// carries every LED: infinite for never.
@@ -183,10 +172,6 @@ struct State<T: DatagramTransport> {
     last: Option<f64>,
     /// When a frame with every LED was last sent.
     last_whole: Option<f64>,
-    closed: bool,
-    datagrams: u64,
-    wire_bytes: u64,
-    errors: u64,
     attempts: u64,
     suppressed: u64,
     frames: u64,
@@ -241,38 +226,7 @@ impl<T: DatagramTransport> State<T> {
         let whole = self
             .layout
             .pack(&self.bytes, &self.floats, &self.mask, changed);
-        let deadline = Instant::now() + Duration::from_millis(200);
-        let mut accepted = 0;
-        for chunk in self.layout.packets().chunks(1024) {
-            let mut descriptors: [Datagram<'_>; 1024] = std::array::from_fn(|_| Datagram {
-                bytes: &[],
-                destination: self.destination,
-            });
-            for (d, p) in descriptors.iter_mut().zip(chunk) {
-                d.bytes = p;
-            }
-            match self
-                .transport
-                .send_batch(&descriptors[..chunk.len()], deadline)
-            {
-                Ok(n) => {
-                    accepted += n;
-                    self.datagrams += n as u64;
-                    self.wire_bytes += chunk[..n].iter().map(|p| p.len() as u64).sum::<u64>();
-                    if n != chunk.len() {
-                        break;
-                    }
-                }
-                Err(e) => {
-                    self.errors += 1;
-                    return Err(e);
-                }
-            }
-        }
-        if accepted != self.layout.packets().len() {
-            self.errors += 1;
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "partial UDP frame"));
-        }
+        self.output.send_frame(self.layout.packets())?;
         for (out, packet) in self.committed.iter_mut().zip(self.layout.packets()) {
             out.clone_from(packet)
         }
@@ -326,21 +280,8 @@ impl StatefulEngine {
             _ => Err("invalid protocol"),
         }
         .map_err(PyValueError::new_err)?;
-        let mut destination = destination.ipv4("invalid IPv4 destination")?;
-        if let Some(address) = override_destination {
-            destination = address.ipv4("invalid override")?;
-            if !destination.ip().is_loopback() {
-                return Err(PyValueError::new_err("override must be loopback"));
-            }
-        }
-        if destination.port() == 0
-            || !["portable", "batched"].contains(&backend)
-            || !(1..=1024).contains(&batch_size)
-        {
-            return Err(PyValueError::new_err("invalid transport settings"));
-        }
-        let transport =
-            Transport::to_receiver(mode, destination, backend == "batched", batch_size)?;
+        let receiver = destination.receiver(override_destination)?;
+        let output = Output::open(receiver, mode, backend, batch_size)?;
         Ok(Self {
             count,
             inner: Mutex::new(State {
@@ -352,16 +293,11 @@ impl StatefulEngine {
                 mask: vec![false; pixels],
                 committed: layout.packets().to_vec(),
                 layout,
-                transport,
-                destination,
+                output,
                 minimise,
                 interval: interval.unwrap_or(f64::INFINITY),
                 last: None,
                 last_whole: None,
-                closed: false,
-                datagrams: 0,
-                wire_bytes: 0,
-                errors: 0,
                 attempts: 0,
                 suppressed: 0,
                 frames: 0,
@@ -371,13 +307,8 @@ impl StatefulEngine {
     fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8, now: f64) -> PyResult<bool> {
         let view = PyMemoryView::from(frame)?;
         let result = {
-            let mut state = self
-                .inner
-                .lock_py_attached(py)
-                .map_err(|_| PyOSError::new_err("engine lock poisoned"))?;
-            if state.closed {
-                return Err(PyRuntimeError::new_err("sender closed"));
-            }
+            let mut state = lock(py, &self.inner)?;
+            state.output.check_open()?;
             state.current.snapshot(py, &view, kind, self.count)?;
             let state = &mut *state;
             py.detach(|| state.send(now))
@@ -386,10 +317,7 @@ impl StatefulEngine {
         result.map_err(send_error)
     }
     fn frame_counters(&self, py: Python<'_>) -> PyResult<(u64, u64, u64)> {
-        let s = self
-            .inner
-            .lock_py_attached(py)
-            .map_err(|_| PyOSError::new_err("engine lock poisoned"))?;
+        let s = lock(py, &self.inner)?;
         Ok((s.attempts, s.suppressed, s.frames))
     }
     fn _test_hold_lock(
@@ -397,101 +325,29 @@ impl StatefulEngine {
         py: Python<'_>,
         gate: &crate::test_gate::TestLockGate,
     ) -> PyResult<()> {
-        let shared = std::sync::Arc::clone(&gate.shared);
-        // Only Rust state is used detached. Drop the real engine guard before
-        // reattaching even on timeout, so a broken GIL-held waiter cannot wedge
-        // the diagnostic helper itself. No production path checks this gate.
-        py.detach(|| {
-            let guard = self
-                .inner
-                .try_lock()
-                .map_err(|_| "engine must be idle before installing the test gate")?;
-            let result = shared.hold();
-            drop(guard);
-            result
-        })
-        .map_err(PyRuntimeError::new_err)
+        gate.hold_lock(py, &self.inner)
     }
 
     fn close(&self, py: Python<'_>) -> PyResult<()> {
-        let mut s = self
-            .inner
-            .lock_py_attached(py)
-            .map_err(|_| PyOSError::new_err("engine lock poisoned"))?;
-        let s = &mut *s;
-        py.detach(|| {
-            s.transport.close();
-            s.closed = true;
-        });
+        let output = &mut lock(py, &self.inner)?.output;
+        py.detach(|| output.close());
         Ok(())
     }
     #[getter]
     fn closed(&self, py: Python<'_>) -> PyResult<bool> {
-        Ok(self
-            .inner
-            .lock_py_attached(py)
-            .map_err(|_| PyOSError::new_err("engine lock poisoned"))?
-            .closed)
+        Ok(lock(py, &self.inner)?.output.closed)
     }
     fn counters(&self, py: Python<'_>) -> PyResult<(u64, u64, u64)> {
-        let s = self
-            .inner
-            .lock_py_attached(py)
-            .map_err(|_| PyOSError::new_err("engine lock poisoned"))?;
-        Ok((s.datagrams, s.wire_bytes, s.errors))
+        Ok(lock(py, &self.inner)?.output.counters.all())
     }
-    fn captures(&self, py: Python<'_>) -> PyResult<Vec<(Py<PyBytes>, String)>> {
-        let packets = {
-            let s = self
-                .inner
-                .lock_py_attached(py)
-                .map_err(|_| PyOSError::new_err("engine lock poisoned"))?;
-            match &s.transport {
-                Transport::Memory(t) => t.packets.clone(),
-                _ => Vec::new(),
-            }
-        };
-        Ok(packets
-            .into_iter()
-            .map(|(p, d)| (PyBytes::new(py, &p).unbind(), d))
-            .collect())
+    fn captures(&self, py: Python<'_>) -> PyResult<Vec<(Vec<u8>, String)>> {
+        Ok(lock(py, &self.inner)?.output.transport.captures())
     }
-    fn transport_info(&self, py: Python<'_>) -> PyResult<(String, usize, u64, u64)> {
-        let s = self
-            .inner
-            .lock_py_attached(py)
-            .map_err(|_| PyOSError::new_err("engine lock poisoned"))?;
-        Ok(match &s.transport {
-            Transport::Socket(t) => (
-                if t.batched && cfg!(target_os = "linux") {
-                    "batched"
-                } else {
-                    "portable"
-                }
-                .to_owned(),
-                t.batch_size,
-                t.syscalls.get(),
-                t.readiness_waits.get(),
-            ),
-            Transport::Memory(t) => (
-                if t.capture { "capture" } else { "discard" }.to_owned(),
-                0,
-                0,
-                0,
-            ),
-        })
+    fn transport_info(&self, py: Python<'_>) -> PyResult<TransportInfo> {
+        Ok(lock(py, &self.inner)?.output.transport.info())
     }
-    fn committed_copy(&self, py: Python<'_>) -> PyResult<Vec<Py<PyBytes>>> {
-        let packets = self
-            .inner
-            .lock_py_attached(py)
-            .map_err(|_| PyOSError::new_err("engine lock poisoned"))?
-            .committed
-            .clone();
-        Ok(packets
-            .iter()
-            .map(|p| PyBytes::new(py, p).unbind())
-            .collect())
+    fn committed_copy(&self, py: Python<'_>) -> PyResult<Vec<Vec<u8>>> {
+        Ok(lock(py, &self.inner)?.committed.clone())
     }
 }
 

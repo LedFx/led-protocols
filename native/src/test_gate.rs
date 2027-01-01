@@ -59,6 +59,23 @@ pub struct TestLockGate {
     pub(crate) shared: Arc<Shared>,
 }
 
+impl TestLockGate {
+    /// Hold the lock of an idle engine until the gate opens.
+    pub(crate) fn hold_lock<S: Send>(&self, py: Python<'_>, engine: &Mutex<S>) -> PyResult<()> {
+        // Detached, and the engine is free again before the GIL is taken back, also after a
+        // timeout: a call that waits with the GIL can't block this as well.
+        py.detach(|| {
+            let guard = engine
+                .try_lock()
+                .map_err(|_| "engine must be idle before installing the test gate")?;
+            let result = self.shared.hold();
+            drop(guard);
+            result
+        })
+        .map_err(PyRuntimeError::new_err)
+    }
+}
+
 #[pymethods]
 impl TestLockGate {
     #[new]

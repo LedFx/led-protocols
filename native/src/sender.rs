@@ -1,60 +1,13 @@
 //! One synchronous state machine for recording, discard and real UDP backends.
-use crate::transport::{
-    Datagram, DatagramTransport, Destinations, MemoryTransport, SocketTransport, os_error,
-};
+use crate::output::Counters;
+use crate::transport::{Datagram, DatagramTransport, FRAME_TIMEOUT};
 use crate::universes::{Bank, Universe, Universes};
-use pyo3::{PyResult, exceptions::PyValueError};
 use std::{
     io,
     net::{Ipv4Addr, SocketAddrV4},
     time::{Duration, Instant},
 };
 
-pub enum Transport {
-    Socket(SocketTransport),
-    Memory(MemoryTransport),
-}
-impl Transport {
-    /// A socket connected to one receiver, or memory: "capture" keeps the
-    /// datagrams, "discard" drops them.
-    pub fn to_receiver(
-        mode: &str,
-        receiver: SocketAddrV4,
-        batched: bool,
-        batch_size: usize,
-    ) -> PyResult<Self> {
-        match mode {
-            "socket" => SocketTransport::new(Destinations::Receiver(receiver), batched, batch_size)
-                .map(Self::Socket)
-                .map_err(os_error),
-            "capture" | "discard" => Ok(Self::Memory(MemoryTransport {
-                capture: mode == "capture",
-                packets: Vec::new(),
-            })),
-            _ => Err(PyValueError::new_err("invalid transport mode")),
-        }
-    }
-}
-impl DatagramTransport for Transport {
-    fn send_batch(&mut self, p: &[Datagram<'_>], d: Instant) -> io::Result<usize> {
-        match self {
-            Self::Socket(t) => t.send_batch(p, d),
-            Self::Memory(t) => t.send_batch(p, d),
-        }
-    }
-    fn receive(&mut self, each: &mut dyn FnMut(&[u8])) -> io::Result<()> {
-        match self {
-            Self::Socket(t) => t.receive(each),
-            Self::Memory(t) => t.receive(each),
-        }
-    }
-    fn close(&mut self) {
-        match self {
-            Self::Socket(t) => t.close(),
-            Self::Memory(t) => t.close(),
-        }
-    }
-}
 /// The sync packet's Synchronization Address, two bytes in network order.
 const SYNC_ADDRESS: usize = 45;
 const E131_PORT: u16 = 5568;
@@ -89,9 +42,7 @@ pub struct Sender<T: DatagramTransport> {
     native_clock: Box<dyn Fn() -> Instant + Send>,
     last_data: Option<f64>,
     last_discovery: Option<f64>,
-    pub datagrams: u64,
-    pub bytes: u64,
-    pub errors: u64,
+    pub counters: Counters,
     pub cleanup_error: Option<String>,
 }
 impl<T: DatagramTransport> Sender<T> {
@@ -122,9 +73,7 @@ impl<T: DatagramTransport> Sender<T> {
             sync_sequence: 0,
             last_data: None,
             last_discovery: None,
-            datagrams: 0,
-            bytes: 0,
-            errors: 0,
+            counters: Counters::default(),
             cleanup_error: None,
         })
     }
@@ -183,7 +132,7 @@ impl<T: DatagramTransport> Sender<T> {
             let mut offset = 0;
             while offset < count {
                 if (self.native_clock)() >= deadline {
-                    self.errors += 1;
+                    self.counters.errors += 1;
                     return Err(io::Error::new(io::ErrorKind::TimedOut, "sender deadline"));
                 }
                 match self
@@ -195,22 +144,22 @@ impl<T: DatagramTransport> Sender<T> {
                             .iter()
                             .zip(&indices[offset..offset + n])
                         {
-                            self.datagrams += 1;
-                            self.bytes += d.bytes.len() as u64;
+                            self.counters.datagrams += 1;
+                            self.counters.bytes += d.bytes.len() as u64;
                             universes[i].sequence = universes[i].sequence.wrapping_add(1);
                             universes[i].used = true;
                         }
                         offset += n;
                     }
                     Ok(_) => {
-                        self.errors += 1;
+                        self.counters.errors += 1;
                         return Err(io::Error::new(
                             io::ErrorKind::WriteZero,
                             "invalid accepted prefix",
                         ));
                     }
                     Err(e) => {
-                        self.errors += 1;
+                        self.counters.errors += 1;
                         return Err(e);
                     }
                 }
@@ -230,7 +179,7 @@ impl<T: DatagramTransport> Sender<T> {
     }
     fn send_sync(&mut self, deadline: Instant) -> io::Result<()> {
         if (self.native_clock)() >= deadline {
-            self.errors += 1;
+            self.counters.errors += 1;
             return Err(io::Error::new(io::ErrorKind::TimedOut, "sync deadline"));
         }
         self.sync[44] = self.sync_sequence;
@@ -240,20 +189,20 @@ impl<T: DatagramTransport> Sender<T> {
         };
         match self.transport.send_batch(&[d], deadline) {
             Ok(1) => {
-                self.datagrams += 1;
-                self.bytes += 49;
+                self.counters.datagrams += 1;
+                self.counters.bytes += 49;
                 self.sync_sequence = self.sync_sequence.wrapping_add(1);
                 Ok(())
             }
             Ok(_) => {
-                self.errors += 1;
+                self.counters.errors += 1;
                 Err(io::Error::new(
                     io::ErrorKind::WriteZero,
                     "sync not accepted",
                 ))
             }
             Err(e) => {
-                self.errors += 1;
+                self.counters.errors += 1;
                 Err(e)
             }
         }
@@ -284,7 +233,7 @@ impl<T: DatagramTransport> Sender<T> {
         let mut offset = 0;
         while offset < packets.len() {
             if (self.native_clock)() >= deadline {
-                self.errors += 1;
+                self.counters.errors += 1;
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "discovery deadline",
@@ -292,22 +241,22 @@ impl<T: DatagramTransport> Sender<T> {
             }
             match self.transport.send_batch(&packets[offset..], deadline) {
                 Ok(n) if n > 0 && n <= packets.len() - offset => {
-                    self.datagrams += n as u64;
-                    self.bytes += packets[offset..offset + n]
+                    self.counters.datagrams += n as u64;
+                    self.counters.bytes += packets[offset..offset + n]
                         .iter()
                         .map(|p| p.bytes.len() as u64)
                         .sum::<u64>();
                     offset += n;
                 }
                 Ok(_) => {
-                    self.errors += 1;
+                    self.counters.errors += 1;
                     return Err(io::Error::new(
                         io::ErrorKind::WriteZero,
                         "discovery not accepted",
                     ));
                 }
                 Err(e) => {
-                    self.errors += 1;
+                    self.counters.errors += 1;
                     return Err(e);
                 }
             }
@@ -322,7 +271,7 @@ impl<T: DatagramTransport> Sender<T> {
             return Ok(());
         }
         self.universes.stage();
-        let deadline = (self.native_clock)() + Duration::from_millis(200);
+        let deadline = (self.native_clock)() + FRAME_TIMEOUT;
         self.transmit(Bank::Staging, false, deadline, sending)?;
         self.universes.commit();
         self.last_data = Some(now);
@@ -335,7 +284,7 @@ impl<T: DatagramTransport> Sender<T> {
         if self.closed || !self.universes.all().iter().any(sending) {
             return Ok(());
         }
-        let deadline = (self.native_clock)() + Duration::from_millis(200);
+        let deadline = (self.native_clock)() + FRAME_TIMEOUT;
         self.announce(now, deadline);
         if self.last_data.is_none_or(|last| now - last >= 0.8) {
             self.transmit(Bank::Committed, false, deadline, sending)?;

@@ -1,15 +1,19 @@
 use super::*;
+use crate::transport::MemoryTransport;
 use crate::universes::{scatter, short_copy};
 use std::hint::black_box;
 #[test]
 fn logical_stride_does_not_include_wire_padding() {
-    let mut s = State::new(probe(), "127.0.0.1:6454".parse().unwrap(), false);
+    let mut s = State::new(
+        Output::new(probe(), "127.0.0.1:6454".parse().unwrap()),
+        false,
+    );
     let place = || Placement::new(3, Color::RGB, 0, 0, 1, &[], &[]).unwrap();
     let part = s.add(32765, 1, true, place()).unwrap();
     s.universes.fill(part, &[11, 22, 33]);
     s.send().unwrap();
-    assert_eq!(s.transport.packets.len(), 3);
-    for (i, p) in s.transport.packets.iter().enumerate() {
+    assert_eq!(s.output.transport.packets.len(), 3);
+    for (i, p) in s.output.transport.packets.iter().enumerate() {
         assert_eq!(&p[18..], &[(i as u8 + 1) * 11, 0]);
         assert_eq!(u16::from_le_bytes([p[14], p[15]]), 32765 + i as u16);
     }
@@ -19,6 +23,7 @@ fn logical_stride_does_not_include_wire_padding() {
 struct Probe {
     prefix: usize,
     fail: bool,
+    fail_sync: bool,
     closed: bool,
     deadlines: Vec<Instant>,
     packets: Vec<Vec<u8>>,
@@ -26,7 +31,7 @@ struct Probe {
 impl DatagramTransport for Probe {
     fn send_batch(&mut self, packets: &[Datagram<'_>], deadline: Instant) -> io::Result<usize> {
         self.deadlines.push(deadline);
-        if self.fail {
+        if self.fail || self.fail_sync && packets[0].bytes == ART_SYNC {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "injected"));
         }
         let n = packets.len().min(self.prefix);
@@ -42,6 +47,7 @@ fn probe() -> Probe {
     Probe {
         prefix: 1024,
         fail: false,
+        fail_sync: false,
         closed: false,
         deadlines: Vec::new(),
         packets: Vec::new(),
@@ -52,7 +58,10 @@ fn accurate() -> Color {
 }
 /// One part of `pixels` LEDs with white, and its frame.
 fn state<T: DatagramTransport>(pixels: usize, transport: T) -> (State<T>, Frame) {
-    let mut s = State::new(transport, "127.0.0.1:6454".parse().unwrap(), false);
+    let mut s = State::new(
+        Output::new(transport, "127.0.0.1:6454".parse().unwrap()),
+        false,
+    );
     let placement = Placement::new(pixels * 3, accurate(), 0, 0, 510, &[], &[]).unwrap();
     s.add(0, 510, true, placement).unwrap();
     let mut frame = Frame::new(pixels, accurate());
@@ -78,46 +87,49 @@ fn discard() -> MemoryTransport {
 #[test]
 fn accepted_prefix_sequence_atomic_commit_and_blackout_failure() {
     let (mut s, mut frame) = state(400, probe());
-    s.transport.prefix = 2;
+    s.output.transport.prefix = 2;
     assert!(send(&mut s, &mut frame).is_err());
-    assert_eq!((sequences(&mut s), s.datagrams), (vec![1, 1, 0, 0], 2));
+    assert_eq!(
+        (sequences(&mut s), s.output.counters.datagrams),
+        (vec![1, 1, 0, 0], 2)
+    );
     assert_eq!(committed(&mut s)[0][21], 0);
-    s.transport.fail = true;
+    s.output.transport.fail = true;
     assert!(send(&mut s, &mut frame).is_err());
     assert_eq!(sequences(&mut s), [1, 1, 0, 0]);
-    s.transport.fail = false;
-    s.transport.prefix = 1024;
+    s.output.transport.fail = false;
+    s.output.transport.prefix = 1024;
     send(&mut s, &mut frame).unwrap();
     assert_eq!(sequences(&mut s), [2, 2, 1, 1]);
     assert_eq!(committed(&mut s)[0][12], 2);
     assert_eq!(committed(&mut s)[0][21], 31);
-    s.transport.fail = true;
+    s.output.transport.fail = true;
     s.close(true);
-    assert!(s.closed && s.transport.closed && s.cleanup_error.is_some());
-    let calls = s.transport.deadlines.len();
+    assert!(s.output.closed && s.output.transport.closed && s.cleanup_error.is_some());
+    let calls = s.output.transport.deadlines.len();
     s.close(true);
-    assert_eq!(s.transport.deadlines.len(), calls);
+    assert_eq!(s.output.transport.deadlines.len(), calls);
 }
 #[test]
 fn an_art_sync_only_follows_a_whole_frame_and_its_failure_fails_the_frame() {
     let (mut s, mut frame) = state(400, probe());
     s.sync = true;
-    s.transport.prefix = 2;
+    s.output.transport.prefix = 2;
     assert!(send(&mut s, &mut frame).is_err());
-    assert!(s.transport.packets.iter().all(|p| p != ART_SYNC));
-    s.transport.prefix = 1024;
+    assert!(s.output.transport.packets.iter().all(|p| p != ART_SYNC));
+    s.output.transport.prefix = 1024;
     send(&mut s, &mut frame).unwrap();
-    assert_eq!(s.transport.packets.last().unwrap(), ART_SYNC);
-    let deadlines = &s.transport.deadlines;
+    assert_eq!(s.output.transport.packets.last().unwrap(), ART_SYNC);
+    let deadlines = &s.output.transport.deadlines;
     assert_eq!(
         deadlines[deadlines.len() - 2],
         deadlines[deadlines.len() - 1]
     );
     let before = committed(&mut s);
     frame.input.bytes.fill(9);
-    s.transport.fail = true;
-    assert!(s.send_sync(Instant::now()).is_err());
+    s.output.transport.fail_sync = true;
     assert!(send(&mut s, &mut frame).is_err());
+    assert_eq!(s.output.counters.errors, 2);
     assert_eq!(committed(&mut s), before);
 }
 #[test]
@@ -127,26 +139,32 @@ fn a_picture_that_failed_goes_out_whole_with_the_next() {
     let place = Placement::new(3, Color::RGB, 0, 400, 510, &[], &[]).unwrap();
     let other = s.add(3, 510, true, place).unwrap();
     s.universes.fill(other, &[7; 3]);
-    s.transport.prefix = 2;
+    s.output.transport.prefix = 2;
     assert!(send(&mut s, &mut frame).is_err());
-    s.transport.prefix = 1024;
+    s.output.transport.prefix = 1024;
     frame.input.bytes.fill(9);
-    let start = s.transport.packets.len();
+    let start = s.output.transport.packets.len();
     send(&mut s, &mut frame).unwrap();
     // Accurate white takes the 9 out of red, green and blue.
     let levels = |p: &Vec<u8>| [p[18 + 3], p[18 + 400]];
-    assert_eq!(levels(&s.transport.packets[start]), [9, 0]);
+    assert_eq!(levels(&s.output.transport.packets[start]), [9, 0]);
     // The last universe begins in the middle of an LED.
-    assert_eq!(s.transport.packets[start + 3][18 + 1], 9);
-    assert_eq!(s.transport.packets[start + 3][18 + 400..18 + 403], [7; 3]);
-    s.transport.fail = true;
+    assert_eq!(s.output.transport.packets[start + 3][18 + 1], 9);
+    assert_eq!(
+        s.output.transport.packets[start + 3][18 + 400..18 + 403],
+        [7; 3]
+    );
+    s.output.transport.fail = true;
     assert!(s.remove(other).is_some());
-    s.transport.fail = false;
-    let start = s.transport.packets.len();
+    s.output.transport.fail = false;
+    let start = s.output.transport.packets.len();
     s.send().unwrap();
-    assert_eq!(s.transport.packets.len() - start, 4);
-    assert_eq!(s.transport.packets[start + 3][18 + 1], 9);
-    assert_eq!(s.transport.packets[start + 3][18 + 400..18 + 403], [0; 3]);
+    assert_eq!(s.output.transport.packets.len() - start, 4);
+    assert_eq!(s.output.transport.packets[start + 3][18 + 1], 9);
+    assert_eq!(
+        s.output.transport.packets[start + 3][18 + 400..18 + 403],
+        [0; 3]
+    );
 }
 #[test]
 fn what_a_failed_removal_leaves_lit_goes_dark_with_the_next_packets() {
@@ -154,17 +172,17 @@ fn what_a_failed_removal_leaves_lit_goes_dark_with_the_next_packets() {
         for closing in [false, true] {
             let (mut s, mut frame) = state(400, probe());
             send(&mut s, &mut frame).unwrap();
-            s.transport.prefix = prefix;
+            s.output.transport.prefix = prefix;
             assert!(s.remove(0).is_some());
-            s.transport.prefix = 1024;
+            s.output.transport.prefix = 1024;
             for expected in [4, 0] {
-                let start = s.transport.packets.len();
+                let start = s.output.transport.packets.len();
                 if closing {
                     s.close(true);
                 } else {
                     s.send().unwrap();
                 }
-                let packets = &s.transport.packets[start..];
+                let packets = &s.output.transport.packets[start..];
                 assert_eq!(packets.len(), expected);
                 assert!(packets.iter().all(|p| p[18..].iter().all(|b| *b == 0)));
             }
@@ -177,14 +195,20 @@ fn what_a_failed_removal_leaves_lit_goes_dark_with_the_next_packets() {
 fn frame_and_cleanup_each_use_one_total_budget() {
     let (mut s, mut frame) = state(140_000, probe());
     send(&mut s, &mut frame).unwrap();
-    assert_eq!(s.transport.deadlines.len(), 2);
-    assert_eq!(s.transport.deadlines[0], s.transport.deadlines[1]);
+    assert_eq!(s.output.transport.deadlines.len(), 2);
+    assert_eq!(
+        s.output.transport.deadlines[0],
+        s.output.transport.deadlines[1]
+    );
     s.close(true);
-    assert_eq!(s.transport.deadlines.len(), 4);
-    assert_eq!(s.transport.deadlines[2], s.transport.deadlines[3]);
-    assert!(s.transport.deadlines[2] > s.transport.deadlines[0]);
+    assert_eq!(s.output.transport.deadlines.len(), 4);
+    assert_eq!(
+        s.output.transport.deadlines[2],
+        s.output.transport.deadlines[3]
+    );
+    assert!(s.output.transport.deadlines[2] > s.output.transport.deadlines[0]);
     assert!(
-        s.transport.packets[s.transport.packets.len() / 2..]
+        s.output.transport.packets[s.output.transport.packets.len() / 2..]
             .iter()
             .all(|p| p[18..].iter().all(|b| *b == 0))
     );

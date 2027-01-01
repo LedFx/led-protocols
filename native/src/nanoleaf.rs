@@ -2,21 +2,11 @@
 use crate::{
     buffer::{Banks, NumericPolicy},
     destination::SocketDestination,
-    sender::Transport,
-    transport::{Datagram, DatagramTransport, send_error},
+    output::{Output, lock},
+    transport::{DatagramTransport, Transport, TransportInfo, send_error},
 };
-use pyo3::{
-    exceptions::{PyRuntimeError, PyValueError},
-    prelude::*,
-    sync::MutexExt,
-    types::{PyBytes, PyMemoryView},
-};
-use std::{
-    io,
-    net::SocketAddrV4,
-    sync::Mutex,
-    time::{Duration, Instant},
-};
+use pyo3::{exceptions::PyValueError, prelude::*, types::PyMemoryView};
+use std::{io, sync::Mutex};
 
 /// The panel layouts the sender accepts: 1..=255 u8 IDs for version 1,
 /// 1..=8188 u16 IDs for version 2, every ID unique.
@@ -59,42 +49,16 @@ fn banks(version: u8, ids: &[u16]) -> Result<Banks, &'static str> {
 
 struct State<T: DatagramTransport> {
     banks: Banks,
-    transport: T,
-    destination: SocketAddrV4,
-    closed: bool,
-    counters: (u64, u64, u64),
+    output: Output<T>,
 }
 impl<T: DatagramTransport> State<T> {
     fn send(&mut self, kind: u8) -> io::Result<()> {
         self.banks
             .prepare(kind)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-        let packet = &self.banks.staging[0];
-        match self.transport.send_batch(
-            &[Datagram {
-                bytes: packet,
-                destination: self.destination,
-            }],
-            Instant::now() + Duration::from_millis(200),
-        ) {
-            Ok(1) => {
-                self.counters.0 += 1;
-                self.counters.1 += packet.len() as u64;
-                self.banks.commit();
-                Ok(())
-            }
-            Ok(_) => {
-                self.counters.2 += 1;
-                Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "Nanoleaf datagram not accepted",
-                ))
-            }
-            Err(e) => {
-                self.counters.2 += 1;
-                Err(e)
-            }
-        }
+        self.output.send_frame(&self.banks.staging)?;
+        self.banks.commit();
+        Ok(())
     }
 }
 
@@ -113,31 +77,16 @@ impl NanoleafEngine {
         mode: &str,
     ) -> PyResult<Self> {
         let banks = banks(version, &ids).map_err(PyValueError::new_err)?;
-        let destination = destination.ipv4("invalid IPv4 destination")?;
-        if destination.port() == 0 {
-            return Err(PyValueError::new_err("invalid port"));
-        }
-        let transport = Transport::to_receiver(mode, destination, false, 1)?;
+        let output = Output::open(destination.receiver(None)?, mode, "portable", 1)?;
         Ok(Self {
-            inner: Mutex::new(State {
-                banks,
-                transport,
-                destination,
-                closed: false,
-                counters: (0, 0, 0),
-            }),
+            inner: Mutex::new(State { banks, output }),
         })
     }
     fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<()> {
         let view = PyMemoryView::from(frame)?;
         let result = {
-            let mut state = self
-                .inner
-                .lock_py_attached(py)
-                .map_err(|_| PyRuntimeError::new_err("engine lock poisoned"))?;
-            if state.closed {
-                return Err(PyRuntimeError::new_err("sender closed"));
-            }
+            let mut state = lock(py, &self.inner)?;
+            state.output.check_open()?;
             let kind = state.banks.snapshot_input(py, &view)?;
             let state = &mut *state;
             py.detach(|| state.send(kind))
@@ -146,103 +95,40 @@ impl NanoleafEngine {
         result.map_err(send_error)
     }
     fn close(&self, py: Python<'_>) -> PyResult<()> {
-        let mut state = self
-            .inner
-            .lock_py_attached(py)
-            .map_err(|_| PyRuntimeError::new_err("engine lock poisoned"))?;
-        let state = &mut *state;
-        py.detach(|| {
-            state.transport.close();
-            state.closed = true;
-        });
+        let output = &mut lock(py, &self.inner)?.output;
+        py.detach(|| output.close());
         Ok(())
     }
     #[getter]
     fn closed(&self, py: Python<'_>) -> PyResult<bool> {
-        Ok(self
-            .inner
-            .lock_py_attached(py)
-            .map_err(|_| PyRuntimeError::new_err("engine lock poisoned"))?
-            .closed)
+        Ok(lock(py, &self.inner)?.output.closed)
     }
     fn counters(&self, py: Python<'_>) -> PyResult<(u64, u64, u64)> {
-        Ok(self
-            .inner
-            .lock_py_attached(py)
-            .map_err(|_| PyRuntimeError::new_err("engine lock poisoned"))?
-            .counters)
+        Ok(lock(py, &self.inner)?.output.counters.all())
     }
-    fn transport_info(&self, py: Python<'_>) -> PyResult<(String, usize, u64, u64)> {
-        let state = self
-            .inner
-            .lock_py_attached(py)
-            .map_err(|_| PyRuntimeError::new_err("engine lock poisoned"))?;
-        Ok(match &state.transport {
-            Transport::Socket(t) => (
-                "portable".to_owned(),
-                1,
-                t.syscalls.get(),
-                t.readiness_waits.get(),
-            ),
-            Transport::Memory(t) => (
-                if t.capture { "capture" } else { "discard" }.to_owned(),
-                1,
-                0,
-                0,
-            ),
-        })
+    fn transport_info(&self, py: Python<'_>) -> PyResult<TransportInfo> {
+        Ok(lock(py, &self.inner)?.output.transport.info())
     }
-    fn captures(&self, py: Python<'_>) -> PyResult<Vec<(Py<PyBytes>, String)>> {
-        let packets = {
-            let state = self
-                .inner
-                .lock_py_attached(py)
-                .map_err(|_| PyRuntimeError::new_err("engine lock poisoned"))?;
-            match &state.transport {
-                Transport::Memory(t) => t.packets.clone(),
-                _ => Vec::new(),
-            }
-        };
-        Ok(packets
-            .into_iter()
-            .map(|(p, a)| (PyBytes::new(py, &p).unbind(), a))
-            .collect())
+    fn captures(&self, py: Python<'_>) -> PyResult<Vec<(Vec<u8>, String)>> {
+        Ok(lock(py, &self.inner)?.output.transport.captures())
     }
-    fn committed_copy(&self, py: Python<'_>) -> PyResult<Vec<Py<PyBytes>>> {
-        let packets = self
-            .inner
-            .lock_py_attached(py)
-            .map_err(|_| PyRuntimeError::new_err("engine lock poisoned"))?
-            .banks
-            .committed
-            .clone();
-        Ok(packets
-            .iter()
-            .map(|p| PyBytes::new(py, p).unbind())
-            .collect())
+    fn committed_copy(&self, py: Python<'_>) -> PyResult<Vec<Vec<u8>>> {
+        Ok(lock(py, &self.inner)?.banks.committed.clone())
     }
     fn _test_hold_lock(
         &self,
         py: Python<'_>,
         gate: &crate::test_gate::TestLockGate,
     ) -> PyResult<()> {
-        let shared = std::sync::Arc::clone(&gate.shared);
-        py.detach(|| {
-            let guard = self
-                .inner
-                .try_lock()
-                .map_err(|_| "engine must be idle before test gate")?;
-            let result = shared.hold();
-            drop(guard);
-            result
-        })
-        .map_err(PyRuntimeError::new_err)
+        gate.hold_lock(py, &self.inner)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{output::Counters, transport::Datagram};
+    use std::time::{Duration, Instant};
     struct Refuse;
     impl DatagramTransport for Refuse {
         fn send_batch(&mut self, _: &[Datagram<'_>], deadline: Instant) -> io::Result<usize> {
@@ -256,14 +142,15 @@ mod tests {
     fn rejected_datagram_does_not_commit_or_count_acceptance() {
         let mut state = State {
             banks: banks(1, &[7]).unwrap(),
-            transport: Refuse,
-            destination: "127.0.0.1:60222".parse().unwrap(),
-            closed: false,
-            counters: (0, 0, 0),
+            output: Output::new(Refuse, "127.0.0.1:60222".parse().unwrap()),
         };
         let committed = state.banks.committed.clone();
         assert_eq!(state.send(0).unwrap_err().kind(), io::ErrorKind::TimedOut);
-        assert_eq!(state.counters, (0, 0, 1));
+        let counters = Counters {
+            errors: 1,
+            ..Counters::default()
+        };
+        assert_eq!(state.output.counters, counters);
         assert_eq!(state.banks.committed, committed);
     }
 }
