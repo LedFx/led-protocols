@@ -23,6 +23,7 @@ mod test_gate;
 pub mod transport;
 mod twinkly;
 pub mod universes;
+mod yeelight;
 use crate::buffer::{Levels, NumericPolicy};
 use crate::color::Color;
 use crate::destination::SocketDestination;
@@ -60,6 +61,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<lifx::LifxEngine>()?;
     module.add_class::<dmx_usb_pro::DmxUsbProEngine>()?;
     module.add_class::<dmx_usb_pro::DmxUsbProEnginePart>()?;
+    module.add_class::<yeelight::YeelightEngine>()?;
     module.add_class::<encoders::RGBGather>()?;
     module.add_class::<hue::HueEngine>()?;
     module.add_function(wrap_pyfunction!(engine_info, module)?)?;
@@ -68,6 +70,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(encoders::encode_openrgb, module)?)?;
     module.add_function(wrap_pyfunction!(encoders::encode_hue, module)?)?;
     module.add_function(wrap_pyfunction!(encoders::encode_govee, module)?)?;
+    module.add_function(wrap_pyfunction!(encoders::encode_yeelight, module)?)?;
     module.add_function(wrap_pyfunction!(
         encoders::encode_nanoleaf_anim_data,
         module

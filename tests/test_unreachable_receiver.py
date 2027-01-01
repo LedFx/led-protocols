@@ -1,6 +1,7 @@
 """A unicast sender's socket is connected, so a receiver that is gone raises from send."""
 
 import errno
+import json
 import socket
 import time
 from collections.abc import Callable
@@ -20,6 +21,7 @@ from led_protocols import (
     OSCSender,
     TwinklySender,
     UDPRealtimeSender,
+    YeelightSender,
 )
 from led_protocols.e131 import ChannelLayout
 
@@ -134,6 +136,19 @@ def _lifx(port: int) -> Opened:
     return sender, send
 
 
+def _yeelight(port: int) -> Opened:
+    sender = YeelightSender(destination="127.0.0.1", port=port, method="set_scene")
+    answer = {"id": 1, "method": "udp_sess_token", "params": {"token": "0" * 32}}
+
+    def send(value: int) -> None:
+        if not sender.has_session():
+            sender.open_session()
+            sender._engine._test_answer(json.dumps(answer).encode())
+        sender.send(_frame(value))
+
+    return sender, send
+
+
 UNICAST: dict[str, Callable[[int], Opened]] = {
     "ddp": _ddp,
     "opc": _opc,
@@ -144,6 +159,7 @@ UNICAST: dict[str, Callable[[int], Opened]] = {
     "lifx": _lifx,
     "nanoleaf": _nanoleaf,
     "twinkly": _twinkly,
+    "yeelight": _yeelight,
 }
 
 

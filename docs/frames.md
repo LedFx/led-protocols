@@ -21,7 +21,7 @@ on the protocol:
 | Rule | -1 | 300 | 1e300 | NaN | Infinity | Used by |
 | --- | --- | --- | --- | --- | --- | --- |
 | wrap | 255 | 44 | 0 | `ValueError` | `ValueError` | DDP, Art-Net, UDP realtime, Adalight, AWA, Govee, OpenRGB, `RGBGather` |
-| clamp | 0 | 255 | 255 | `ValueError` | `ValueError`, for OPC `OverflowError` | OPC, LIFX, Nanoleaf, Twinkly, DMX USB Pro |
+| clamp | 0 | 255 | 255 | `ValueError` | `ValueError`, for OPC `OverflowError` | OPC, LIFX, Nanoleaf, Twinkly, DMX USB Pro, Yeelight |
 | strict | `ValueError` | `ValueError` | `ValueError` | `ValueError` | `ValueError`, for Hue `OverflowError` | E1.31, Hue |
 
 - **wrap** is the value modulo 256. A float counts from -2³¹ up to, but not including, 2³¹;

@@ -15,6 +15,7 @@ from led_protocols.osc import OSCSender
 from led_protocols.sharing import ChannelsTaken, UniverseSettingsDiffer
 from led_protocols.twinkly import TwinklySender
 from led_protocols.udp_realtime import UDPRealtimeSender
+from led_protocols.yeelight import YeelightSender
 
 __all__ = [
     "ArtNetSender",
@@ -33,4 +34,5 @@ __all__ = [
     "TwinklySender",
     "UDPRealtimeSender",
     "UniverseSettingsDiffer",
+    "YeelightSender",
 ]
