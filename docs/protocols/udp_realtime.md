@@ -24,7 +24,7 @@ sender.close()
 | `packet_type` | | See below. |
 | `timeout` | | 1 to 255 seconds. WLED goes back to its own effect when it gets no packet for that long. |
 | `minimise_traffic` | | Whether to leave out a frame that is equal to the last one. |
-| `keepalive_interval` | half of `timeout` | After how many seconds an equal frame is sent again. |
+| `keepalive_interval` | half of `timeout` | After how many seconds an equal frame is sent again. For `RGB (HyperHDR)` the default is at most 1.5, as HyperHDR goes back to its own picture after 3 seconds without a packet. |
 | `rgb_order`, `white_mode` | `"RGB"`, `"None"` | See [color order and white](../colors.md). |
 
 | `packet_type` | Most LEDs | What a packet has |

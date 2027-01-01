@@ -6,6 +6,10 @@ from typing import Self
 from led_protocols._destination import SocketDestination
 from led_protocols._sender import _StatefulSender
 
+# HyperHDR gives the LEDs back after this many seconds without a packet, whatever the
+# timeout, which its packets have no room for.
+_HYPERHDR_WAITS = 3
+
 
 class UDPRealtimeSender(_StatefulSender):
     """WLED realtime with exact original deltas and whole-frame refresh.
@@ -15,9 +19,10 @@ class UDPRealtimeSender(_StatefulSender):
     survive send; callers must not mutate input during send.
 
     keepalive_interval: seconds after which an unchanged frame is sent again. None, the
-    default, is half the timeout. In WARLS and adaptive_smallest a frame has only its
-    changed LEDs, but once per interval it has every LED, so that a light that lost a
-    packet or restarted catches up, also while the picture changes.
+    default, is half the timeout, and 1.5 at most for RGB (HyperHDR). In WARLS and
+    adaptive_smallest a frame has only its changed LEDs, but once per interval it has
+    every LED, so that a light that lost a packet or restarted catches up, also while
+    the picture changes.
 
     minimise_traffic: leave out an unchanged frame until then. Otherwise every frame is
     sent. In WARLS and adaptive_smallest an unchanged one without every LED then has
@@ -75,6 +80,11 @@ class UDPRealtimeSender(_StatefulSender):
         batch_size: int = 64,
         override_destination: SocketDestination | None = None,
     ) -> None:
+        if keepalive_interval is None:
+            hyperhdr = packet_type == "RGB (HyperHDR)"
+            keepalive_interval = (
+                min(timeout, _HYPERHDR_WAITS) if hyperhdr else timeout
+            ) / 2
         self._initialize_stateful(
             destination=destination,
             port=port,
@@ -83,7 +93,7 @@ class UDPRealtimeSender(_StatefulSender):
             paths=[],
             timeout=timeout,
             minimise=minimise_traffic,
-            interval=timeout / 2 if keepalive_interval is None else keepalive_interval,
+            interval=keepalive_interval,
             mode=mode,
             backend=backend,
             batch_size=batch_size,

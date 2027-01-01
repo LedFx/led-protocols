@@ -35,7 +35,7 @@ def test_it_shows_every_led(pixels: int, dtype: str) -> None:
         assert show(light, sent(sender)) == expected(frame, order, "None")
 
 
-@pytest.mark.parametrize("timeout", [1, 5])
+@pytest.mark.parametrize("timeout", [1, 5, 10, 255])
 def test_a_still_picture_stays(timeout: int) -> None:
     light, sender = HyperHdr(), sender_of(5, timeout=timeout)
     frame, handed_over = frame_of(5, "uint8"), 0
