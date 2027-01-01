@@ -780,7 +780,8 @@ impl DatagramTransport for SocketTransport {
                 };
                 #[cfg(target_os = "linux")]
                 {
-                    let (result, submitted) = if self.batched {
+                    // For a single datagram sendmmsg costs more than a plain send.
+                    let (result, submitted) = if self.batched && run > 1 {
                         let run = &packets[offset..offset + run];
                         (self.linux_batch(route, run), run.len())
                     } else {
