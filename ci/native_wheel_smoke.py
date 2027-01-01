@@ -18,8 +18,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
-from ledfx_senders import _native as _e131
-from ledfx_senders import e131_packet
+from led_protocols import _native as _e131
+from led_protocols import e131_packet
 
 
 def open_engine(

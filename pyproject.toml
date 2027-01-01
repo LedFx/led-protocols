@@ -1,17 +1,18 @@
 [project]
-name = "ledfx-senders"
+name = "led-protocols"
 version = "0.11.0"
-description = "Native packet senders for Python applications"
+description = "Send LED frames over E1.31 (sACN), Art-Net, DDP, OPC, OSC, Hue, LIFX, Nanoleaf and Twinkly, with a Rust engine"
 requires-python = ">=3.11,<3.16"
 dependencies = ["numpy>=2.0.0,<3.0.0"]
 license = { text = "GPL-3.0 License" }
 readme = "README.md"
+keywords = ["led", "e131", "sacn", "artnet", "ddp", "opc", "osc", "wled", "hue", "lifx", "nanoleaf", "twinkly"]
 authors = [{ name = "LedFx Developers" }]
 
 [project.urls]
-Homepage = "https://github.com/LedFx/ledfx-senders"
-Repository = "https://github.com/LedFx/ledfx-senders"
-Issues = "https://github.com/LedFx/ledfx-senders/issues"
+Homepage = "https://github.com/LedFx/led-protocols"
+Repository = "https://github.com/LedFx/led-protocols"
+Issues = "https://github.com/LedFx/led-protocols/issues"
 
 [dependency-groups]
 wheel-build = ["cibuildwheel==4.4.0"]
@@ -28,7 +29,7 @@ build-backend = "pdm.backend"
 
 [tool.pdm.build]
 run-setuptools = true
-includes = ["src/ledfx_senders"]
+includes = ["src/led_protocols"]
 source-includes = ["pdm_build.py", "native/Cargo.toml", "native/Cargo.lock", "native/src", "native/tests", "native/bench", "native/build.rs", "rust-toolchain.toml", "tests", "ci"]
 excludes = ["native/target/**", "**/__pycache__/**", "**/.pytest_cache/**"]
 

@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
-from ledfx_senders import Frame, HueSender, _native
+from led_protocols import Frame, HueSender, _native
 
 
 def main() -> None:

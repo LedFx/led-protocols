@@ -436,7 +436,7 @@ def lifecycle_watchdog(case: str, port: int = 2100) -> None:
 
 
 def _lifecycle_scenario(case: str, port: int) -> None:
-    from ledfx_senders import HueSender, _native
+    from led_protocols import HueSender, _native
 
     baseline_threads = set(threading.enumerate())
     baseline_sockets = socket_handles()

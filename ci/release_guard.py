@@ -39,12 +39,12 @@ def release_plan(root: Path, event: str, repository: str, ref: str) -> tuple[str
         if not isinstance(packages, list):
             raise TypeError(f"{name}: expected a package array")
         matches = [
-            package_version(p) for p in packages if table(p)["name"] == "ledfx-senders"
+            package_version(p) for p in packages if table(p)["name"] == "led-protocols"
         ]
         if len(matches) != 1:
-            raise ValueError(f"{name}: expected one ledfx-senders version")
+            raise ValueError(f"{name}: expected one led-protocols version")
         versions[name] = matches[0]
-    module = ast.parse((root / "src/ledfx_senders/__init__.py").read_text())
+    module = ast.parse((root / "src/led_protocols/__init__.py").read_text())
     declared: list[object] = [
         ast.literal_eval(node.value)
         for node in module.body
@@ -55,7 +55,7 @@ def release_plan(root: Path, event: str, repository: str, ref: str) -> tuple[str
         raise ValueError("Expected one Python package version")
     if not isinstance(declared[0], str):
         raise TypeError("Expected a string Python package version")
-    versions["src/ledfx_senders/__init__.py"] = declared[0]
+    versions["src/led_protocols/__init__.py"] = declared[0]
     manifest_version = table(
         json.loads((root / ".release-please-manifest.json").read_text())
     )["."]
@@ -73,7 +73,7 @@ def release_plan(root: Path, event: str, repository: str, ref: str) -> tuple[str
         )
     publish = (
         event == "push"
-        and repository == "LedFx/ledfx-senders"
+        and repository == "LedFx/led-protocols"
         and ref == f"refs/tags/v{version}"
     )
     return version, publish

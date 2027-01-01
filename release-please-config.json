@@ -7,13 +7,13 @@
   "force-tag-creation": true,
   "packages": {
     ".": {
-      "package-name": "ledfx-senders",
+      "package-name": "led-protocols",
       "changelog-path": "CHANGELOG.md",
       "extra-files": [
         {
           "type": "toml",
           "path": "uv.lock",
-          "jsonpath": "$.package[?(@.name.value==='ledfx-senders')].version"
+          "jsonpath": "$.package[?(@.name.value==='led-protocols')].version"
         },
         {
           "type": "toml",
@@ -23,7 +23,7 @@
         {
           "type": "toml",
           "path": "native/Cargo.lock",
-          "jsonpath": "$.package[?(@.name.value==='ledfx-senders')].version"
+          "jsonpath": "$.package[?(@.name.value==='led-protocols')].version"
         }
       ]
     }

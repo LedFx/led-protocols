@@ -3,8 +3,8 @@
 from ipaddress import IPv4Address, IPv6Address
 from typing import Self
 
-from ledfx_senders._destination import SocketDestination
-from ledfx_senders._sender import _StatefulSender
+from led_protocols._destination import SocketDestination
+from led_protocols._sender import _StatefulSender
 
 
 class UDPRealtimeSender(_StatefulSender):

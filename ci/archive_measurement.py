@@ -51,11 +51,11 @@ def main(verify: bool) -> None:
         originals[str(path)] = digest(path)
 
     retain(Path(sys.executable), "interpreter/" + Path(sys.executable).name)
-    import ledfx_senders
-    from ledfx_senders import _native
+    import led_protocols
+    from led_protocols import _native
 
-    assert ledfx_senders.__file__ is not None
-    package = Path(ledfx_senders.__file__).resolve().parent
+    assert led_protocols.__file__ is not None
+    package = Path(led_protocols.__file__).resolve().parent
     retain(Path(_native.__file__), "loaded/" + Path(_native.__file__).name)
     for source in sorted(package.rglob("*.py")):
         retain(source, "loaded/" + source.relative_to(package).as_posix())

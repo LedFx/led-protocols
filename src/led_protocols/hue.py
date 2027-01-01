@@ -4,10 +4,10 @@ import math
 from ipaddress import IPv4Address, IPv6Address, ip_address
 from uuid import UUID
 
-from ledfx_senders import _native
-from ledfx_senders._validation import _integer
-from ledfx_senders.encoders import _rgb
-from ledfx_senders.frames import Frame
+from led_protocols import _native
+from led_protocols._validation import _integer
+from led_protocols.encoders import _rgb
+from led_protocols.frames import Frame
 
 
 class HueSender:

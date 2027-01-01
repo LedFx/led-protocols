@@ -14,7 +14,7 @@ from uuid import UUID
 import numpy as np
 import pytest
 
-from ledfx_senders import (
+from led_protocols import (
     ArtNetSender,
     ChannelsTaken,
     E131Sender,
@@ -22,9 +22,9 @@ from ledfx_senders import (
     SharedE131Sender,
     UniverseSettingsDiffer,
 )
-from ledfx_senders.artnet import ArtNetLayout, ArtNetPart
-from ledfx_senders.e131 import ChannelLayout, E131Destinations, E131Part
-from ledfx_senders.sharing import UniverseLayout, channels_in, check_can_share
+from led_protocols.artnet import ArtNetLayout, ArtNetPart
+from led_protocols.e131 import ChannelLayout, E131Destinations, E131Part
+from led_protocols.sharing import UniverseLayout, channels_in, check_can_share
 
 CID = UUID(int=7)
 ART_SYNC = b"Art-Net\0\x00\x52\x00\x0e\0\0"

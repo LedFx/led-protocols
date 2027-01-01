@@ -48,14 +48,14 @@ def worker(package: str) -> None:
     sys.path.insert(0, str(Path(package).resolve()))
     import numpy as np
 
-    import ledfx_senders
-    from ledfx_senders import _native, encoders
+    import led_protocols
+    from led_protocols import _native, encoders
 
     # The pinned historical control predates protocol modules and root exports.
-    from ledfx_senders.packet_senders import ArtNetSender
+    from led_protocols.packet_senders import ArtNetSender
 
-    assert ledfx_senders.__file__ is not None
-    package_root = Path(ledfx_senders.__file__).resolve().parent
+    assert led_protocols.__file__ is not None
+    package_root = Path(led_protocols.__file__).resolve().parent
     print(
         json.dumps(
             {

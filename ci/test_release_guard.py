@@ -11,11 +11,11 @@ from ci.release_guard import release_plan
 @pytest.fixture
 def repository(tmp_path: Path) -> Path:
     files = {
-        "pyproject.toml": '[project]\nname="ledfx-senders"\nversion="0.1.0"\n',
-        "uv.lock": '[[package]]\nname="ledfx-senders"\nversion="0.1.0"\n',
-        "native/Cargo.toml": '[package]\nname="ledfx-senders"\nversion="0.1.0"\n',
-        "native/Cargo.lock": '[[package]]\nname="ledfx-senders"\nversion="0.1.0"\n',
-        "src/ledfx_senders/__init__.py": '__version__ = "0.1.0"\n',
+        "pyproject.toml": '[project]\nname="led-protocols"\nversion="0.1.0"\n',
+        "uv.lock": '[[package]]\nname="led-protocols"\nversion="0.1.0"\n',
+        "native/Cargo.toml": '[package]\nname="led-protocols"\nversion="0.1.0"\n',
+        "native/Cargo.lock": '[[package]]\nname="led-protocols"\nversion="0.1.0"\n',
+        "src/led_protocols/__init__.py": '__version__ = "0.1.0"\n',
         ".release-please-manifest.json": json.dumps({".": "0.1.0"}),
     }
     for name, value in files.items():
@@ -28,19 +28,19 @@ def repository(tmp_path: Path) -> Path:
 @pytest.mark.parametrize(
     ("event", "repo", "ref", "publish"),
     [
-        ("push", "LedFx/ledfx-senders", "refs/tags/v0.1.0", True),
-        ("workflow_dispatch", "LedFx/ledfx-senders", "refs/tags/v0.1.0", False),
+        ("push", "LedFx/led-protocols", "refs/tags/v0.1.0", True),
+        ("workflow_dispatch", "LedFx/led-protocols", "refs/tags/v0.1.0", False),
         (
             "merge_group",
-            "LedFx/ledfx-senders",
+            "LedFx/led-protocols",
             "refs/heads/gh-readonly-queue/main/pr-1-abc",
             False,
         ),
-        ("pull_request", "LedFx/ledfx-senders", "refs/pull/1/merge", False),
-        ("push", "someone/ledfx-senders", "refs/tags/v0.1.0", False),
-        ("push", "LedFx/ledfx-senders", "refs/heads/main", False),
-        ("workflow_dispatch", "LedFx/ledfx-senders", "refs/heads/feature", False),
-        ("schedule", "LedFx/ledfx-senders", "refs/heads/main", False),
+        ("pull_request", "LedFx/led-protocols", "refs/pull/1/merge", False),
+        ("push", "someone/led-protocols", "refs/tags/v0.1.0", False),
+        ("push", "LedFx/led-protocols", "refs/heads/main", False),
+        ("workflow_dispatch", "LedFx/led-protocols", "refs/heads/feature", False),
+        ("schedule", "LedFx/led-protocols", "refs/heads/main", False),
     ],
 )
 def test_only_canonical_matching_tag_push_can_publish(
@@ -54,7 +54,7 @@ def test_mismatched_tag_fails_even_for_manual_validation(
     repository: Path, event: str
 ) -> None:
     with pytest.raises(ValueError, match="tag"):
-        release_plan(repository, event, "LedFx/ledfx-senders", "refs/tags/v0.2.0")
+        release_plan(repository, event, "LedFx/led-protocols", "refs/tags/v0.2.0")
 
 
 @pytest.mark.parametrize(
@@ -63,7 +63,7 @@ def test_mismatched_tag_fails_even_for_manual_validation(
         "uv.lock",
         "native/Cargo.toml",
         "native/Cargo.lock",
-        "src/ledfx_senders/__init__.py",
+        "src/led_protocols/__init__.py",
         ".release-please-manifest.json",
     ],
 )
@@ -71,4 +71,4 @@ def test_version_drift_prevents_builds(repository: Path, name: str) -> None:
     path = repository / name
     path.write_text(path.read_text().replace("0.1.0", "0.2.0"))
     with pytest.raises(ValueError, match="version"):
-        release_plan(repository, "push", "LedFx/ledfx-senders", "refs/heads/main")
+        release_plan(repository, "push", "LedFx/led-protocols", "refs/heads/main")

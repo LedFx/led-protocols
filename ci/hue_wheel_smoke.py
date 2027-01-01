@@ -34,7 +34,7 @@ def main() -> None:
     if os.environ.get("LEDFX_REQUIRE_FREE_THREADING") == "1":
         assert FREE_THREADED, "Expected a free-threaded interpreter"
     assert_gil()
-    from ledfx_senders import HueSender, _native
+    from led_protocols import HueSender, _native
 
     assert_gil()  # Import itself must preserve free-threading.
     extension = Path(_native.__file__).resolve()

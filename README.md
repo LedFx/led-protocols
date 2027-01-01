@@ -1,13 +1,14 @@
-# ledfx-senders
+# led-protocols
 
-Native packet senders for Python applications, maintained by the LedFx organization.
+Sends LED frames from Python over E1.31 (sACN), Art-Net, DDP, OPC, OSC, UDP
+realtime, Hue, LIFX, Nanoleaf and Twinkly, maintained by the LedFx organization.
 The distribution contains its Rust engine, Python buffer normalization and E1.31
 setup codec. It has no LedFx application imports or dependency. NumPy is its only
 runtime dependency.
 
 ```python
-from ledfx_senders import E131Sender, Frame
-from ledfx_senders.e131 import ChannelLayout
+from led_protocols import E131Sender, Frame
+from led_protocols.e131 import ChannelLayout
 
 sender = E131Sender.unicast(ChannelLayout(300), "127.0.0.1", source_name="example")
 frame: Frame = bytes(300)
@@ -27,7 +28,7 @@ Import sender classes from the package root: `ArtNetSender`, `DDPSender`,
 protocol module: `artnet`, `ddp`, `e131`, `lifx`, `nanoleaf`, `opc`, `osc`, `twinkly`, or `udp_realtime`. Shared frame typing lives in
 `frames`; private helpers hold shared sender mechanics and scalar validation.
 The former `packet_senders` module retains compatibility exports for its five
-sender classes. Import E1.31 `ChannelLayout` from `ledfx_senders.e131`;
+sender classes. Import E1.31 `ChannelLayout` from `led_protocols.e131`;
 `e131_buffer` contains the low-level packet banks and normalization helpers.
 
 Every sender's `destination` is a `str` or an `ipaddress.IPv4Address` or
@@ -40,7 +41,7 @@ realtime, Nanoleaf, Twinkly and LIFX) send over IPv4 only, so an `IPv6Address` r
 ```python
 from ipaddress import IPv4Address
 
-from ledfx_senders import DDPSender
+from led_protocols import DDPSender
 
 sender = DDPSender(300, destination=IPv4Address("192.0.2.10"))
 ```
@@ -93,7 +94,7 @@ address, and a multicast sender sends it to the sync universe's group. All three
 send universe discovery to its multicast group, 239.255.250.214, on port 5568.
 None raises for a send that is not frame data: discovery that cannot go out, as
 from a host with no route to the multicast groups, and a multicast sync that
-cannot, are counted and skipped. Data that cannot go out still raises. Each builds an `E131Destinations` (from `ledfx_senders.e131`)
+cannot, are counted and skipped. Data that cannot go out still raises. Each builds an `E131Destinations` (from `led_protocols.e131`)
 and passes it to `E131Sender(layout, destinations, *, source_name, ...)`. Its own
 `E131Destinations.unicast(destination, port=5568)`,
 `E131Destinations.broadcast(destination, port=5568)` and `E131Destinations.multicast()`
@@ -116,18 +117,25 @@ The build matrix verifies the library independently; it does not assert that the
 LedFx application's other dependencies support every interpreter. The private
 `_native` binding and `_test_*` methods are implementation and diagnostic APIs.
 
+## Moving from ledfx-senders
+
+Up to version 0.11.0 this package was `ledfx-senders`, imported as
+`ledfx_senders`. Nothing but the name changed: install `led-protocols` and
+import `led_protocols`. The two can be installed side by side. `ledfx-senders`
+stays on PyPI for what already uses it; new versions are `led-protocols` only.
+
 ## Installation and development
 
 Applications consume the separately published Python package. To require a
 compatible wheel and prevent a fallback Rust source build:
 
 ```sh
-python -m pip install --only-binary=ledfx-senders ledfx-senders
+python -m pip install --only-binary=led-protocols led-protocols
 ```
 
 This command requires a published version with a wheel for your interpreter and
 platform. Release configuration does not itself mean a release exists; check
-[PyPI](https://pypi.org/project/ledfx-senders/) for availability. Application
+[PyPI](https://pypi.org/project/led-protocols/) for availability. Application
 repositories do not need Rust, a source checkout, or a build bootstrap script.
 
 The supported wheel targets are Linux x86-64, AArch64 and ARMv7 (glibc), Windows
@@ -135,7 +143,7 @@ x86-64, and macOS Intel and ARM64. The ARMv7 wheels (`manylinux_2_31_armv7l`)
 cover 32-bit Raspberry Pi OS on a Raspberry Pi 2 or newer, and 64-bit Raspberry
 Pi OS uses the AArch64 wheels. There are no Windows ARM64, ARMv6, 32-bit x86, or
 musl wheel targets. On ARMv6 (Raspberry Pi Zero and 1), pip can only use a wheel
-that [piwheels](https://www.piwheels.org/project/ledfx-senders/) has built for the
+that [piwheels](https://www.piwheels.org/project/led-protocols/) has built for the
 system Python; otherwise it builds the sdist, which needs Rust. A wheel must match both the Python ABI and platform; free-threaded
 Python uses its separate `t` ABI. Wheels include `py.typed` and `_native.pyi` for
 type checkers, and installed-wheel tests check that both files are distributed.
@@ -213,7 +221,7 @@ tests that need such a namespace must run on x86_64 and ARM64 Linux from Python
 3.12, and are skipped everywhere else. Free-threaded variants assert that NumPy
 and the binding leave the GIL disabled, including concurrent sender operations.
 The source distribution is rebuilt and tested outside a source checkout.
-The [CI run for the release-workflow checkpoint](https://github.com/LedFx/ledfx-senders/actions/runs/37240196477)
+The [CI run for the release-workflow checkpoint](https://github.com/LedFx/led-protocols/actions/runs/37240196477)
 passed the complete portable matrix. Each new commit must pass its own applicable
 checks; the workflow definition alone is not evidence that a build passed.
 
@@ -258,7 +266,7 @@ GitHub provenance against this repository's `ci.yml`, then finalizes the existin
 draft by immutable ID last. Publication never rebuilds packages. PR, branch, weekly
 and manual validation cannot publish, even when manually validating a tag.
 
-PyPI trusted publisher identity remains owner `LedFx`, repository `ledfx-senders`,
+PyPI trusted publisher identity is owner `LedFx`, repository `led-protocols`,
 workflow `ci.yml`, environment `pypi`. OIDC `id-token: write` is scoped to that
 caller job; the shared composite does not move publication into another workflow.
 The scoped automation App token permits GitHub contents/attestation writes.
@@ -295,7 +303,7 @@ reattaching to Python, including on timeout.
 ## DDP and OPC
 
 ```python
-from ledfx_senders import DDPSender, OPCSender
+from led_protocols import DDPSender, OPCSender
 
 sender = DDPSender(300, destination="192.0.2.10", destination_id=1)
 sender.send(bytes(300))
@@ -432,7 +440,7 @@ more than the former borrowed-array equality check because snapshots are owned.
 
 ### Art-Net
 
-`ledfx_senders.ArtNetSender` owns a synchronous IPv4 UDP socket
+`led_protocols.ArtNetSender` owns a synchronous IPv4 UDP socket
 and caches the complete ArtDmx layout. Its keyword configuration is
 `destination`, `port`, `universe`, `packet_size`, `even_packet_size`,
 `dmx_start_address` (one based), `pixel_count`, `pixels_per_device`, `pre_amble`
@@ -487,8 +495,8 @@ each would turn the other's lights dark. `SharedArtNetSender` and `SharedE131Sen
 are one sender for several lights, each with channels of its own:
 
 ```python
-from ledfx_senders import SharedArtNetSender
-from ledfx_senders.artnet import ArtNetLayout
+from led_protocols import SharedArtNetSender
+from led_protocols.artnet import ArtNetLayout
 
 sender = SharedArtNetSender(destination="192.0.2.10", sync=True)
 spots = sender.add(ArtNetLayout(pixel_count=8, packet_size=512, white_mode="Accurate"))
@@ -521,7 +529,7 @@ and its `add` takes a `ChannelLayout` and a `priority`.
 - Lights come and go while the sender stays: sequence numbers go on, and so does the
   sACN CID.
 
-`ledfx_senders.sharing` can tell the same without a sender: `check_can_share(layout,
+`led_protocols.sharing` can tell the same without a sender: `check_can_share(layout,
 other)` raises `ChannelsTaken`, and `channels_in(layout, universe)` gives the channels that
 a light has in a universe.
 
@@ -531,7 +539,7 @@ a light has in a universe.
 `TLS_PSK_WITH_AES_128_GCM_SHA256`. All constructor arguments are keyword-only:
 
 ```python
-from ledfx_senders import HueSender
+from led_protocols import HueSender
 
 sender = HueSender(
     destination="192.0.2.1",  # numeric IPv4 or IPv6, or an ipaddress object; no DNS lookup
@@ -584,7 +592,7 @@ separate measurement.
 `TwinklySender` sends real-time frames to one Twinkly light over UDP:
 
 ```python
-from ledfx_senders import TwinklySender
+from led_protocols import TwinklySender
 
 sender = TwinklySender(
     destination="192.0.2.10",
@@ -628,7 +636,7 @@ description only.
 `LifxSender` sends frames to one LIFX strip or tile device over UDP:
 
 ```python
-from ledfx_senders import LifxSender
+from led_protocols import LifxSender
 
 sender = LifxSender(
     destination="192.0.2.10",
@@ -667,7 +675,7 @@ bulbs, stay with the caller.
 
 ## Vendor encoders and Nanoleaf
 
-`ledfx_senders.encoders` provides `encode_adalight(frame, color_order)`,
+`led_protocols.encoders` provides `encode_adalight(frame, color_order)`,
 `encode_openrgb(frame, device_id)`, `encode_hue(frame, entertainment_id,
 channel_ids, sequence)`, `encode_govee(frame, stretch)`, and
 `encode_nanoleaf_anim_data(frame, version, panel_ids)`. The first four return
@@ -678,7 +686,7 @@ permutation for SDK-owned streaming; it does not implement SDK transport.
 For example, encoding bytes does not open or negotiate a device session:
 
 ```python
-from ledfx_senders.encoders import RGBGather, encode_adalight, encode_openrgb
+from led_protocols.encoders import RGBGather, encode_adalight, encode_openrgb
 
 frame = bytes([255, 0, 0, 0, 128, 255])  # two RGB pixels
 serial_packet = encode_adalight(frame, "RGB")
@@ -713,7 +721,7 @@ reverse-engineered BB/length/B0/XOR/base64/JSON representation; the length is
 big-endian u16 and counts the bytes between B0 and the checksum. Encode speed is
 not serial baud rate, encrypted-session throughput or physical-device FPS.
 
-`ledfx_senders.NanoleafSender(destination=..., port=..., version=...,
+`led_protocols.NanoleafSender(destination=..., port=..., version=...,
 panel_ids=(...))` owns UDP output and provides `send(frame)` and `close()`.
 Panel IDs must be unique and frame size must match the immutable layout.
 V1 allows 1..255 panels with u8 IDs; v2 allows 1..8188 with u16 IDs, limited by
@@ -750,7 +758,7 @@ most 32 channel bytes on those x86-64 platforms. Ordinary/long spans, ARM64
 Art-Net, small vendor frames and unmeasured architectures retain reference
 packing. These are compiler loops, not new explicit ISA intrinsics.
 
-The [calibrated five-platform whole-call run](https://github.com/LedFx/ledfx-senders/actions/runs/37236053291)
+The [calibrated five-platform whole-call run](https://github.com/LedFx/led-protocols/actions/runs/37236053291)
 retained paired distributions and unchanged controls. It supports those
 conservative categories, not an optimal 128-pixel crossover or a win in every
 cell. Small differences within shared-runner variation remain inconclusive;

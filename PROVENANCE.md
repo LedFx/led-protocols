@@ -3,6 +3,7 @@
 The initial commit is the byte-for-byte `packages/ledfx-senders` subtree of
 [LedFx/LedFx c5c88522](https://github.com/LedFx/LedFx/commit/c5c88522).
 It contains the independently reviewed Task 6 E1.31 library, tests and fixtures.
+The package was named `ledfx-senders` until version 0.11.0.
 DDP/OPC work in progress was excluded from that historical extraction baseline.
 The current repository subsequently added DDP/OPC, Art-Net, stateful senders,
 Nanoleaf, vendor encoders, Twinkly and LIFX as independently reviewed changes. The

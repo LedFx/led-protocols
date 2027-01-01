@@ -15,8 +15,8 @@ from network_namespace import run_in_network_namespace
 # namespace, the LAN, where the receiver's host answers ARP once told to.
 _LAN = """
 import shutil, subprocess, time
-from ledfx_senders import DDPSender, E131Sender, UDPRealtimeSender
-from ledfx_senders.e131 import ChannelLayout
+from led_protocols import DDPSender, E131Sender, UDPRealtimeSender
+from led_protocols.e131 import ChannelLayout
 
 HOST = '''
 import os, socket, subprocess, sys
@@ -53,7 +53,7 @@ if made.returncode:
 
 # A DDP sender with a receiver on loopback, and ICMP errors about its datagrams.
 _FORGED = """
-from ledfx_senders import DDPSender
+from led_protocols import DDPSender
 
 receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 receiver.bind(("127.0.0.1", 0))
@@ -234,7 +234,7 @@ def test_a_sender_that_reads_answers_tells_these_errors_apart_too(
     result = run_in_network_namespace(
         _FORGED
         + f"""
-from ledfx_senders import LifxSender
+from led_protocols import LifxSender
 
 sender = LifxSender(
     destination="127.0.0.1", port=port, serial=bytes(6), source=2,

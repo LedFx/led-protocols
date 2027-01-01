@@ -6,10 +6,10 @@ from typing import ClassVar, Self, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from ledfx_senders import _native
-from ledfx_senders._destination import SocketDestination, socket_destination
-from ledfx_senders._validation import _color, _integer
-from ledfx_senders.frames import Frame
+from led_protocols import _native
+from led_protocols._destination import SocketDestination, socket_destination
+from led_protocols._validation import _color, _integer
+from led_protocols.frames import Frame
 
 
 def _normalize(frame: Frame, count: int, opc: bool) -> Frame:
@@ -164,7 +164,7 @@ class _StatefulSender:
         may notice only on a later send, so one that succeeds does not prove that the
         receiver is there, and the first after it is back can still raise.
         """
-        from ledfx_senders.original import original
+        from led_protocols.original import original
 
         normalized, kind = original(frame, self.channel_count)
         self._engine.send(normalized, kind, now)

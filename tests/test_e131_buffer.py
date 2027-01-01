@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 from numpy.typing import DTypeLike
 
-from ledfx_senders import Frame
-from ledfx_senders.e131_buffer import ChannelLayout, PacketBanks
+from led_protocols import Frame
+from led_protocols.e131_buffer import ChannelLayout, PacketBanks
 
 
 def test_owned_atomic_conversion() -> None:
@@ -142,7 +142,7 @@ def test_storage_reuse_and_no_aliases() -> None:
 
 
 def test_common_inputs_pass_through() -> None:
-    from ledfx_senders.e131_buffer import normalize_frame
+    from led_protocols.e131_buffer import normalize_frame
 
     for frame in (
         b"abc",
@@ -181,7 +181,7 @@ def test_longdouble_late_invalid_preserves_both_banks(value: float) -> None:
 def test_longdouble_buffer_identity_even_when_dtype_compares_as_float64(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from ledfx_senders.e131_buffer import normalize_frame
+    from led_protocols.e131_buffer import normalize_frame
 
     # Emulate the dtype-comparison alias present on macOS ARM/Windows even
     # when this host's longdouble is wider. Its actual buffer still exports g.

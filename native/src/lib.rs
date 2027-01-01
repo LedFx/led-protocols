@@ -1,4 +1,4 @@
-//! Native packet engine for the independent ledfx-senders distribution.
+//! Native packet engine for the independent led-protocols distribution.
 pub mod artnet;
 pub mod buffer;
 mod change_mask;

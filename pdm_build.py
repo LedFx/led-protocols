@@ -8,7 +8,7 @@ def pdm_build_update_setup_kwargs(
 ) -> None:
     setup_kwargs["rust_extensions"] = [
         RustExtension(
-            "ledfx_senders._native",
+            "led_protocols._native",
             path="native/Cargo.toml",
             binding=Binding.PyO3,
             debug=False,

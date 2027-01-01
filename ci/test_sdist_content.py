@@ -23,9 +23,9 @@ def test_sdist_contains_hue_native_api_typing_and_test_tooling(tmp_path: Path) -
     with tarfile.open(archive) as source:
         members = {name.partition("/")[2] for name in source.getnames()}
         for required in (
-            "src/ledfx_senders/hue.py",
-            "src/ledfx_senders/_native.pyi",
-            "src/ledfx_senders/py.typed",
+            "src/led_protocols/hue.py",
+            "src/led_protocols/_native.pyi",
+            "src/led_protocols/py.typed",
             "native/Cargo.toml",
             "native/Cargo.lock",
             "native/src/hue/mod.rs",

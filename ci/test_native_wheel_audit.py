@@ -13,12 +13,12 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.mark.parametrize(
     "member",
     [
-        "ledfx_senders/hue-oracle.exe",
+        "led_protocols/hue-oracle.exe",
         "tests/fixtures/hue/openssl_psk_server.c",
-        "ledfx_senders/libssl.so.3",
-        "ledfx_senders/libcrypto-3-x64.dll",
-        "ledfx_senders/libmbedcrypto.dylib",
-        "ledfx_senders/aws-lc.dll",
+        "led_protocols/libssl.so.3",
+        "led_protocols/libcrypto-3-x64.dll",
+        "led_protocols/libmbedcrypto.dylib",
+        "led_protocols/aws-lc.dll",
     ],
 )
 def test_audit_rejects_forbidden_wheel_payload(tmp_path: Path, member: str) -> None:
@@ -39,7 +39,7 @@ def test_audit_rejects_forbidden_wheel_payload(tmp_path: Path, member: str) -> N
 def test_audit_missing_platform_tool_fails(tmp_path: Path) -> None:
     wheel = tmp_path / "example.whl"
     with zipfile.ZipFile(wheel, "w") as archive:
-        archive.writestr("ledfx_senders/_native.test.so", b"not loaded")
+        archive.writestr("led_protocols/_native.test.so", b"not loaded")
     result = subprocess.run(
         [sys.executable, str(ROOT / "ci/audit_native_wheels.py"), str(tmp_path)],
         env={"PATH": ""},

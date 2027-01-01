@@ -2,7 +2,7 @@
 
 from ipaddress import IPv4Address, IPv6Address
 
-from ledfx_senders._sender import _PacketSender
+from led_protocols._sender import _PacketSender
 
 
 class DDPSender(_PacketSender):

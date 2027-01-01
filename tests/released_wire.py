@@ -1,7 +1,8 @@
 """What the senders put on the wire, as digests that two versions can compare.
 
-tests/fixtures/released/0.9.1.json comes from the released 0.9.1 wheel: install it in
-an environment of its own, and run this file with that environment's Python.
+tests/fixtures/released/0.9.1.json comes from the released 0.9.1 wheel, whose package is
+still ledfx_senders: install it in an environment of its own, change the two imports
+below to that name, and run this file with that environment's Python.
 """
 
 import hashlib
@@ -13,8 +14,8 @@ from uuid import UUID
 import numpy as np
 from numpy.typing import NDArray
 
-from ledfx_senders import ArtNetSender, DDPSender, E131Sender, UDPRealtimeSender
-from ledfx_senders.e131 import ChannelLayout, E131Destinations
+from led_protocols import ArtNetSender, DDPSender, E131Sender, UDPRealtimeSender
+from led_protocols.e131 import ChannelLayout, E131Destinations
 
 RECEIVER = "192.0.2.10"
 DTYPES = ("uint8", "float32", "float64", "int16", "float16")

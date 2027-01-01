@@ -73,7 +73,7 @@ jobs:
         id: bot-token
         # Only a same-repo PR gets the app's secrets; elsewhere (forks, Dependabot)
         # minting fails, the comment step is skipped and the check still runs.
-        if: github.event_name == 'pull_request' && github.repository == 'LedFx/ledfx-senders' && github.event.pull_request.head.repo.full_name == github.repository
+        if: github.event_name == 'pull_request' && github.repository == 'LedFx/led-protocols' && github.event.pull_request.head.repo.full_name == github.repository
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
