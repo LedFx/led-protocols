@@ -1,193 +1,207 @@
-//! Fixed-capacity native receive storage. Portable fallback and Linux batching.
-#[cfg(not(unix))]
-use std::time::Duration;
+//! A UDP socket of 127.0.0.1 that says when each datagram arrived.
+use crate::recording::LOOPBACK;
 use std::{
     io,
-    net::{Ipv4Addr, SocketAddrV4, UdpSocket},
+    net::{SocketAddr, SocketAddrV4, UdpSocket},
+    time::SystemTime,
 };
+
+const LARGEST: usize = 65535;
 
 pub struct Receiver {
     socket: UdpSocket,
     portable: Vec<u8>,
     pub backend: &'static str,
-    pub calls: u64,
+    /// Whose clock gives the times: the kernel's as it takes the datagram from the
+    /// network, or the program's when it reads it.
+    pub clock: &'static str,
     #[cfg(target_os = "linux")]
-    batch: Option<Batch>,
+    batch: Option<linux::Batch>,
 }
-#[cfg(target_os = "linux")]
-struct Batch {
-    buffers: Vec<Vec<u8>>,
-    addresses: Vec<libc::sockaddr_in>,
-    iovecs: Vec<libc::iovec>,
-    headers: Vec<libc::mmsghdr>,
-}
-#[cfg(target_os = "linux")]
-impl Batch {
-    fn new() -> Self {
-        // All syscall fields have valid zero/null representations. Pointers are
-        // filled immediately before each call and cleared before returning.
-        Self {
-            buffers: (0..64).map(|_| vec![0; 65535]).collect(),
-            addresses: (0..64).map(|_| unsafe { std::mem::zeroed() }).collect(),
-            iovecs: (0..64).map(|_| unsafe { std::mem::zeroed() }).collect(),
-            headers: (0..64).map(|_| unsafe { std::mem::zeroed() }).collect(),
-        }
-    }
-}
+
 impl Receiver {
-    pub fn new(batched: bool) -> io::Result<Self> {
-        Self::bind(batched, Ipv4Addr::LOCALHOST)
-    }
-    pub fn bind(batched: bool, address: Ipv4Addr) -> io::Result<Self> {
-        if !address.is_loopback() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "receiver requires loopback",
-            ));
-        }
-        let socket = UdpSocket::bind((address, 0))?;
+    /// Listen on a port, or on a free one with 0.
+    pub fn new(port: u16, batched: bool) -> io::Result<Self> {
+        let socket = UdpSocket::bind((LOOPBACK, port))?;
         socket.set_nonblocking(true)?;
         socket2::SockRef::from(&socket).set_recv_buffer_size(16 * 1024 * 1024)?;
+        #[cfg(target_os = "linux")]
+        let batch = batched.then(|| linux::Batch::new(&socket)).transpose()?;
+        let batched = batched && cfg!(target_os = "linux");
         Ok(Self {
             socket,
-            portable: vec![0; 65535],
-            backend: if batched && cfg!(target_os = "linux") {
-                "recvmmsg"
-            } else {
-                "portable"
-            },
-            calls: 0,
+            portable: vec![0; LARGEST],
+            backend: if batched { "recvmmsg" } else { "portable" },
+            clock: if batched { "SO_TIMESTAMPNS" } else { "program" },
             #[cfg(target_os = "linux")]
-            batch: batched.then(Batch::new),
+            batch,
         })
     }
+
     pub fn port(&self) -> io::Result<u16> {
         Ok(self.socket.local_addr()?.port())
     }
+
     pub fn buffer_size(&self) -> io::Result<usize> {
         socket2::SockRef::from(&self.socket).recv_buffer_size()
     }
+
+    /// The datagrams that came when the socket had no room. Linux only.
     pub fn kernel_drops(&self) -> Option<u64> {
         #[cfg(target_os = "linux")]
-        {
-            use std::os::fd::AsRawFd;
-            let link =
-                std::fs::read_link(format!("/proc/self/fd/{}", self.socket.as_raw_fd())).ok()?;
-            let link = link.to_str()?;
-            let inode = link.strip_prefix("socket:[")?.strip_suffix(']')?;
-            let table = std::fs::read_to_string("/proc/self/net/udp").ok()?;
-            for line in table.lines().skip(1) {
-                let fields: Vec<_> = line.split_whitespace().collect();
-                if fields.get(9) == Some(&inode) {
-                    return fields.last()?.parse().ok();
-                }
-            }
-            None
-        }
+        return linux::drops(&self.socket);
         #[cfg(not(target_os = "linux"))]
-        {
-            None
-        }
+        None
     }
-    pub fn wait(&self) -> io::Result<()> {
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd;
-            let mut poll = libc::pollfd {
-                fd: self.socket.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: one initialized descriptor is valid throughout the call.
-            let n = unsafe { libc::poll(&mut poll, 1, 5) };
-            if n < 0 {
-                let error = io::Error::last_os_error();
-                if error.kind() != io::ErrorKind::Interrupted {
-                    return Err(error);
-                }
-            }
-        }
-        #[cfg(not(unix))]
-        std::thread::sleep(Duration::from_millis(1));
-        Ok(())
-    }
-    pub fn receive(&mut self, mut feed: impl FnMut(&[u8], SocketAddrV4)) -> io::Result<usize> {
-        self.calls += 1;
+
+    /// Give what has arrived to `feed`: the content, the sender, and the nanoseconds
+    /// since 1970. An error of the kind WouldBlock says that nothing has.
+    pub fn receive(&mut self, mut feed: impl FnMut(&[u8], SocketAddrV4, u64)) -> io::Result<()> {
         #[cfg(target_os = "linux")]
         if let Some(batch) = &mut self.batch {
-            use std::os::fd::AsRawFd;
-            for i in 0..64 {
-                batch.iovecs[i] = libc::iovec {
-                    iov_base: batch.buffers[i].as_mut_ptr().cast(),
-                    iov_len: 65535,
-                };
-                // SAFETY: optional pointers are nullable; every required field
-                // is then supplied from stable heap allocations owned by batch.
-                batch.headers[i] = unsafe { std::mem::zeroed() };
-                batch.headers[i].msg_hdr.msg_name =
-                    (&mut batch.addresses[i] as *mut libc::sockaddr_in).cast();
-                batch.headers[i].msg_hdr.msg_namelen =
-                    std::mem::size_of::<libc::sockaddr_in>() as _;
-                batch.headers[i].msg_hdr.msg_iov = &mut batch.iovecs[i];
-                batch.headers[i].msg_hdr.msg_iovlen = 1;
-            }
-            // SAFETY: all 64 writable payload buffers/descriptors are alive and
-            // exclusively borrowed until this synchronous nonblocking call ends.
+            return batch.receive(&self.socket, feed);
+        }
+        let (size, from) = self.socket.recv_from(&mut self.portable)?;
+        let SocketAddr::V4(from) = from else {
+            return Err(io::Error::other("a datagram that isn't IPv4"));
+        };
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_err(io::Error::other)?;
+        feed(&self.portable[..size], from, now.as_nanos() as u64);
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::LARGEST;
+    use std::{
+        io, mem,
+        net::{Ipv4Addr, SocketAddrV4, UdpSocket},
+        os::fd::AsRawFd,
+        ptr,
+    };
+
+    const BATCH: usize = 64;
+    /// Room for one control message with a time, aligned as the kernel wants it.
+    type Control = [u64; 8];
+
+    pub struct Batch {
+        buffers: Vec<Vec<u8>>,
+        addresses: Vec<libc::sockaddr_in>,
+        controls: Vec<Control>,
+    }
+
+    impl Batch {
+        pub fn new(socket: &UdpSocket) -> io::Result<Self> {
+            let on: libc::c_int = 1;
+            // SAFETY: the option takes an int, which lives through the call.
             let result = unsafe {
-                libc::recvmmsg(
-                    self.socket.as_raw_fd(),
-                    batch.headers.as_mut_ptr(),
-                    64,
-                    libc::MSG_DONTWAIT,
-                    std::ptr::null_mut(),
+                libc::setsockopt(
+                    socket.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_TIMESTAMPNS,
+                    ptr::from_ref(&on).cast(),
+                    mem::size_of_val(&on) as libc::socklen_t,
                 )
             };
-            let error = if result < 0 {
-                Some(io::Error::last_os_error())
-            } else {
-                None
+            if result != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self {
+                buffers: vec![vec![0; LARGEST]; BATCH],
+                // SAFETY: a sockaddr_in of zeros is valid.
+                addresses: vec![unsafe { mem::zeroed() }; BATCH],
+                controls: vec![Control::default(); BATCH],
+            })
+        }
+
+        pub fn receive(
+            &mut self,
+            socket: &UdpSocket,
+            mut feed: impl FnMut(&[u8], SocketAddrV4, u64),
+        ) -> io::Result<()> {
+            let mut parts: Vec<libc::iovec> = self
+                .buffers
+                .iter_mut()
+                .map(|buffer| libc::iovec {
+                    iov_base: buffer.as_mut_ptr().cast(),
+                    iov_len: buffer.len(),
+                })
+                .collect();
+            let mut messages: Vec<libc::mmsghdr> = parts
+                .iter_mut()
+                .zip(&mut self.addresses)
+                .zip(&mut self.controls)
+                .map(|((part, address), control)| {
+                    // SAFETY: an mmsghdr of zeros is valid, and has private padding on
+                    // some systems, so that it can't be written as a literal.
+                    let mut message: libc::mmsghdr = unsafe { mem::zeroed() };
+                    message.msg_hdr.msg_name = ptr::from_mut(address).cast();
+                    message.msg_hdr.msg_namelen = mem::size_of_val(address) as _;
+                    message.msg_hdr.msg_iov = part;
+                    message.msg_hdr.msg_iovlen = 1;
+                    message.msg_hdr.msg_control = ptr::from_mut(control).cast();
+                    message.msg_hdr.msg_controllen = mem::size_of_val(control) as _;
+                    message
+                })
+                .collect();
+            // SAFETY: every message points to buffers, addresses and control messages
+            // that self and this function own, and that nobody else touches until the
+            // call is back. It doesn't keep the pointers.
+            let count = unsafe {
+                libc::recvmmsg(
+                    socket.as_raw_fd(),
+                    messages.as_mut_ptr(),
+                    BATCH as _,
+                    libc::MSG_DONTWAIT as _,
+                    ptr::null_mut(),
+                )
             };
-            for i in 0..64 {
-                batch.headers[i].msg_hdr.msg_name = std::ptr::null_mut();
-                batch.headers[i].msg_hdr.msg_iov = std::ptr::null_mut();
-                batch.iovecs[i].iov_base = std::ptr::null_mut();
+            if count < 0 {
+                return Err(io::Error::last_os_error());
             }
-            if let Some(error) = error {
-                return Err(error);
-            }
-            for i in 0..result as usize {
-                let len = batch.headers[i].msg_len as usize;
-                if len > 65535 || batch.headers[i].msg_hdr.msg_flags & libc::MSG_TRUNC != 0 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "truncated UDP datagram",
-                    ));
-                }
-                let address = batch.addresses[i];
-                if address.sin_family != libc::AF_INET as _ {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "unexpected address family",
-                    ));
-                }
+            for (index, message) in messages[..count as usize].iter().enumerate() {
+                let address = self.addresses[index];
                 feed(
-                    &batch.buffers[i][..len],
+                    &self.buffers[index][..message.msg_len as usize],
                     SocketAddrV4::new(
                         Ipv4Addr::from(address.sin_addr.s_addr.to_ne_bytes()),
                         u16::from_be(address.sin_port),
                     ),
+                    arrival(&message.msg_hdr)?,
                 );
             }
-            return Ok(result as usize);
+            Ok(())
         }
-        let (len, source) = self.socket.recv_from(&mut self.portable)?;
-        let std::net::SocketAddr::V4(source) = source else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "unexpected IPv6 peer",
-            ));
-        };
-        feed(&self.portable[..len], source);
-        Ok(1)
+    }
+
+    fn arrival(message: &libc::msghdr) -> io::Result<u64> {
+        // SAFETY: the kernel has filled the control messages that the header points to,
+        // and the macros stay within their length. The time may lie unaligned.
+        unsafe {
+            let mut control = libc::CMSG_FIRSTHDR(message);
+            while !control.is_null() {
+                if (*control).cmsg_level == libc::SOL_SOCKET
+                    && (*control).cmsg_type == libc::SCM_TIMESTAMPNS
+                {
+                    let time: libc::timespec = ptr::read_unaligned(libc::CMSG_DATA(control).cast());
+                    return Ok(time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64);
+                }
+                control = libc::CMSG_NXTHDR(message, control);
+            }
+        }
+        Err(io::Error::other("a datagram without its time of arrival"))
+    }
+
+    pub fn drops(socket: &UdpSocket) -> Option<u64> {
+        let link = std::fs::read_link(format!("/proc/self/fd/{}", socket.as_raw_fd())).ok()?;
+        let inode = link.to_str()?.strip_prefix("socket:[")?.strip_suffix(']')?;
+        let table = std::fs::read_to_string("/proc/self/net/udp").ok()?;
+        table.lines().skip(1).find_map(|line| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            (fields.get(9) == Some(&inode)).then(|| fields.last()?.parse().ok())?
+        })
     }
 }

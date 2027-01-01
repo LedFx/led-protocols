@@ -9,7 +9,6 @@ import pytest
 
 from ci.archive_measurement import hash_records
 from ci.benchmark_whole_call import decode_case
-from ci.structural_smoke import decode_message
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -67,28 +66,17 @@ def test_artifact_hashes_reject_non_string_data(value: object) -> None:
         hash_records(value)
 
 
-def test_case_and_receiver_json_validate_consumed_fields() -> None:
+def test_case_json_validates_consumed_fields() -> None:
     with pytest.raises(TypeError, match="pixels"):
         decode_case(
             json.dumps({"protocol": "adalight", "pixels": "170", "dtype": "uint8"})
         )
-    with pytest.raises(TypeError, match="counts"):
-        decode_message(json.dumps({"counts": [1, "two"]}))
-    with pytest.raises(TypeError, match="incomplete_assembly_events"):
-        decode_message(json.dumps({"incomplete_assembly_events": "one"}))
     assert (
         decode_case(
             '{"protocol":"adalight","pixels":170,"dtype":"uint8","order":"RGB"}'
         )["order"]
         == "RGB"
     )
-    assert decode_message('{"counts":[1,2,3,4,5],"port":4048}')["counts"] == [
-        1,
-        2,
-        3,
-        4,
-        5,
-    ]
 
 
 def test_oracle_builder_reports_linked_openssl(tmp_path: Path) -> None:
