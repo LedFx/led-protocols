@@ -58,6 +58,7 @@ program sends them.
 | [OSC](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/osc.md) | `OSCSender` | Programs that take OSC | 1,000,000 |
 | [Twinkly](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/twinkly.md) | `TwinklySender` | Twinkly | 76,800 RGB, 57,600 RGBW |
 | [UDP realtime](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/udp_realtime.md) | `UDPRealtimeSender` | WLED, HyperHDR | 65,536 |
+| [Yeelight](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/yeelight.md) | `YeelightSender`, `encode_yeelight` | Yeelight lamps and back lights, no Cubes. Not tried on a real one yet: [tell us](https://github.com/LedFx/led-protocols/issues) how it goes. | 1 color |
 | [The SDK of a maker](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/rgb_gather.md) | `RGBGather` | Lights with a library of their own | 1,000,000 |
 
 The numbers are what the sender takes. Most lights take far fewer.
