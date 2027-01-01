@@ -13,7 +13,7 @@ from numpy.typing import NDArray
 
 from led_protocols import LifxSender
 
-FIXTURES = Path(__file__).parent / "fixtures" / "lifx"
+RECORDED = Path(__file__).parent / "reference" / "lifx"
 SERIAL = bytes.fromhex("d073d5010203")
 SOURCE = 0x12345678
 ACKNOWLEDGEMENT = 45
@@ -64,7 +64,7 @@ def test_a_frame_is_what_lifx_async_sends(
 ) -> None:
     sender = lamp(leds, tile_size)
     assert sender.send(numbered(leds))
-    assert b"".join(packets(sender)) == (FIXTURES / f"{name}.bin").read_bytes()
+    assert b"".join(packets(sender)) == (RECORDED / f"{name}.bin").read_bytes()
 
 
 def ledfx_colors(rgb: NDArray[np.uint8]) -> NDArray[np.uint16]:
