@@ -53,6 +53,7 @@ A strip gets `SetExtendedColorZones`, with 82 zones each. A tile of up to 64 pix
 
 The packets and the pace are those of
 [lifx-async](https://github.com/Djelibeybi/lifx-async) 7.11.2. The tests compare the packets
-with recorded ones, and every RGB color with the formula that LedFx used before.
+with recorded ones, and the colors with the
+[maker's description](https://lan.developer.lifx.com/docs/representing-color-with-hsbk).
 
 Your program finds the light and its layout, and turns it on.
