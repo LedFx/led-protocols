@@ -26,6 +26,9 @@ class UDPRealtimeSender(_StatefulSender):
     rgb_order and white_mode are those of ArtNetSender. Only DRGBW packets have room
     for white, for 364 LEDs at most. Any other packets, also those that DRGBW falls
     back to for more LEDs, carry the whole color in red, green and blue.
+
+    RGB (HyperHDR) takes at most 500 LEDs and raises ValueError for more, as HyperHDR
+    drops every longer packet.
     """
 
     _protocol = "realtime"

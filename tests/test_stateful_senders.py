@@ -191,7 +191,6 @@ def test_cross_dtype_distinct_large_integer_is_not_rounded() -> None:
         ("DRGBW", 365, 2, 1),
         ("DNRGB", 970, 4, 2),
         ("RGB (HyperHDR)", 500, -1, 1),
-        ("RGB (HyperHDR)", 501, 4, 2),
     ],
 )
 def test_realtime_caps_and_whole_frame_refresh(
@@ -217,6 +216,11 @@ def test_realtime_caps_and_whole_frame_refresh(
     assert len(sender._engine.captures()) == chunks
     sender.send(frame, now=0.976)
     assert [p for p, _ in sender._engine.captures()] == first * 2
+
+
+def test_hyperhdr_takes_no_more_than_500_leds() -> None:
+    with pytest.raises(ValueError, match="at most 500 LEDs"):
+        realtime("RGB (HyperHDR)", 501)
 
 
 class WledLight:

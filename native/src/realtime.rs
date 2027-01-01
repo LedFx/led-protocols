@@ -25,6 +25,7 @@ const WLED_READS: usize = 1460;
 const DRGB_PIXELS: usize = (WLED_READS - 2) / 3;
 const DRGBW_PIXELS: usize = (WLED_READS - 2) / 4;
 const DNRGB_PIXELS: usize = (WLED_READS - 4) / 3;
+const HYPERHDR_PIXELS: usize = 1500 / 3;
 
 enum Layout {
     Osc(osc::Layout),
@@ -54,9 +55,15 @@ impl Layout {
             "DRGBW" if pixels <= DRGBW_PIXELS => 3,
             "DNRGB" => 4,
             "adaptive_smallest" if pixels <= 255 => 2,
-            "RGB (HyperHDR)" if pixels <= 500 => 0,
-            "DRGB" | "WARLS" | "DRGBW" | "adaptive_smallest" | "RGB (HyperHDR)" => {
-                if pixels <= DRGB_PIXELS { 2 } else { 4 }
+            "RGB (HyperHDR)" if pixels <= HYPERHDR_PIXELS => 0,
+            // HyperHDR drops a longer datagram, and everything that isn't plain RGB.
+            "RGB (HyperHDR)" => return Err("RGB (HyperHDR) takes at most 500 LEDs"),
+            "DRGB" | "WARLS" | "DRGBW" | "adaptive_smallest" => {
+                if pixels <= DRGB_PIXELS {
+                    2
+                } else {
+                    4
+                }
             }
             _ => return Err("invalid realtime packet type"),
         };
