@@ -288,20 +288,8 @@ def test_a_still_picture_stays(packet_type: str, timeout: int) -> None:
         assert light.leds == shown(frame)
 
 
-NO_LEDS = pytest.mark.xfail(
-    reason="the refresh of an unchanged picture has no LEDs in these packet types"
-)
-
-
 @pytest.mark.parametrize(
-    "packet_type",
-    [
-        "DRGB",
-        "DNRGB",
-        "DRGBW",
-        pytest.param("WARLS", marks=NO_LEDS),
-        pytest.param("adaptive_smallest", marks=NO_LEDS),
-    ],
+    "packet_type", ["DRGB", "DNRGB", "DRGBW", "WARLS", "adaptive_smallest"]
 )
 def test_a_light_that_restarts_gets_the_whole_picture(packet_type: str) -> None:
     sender = realtime(100, packet_type)
