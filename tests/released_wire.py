@@ -3,6 +3,10 @@
 tests/fixtures/released/0.9.1.json comes from the released 0.9.1 wheel, whose package is
 still ledfx_senders: install it in an environment of its own, change the two imports
 below to that name, and run this file with that environment's Python.
+
+20 of its digests are not from 0.9.1: "realtime 200 WARLS" and "realtime 200
+adaptive_smallest". The third frame there changes a few LEDs after the keepalive interval
+is over. 0.9.1 sends only these LEDs, and the senders now send every LED.
 """
 
 import hashlib

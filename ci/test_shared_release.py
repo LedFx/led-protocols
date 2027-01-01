@@ -484,7 +484,7 @@ def test_every_built_wheel_is_tested_on_its_python(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "files",
     [
-        [("README.md", None)],
+        [("README.md", None), ("docs/protocols/ddp.md", None)],
         [(WORKFLOW_ONLY, None), ("renovate.json", None)],
         [("validation/a/evidence.tar.gz", None), ("hk.pkl", None)],
         [("src/led_protocols/ddp.py", None), ("src/led_protocols/_native.pyi", None)],

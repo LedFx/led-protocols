@@ -290,6 +290,56 @@ def test_sending_every_frame_carries_every_led_once_per_interval(
     ]
 
 
+@pytest.mark.parametrize("minimise", [True, False])
+@pytest.mark.parametrize("mode", ["WARLS", "adaptive_smallest"])
+def test_a_changing_picture_carries_every_led_once_per_interval(
+    mode: str, minimise: bool
+) -> None:
+    sender = realtime(mode, 4, minimise)
+    frame = np.arange(1, 13, dtype=np.uint8).reshape(4, 3)
+    light = WledLight(4)
+    sent = []
+    for now in (0, 0.5, 0.9, 1.0, 1.5, 1.9, 2.0):
+        # One LED changes in each frame. The light misses the change of LED 2.
+        led = 2 if now == 0.5 else 3
+        frame[led] += 100
+        assert sender.send(frame, now=now) is True
+        packet = sender._engine.captures()[-1][0]
+        if now != 0.5:
+            light.receive(packet)
+        every_led = (
+            bytes([1, 2]) + b"".join(bytes([i, *frame[i]]) for i in range(4))
+            if mode == "WARLS"
+            else bytes([2, 2]) + frame.tobytes()
+        )
+        only_changed = bytes([1, 2, led, *frame[led]])
+        assert packet in (every_led, only_changed)
+        sent.append("whole" if packet == every_led else "changed")
+        assert (light.leds == frame.tobytes()) == (now not in (0.5, 0.9))
+    # The interval of 0.975 runs from the last packet that had every LED.
+    assert sent == [
+        "whole",
+        "changed",
+        "changed",
+        "whole",
+        "changed",
+        "changed",
+        "whole",
+    ]
+
+
+def test_a_still_picture_is_left_out_for_an_interval_after_its_last_change() -> None:
+    sender = realtime("WARLS")
+    sender.send(bytes(6), now=0)
+    still = bytes([0, 0, 0, 7, 8, 9])
+    assert sender.send(still, now=0.5)
+    # Every LED was last sent at 0, but the picture at 0.5.
+    assert not sender.send(still, now=1.0)
+    assert not sender.send(still, now=1.475)
+    assert sender.send(still, now=1.476)
+    assert sender._engine.captures()[-1][0] == bytes([1, 2, 0, 0, 0, 0, 1, 7, 8, 9])
+
+
 def test_adaptive_tie_and_original_delta() -> None:
     sender = realtime("adaptive_smallest", 4)
     data = np.zeros((4, 3))

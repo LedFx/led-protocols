@@ -1,0 +1,43 @@
+# Errors
+
+| Error | Meaning |
+| --- | --- |
+| `ValueError`, `TypeError` | The sender doesn't take the frame or a setting. Nothing was sent. |
+| `OverflowError` | The frame has an infinite level (OPC and Hue only). |
+| `ConnectionRefusedError` | Nothing listens on the port of the light. |
+| other `OSError` | The system could not send. `errno` says why, for example `EHOSTUNREACH` or `ENETUNREACH`. |
+| `OSError` without `errno` | The frame did not go out within 200 ms. |
+| `socket.gaierror` | The host name is unknown. Raised when the sender is made. |
+| `RuntimeError` | The sender is closed. |
+
+`ConnectionRefusedError` and `socket.gaierror` are `OSError`s too.
+`HueSender` differs, because it has a session: see [its page](protocols/hue.md#errors).
+
+Errors of the system keep their number, also "invalid argument" (`EINVAL`, on Windows
+`WSAEINVAL`, when the computer has lost the address that the socket sends from).
+
+## A light that is gone
+
+These protocols send over UDP, which has no answer. So a `send` that succeeds doesn't prove
+that the light is there.
+
+A sender for one receiver connects its socket, and the system then tells it of a receiver
+that is gone. It often learns that only from a datagram that is already out, and the next
+`send` raises the error. For the same reason the first `send` after the light is back can
+still raise. The frame of a `send` that raises was not sent, or not completely.
+
+Multicast and broadcast have no one receiver, so nothing reports that one is gone.
+
+**Linux.** An absent host is reported every few seconds, each time ARP gives up on it, and
+the sends in between succeed. Treat one `EHOSTUNREACH` as the host being gone, and don't
+take the next success as its return. A host that goes away while frames are sent to it
+takes longer to be reported the first time, up to about 50 seconds with the kernel's
+default settings, because Linux trusts the address it has cached until that expires. Only
+an ICMP "destination unreachable" counts as a receiver that is gone. An expired TTL, or a
+datagram that needs fragmenting, fails nothing.
+
+**Windows.** The system reports a closed port as `WSAECONNRESET`, and on a receive, not on
+a send. The senders receive what is waiting before they send, and raise it as
+`ConnectionRefusedError` too.
+
+How macOS and Windows report an absent host has not been measured.
