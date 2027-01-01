@@ -4,6 +4,7 @@ __version__ = "0.12.0"
 
 from led_protocols.artnet import ArtNetSender, SharedArtNetSender
 from led_protocols.ddp import DDPSender
+from led_protocols.dmx_usb_pro import DmxUsbProEncoder
 from led_protocols.e131 import E131Sender, SharedE131Sender
 from led_protocols.frames import Frame
 from led_protocols.hue import HueSender
@@ -20,6 +21,7 @@ __all__ = [
     "ArtNetSender",
     "ChannelsTaken",
     "DDPSender",
+    "DmxUsbProEncoder",
     "E131Sender",
     "Frame",
     "HueSender",

@@ -1,0 +1,315 @@
+[
+ {
+  "program": "ola",
+  "action": [
+   "detect"
+  ],
+  "box": "enttec",
+  "exchange": [
+   [
+    "7e4d0000e7",
+    ""
+   ],
+   [
+    "7e4e0000e7",
+    ""
+   ],
+   [
+    "7e0a0000e7",
+    "7e0a040067452301e7"
+   ],
+   [
+    "7e0302000000e7",
+    "7e0305002c01090128e7"
+   ],
+   [
+    "7e0e0000e7",
+    ""
+   ]
+  ],
+  "found": {
+   "esta_id": "0",
+   "manufacturer": "",
+   "device_id": "0",
+   "device": "",
+   "serial": "19088743",
+   "firmware": "1.44"
+  }
+ },
+ {
+  "program": "ola",
+  "action": [
+   "detect"
+  ],
+  "box": "ultradmx_pro",
+  "exchange": [
+   [
+    "7e4d0000e7",
+    "7e4d0d006b6a444d586b696e672e636f6de7"
+   ],
+   [
+    "7e4e0000e7",
+    "7e4e0e000200756c747261444d582050726fe7"
+   ],
+   [
+    "7e0a0000e7",
+    "7e0a040067452301e7"
+   ],
+   [
+    "7e0302000000e7",
+    "7e0305002c01090128e7"
+   ]
+  ],
+  "found": {
+   "esta_id": "27243",
+   "manufacturer": "DMXking.com",
+   "device_id": "2",
+   "device": "ultraDMX Pro",
+   "serial": "19088743",
+   "firmware": "1.44"
+  }
+ },
+ {
+  "program": "ola",
+  "action": [
+   "parameters"
+  ],
+  "box": "enttec",
+  "exchange": [
+   [
+    "7e0302000000e7",
+    "7e0305002c01090128e7"
+   ]
+  ],
+  "found": {
+   "status": "1",
+   "break_time": "9",
+   "mark_after_break": "1",
+   "rate": "40"
+  }
+ },
+ {
+  "program": "ola",
+  "action": [
+   "parameters",
+   "10",
+   "2",
+   "30"
+  ],
+  "box": "enttec",
+  "exchange": [
+   [
+    "7e04050000000a021ee7",
+    ""
+   ],
+   [
+    "7e0302000000e7",
+    "7e0305002c010a021ee7"
+   ]
+  ],
+  "found": {
+   "status": "1",
+   "break_time": "10",
+   "mark_after_break": "2",
+   "rate": "30"
+  }
+ },
+ {
+  "program": "ola",
+  "action": [
+   "frame",
+   "3",
+   "5"
+  ],
+  "box": "enttec",
+  "exchange": [
+   [
+    "7e06040000050c13e7",
+    ""
+   ]
+  ],
+  "found": {}
+ },
+ {
+  "program": "ola",
+  "action": [
+   "frame",
+   "24",
+   "5"
+  ],
+  "box": "enttec",
+  "exchange": [
+   [
+    "7e06190000050c131a21282f363d444b525960676e757c838a91989fa6e7",
+    ""
+   ]
+  ],
+  "found": {}
+ },
+ {
+  "program": "ola",
+  "action": [
+   "frame",
+   "25",
+   "5"
+  ],
+  "box": "enttec",
+  "exchange": [
+   [
+    "7e061a0000050c131a21282f363d444b525960676e757c838a91989fa6ade7",
+    ""
+   ]
+  ],
+  "found": {}
+ },
+ {
+  "program": "ola",
+  "action": [
+   "frame",
+   "512",
+   "5"
+  ],
+  "box": "enttec",
+  "exchange": [
+   [
+    "7e06010200050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2f900070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2f900070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fee7",
+    ""
+   ]
+  ],
+  "found": {}
+ },
+ {
+  "program": "ola",
+  "action": [
+   "two_frames",
+   "512",
+   "5"
+  ],
+  "box": "ultradmx_pro",
+  "exchange": [
+   [
+    "7e64010200050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2f900070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2f900070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fee7",
+    ""
+   ],
+   [
+    "7e65010200060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2f900070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2f900070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ffe7",
+    ""
+   ]
+  ],
+  "found": {}
+ },
+ {
+  "program": "qlcplus",
+  "action": [
+   "detect"
+  ],
+  "box": "enttec",
+  "exchange": [
+   [
+    "7e4d0000e7",
+    ""
+   ],
+   [
+    "7e4e0000e7",
+    ""
+   ]
+  ],
+  "found": {
+   "dmxking": "0",
+   "esta_id": "0",
+   "manufacturer": "",
+   "device_id": "0",
+   "device": ""
+  }
+ },
+ {
+  "program": "qlcplus",
+  "action": [
+   "detect"
+  ],
+  "box": "ultradmx_pro",
+  "exchange": [
+   [
+    "7e4d0000e7",
+    "7e4d0d006b6a444d586b696e672e636f6de7"
+   ],
+   [
+    "7e4e0000e7",
+    "7e4e0e000200756c747261444d582050726fe7"
+   ],
+   [
+    "7e630000e7",
+    ""
+   ]
+  ],
+  "found": {
+   "dmxking": "1",
+   "esta_id": "27243",
+   "manufacturer": "DMXking.com",
+   "device_id": "2",
+   "device": "ultraDMX Pro"
+  }
+ },
+ {
+  "program": "qlcplus",
+  "action": [
+   "frame",
+   "512",
+   "5"
+  ],
+  "box": "enttec",
+  "exchange": [
+   [
+    "7e0a0000e7",
+    "7e0a040067452301e7"
+   ],
+   [
+    "7e06010200050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2f900070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2f900070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fee7",
+    ""
+   ]
+  ],
+  "found": {
+   "name": "DMX USB PRO - DMX Output 1 - (S/N: 1234567)"
+  }
+ },
+ {
+  "program": "qlcplus",
+  "action": [
+   "two_frames",
+   "512",
+   "5"
+  ],
+  "box": "ultradmx_pro",
+  "exchange": [
+   [
+    "7e0a0000e7",
+    "7e0a040067452301e7"
+   ],
+   [
+    "7e64010200050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2f900070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2f900070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fee7",
+    ""
+   ],
+   [
+    "7e65010200060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2f900070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2f900070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ffe7",
+    ""
+   ]
+  ],
+  "found": {}
+ },
+ {
+  "program": "qlcplus",
+  "action": [
+   "eurolite",
+   "512",
+   "5"
+  ],
+  "box": "enttec",
+  "exchange": [
+   [
+    "7e06010200050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2f900070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2f900070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fee7",
+    ""
+   ]
+  ],
+  "found": {}
+ }
+]

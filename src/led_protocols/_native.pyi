@@ -206,6 +206,14 @@ class ArtNetEngine:
     def cleanup_error(self) -> str | None: ...
 
 def encode_adalight(frame: object, kind: int, count: int, order: str) -> bytes: ...
+def encode_awa(
+    frame: object,
+    kind: int,
+    count: int,
+    order: str,
+    white: str,
+    calibration: tuple[int, int, int, int] | None,
+) -> bytes: ...
 def encode_openrgb(frame: object, kind: int, count: int, device_id: int) -> bytes: ...
 def encode_hue(
     frame: object,
@@ -319,6 +327,29 @@ class YeelightEngine:
     @property
     def closed(self) -> bool: ...
     def captures(self) -> list[tuple[bytes, str]]: ...
+    def _test_hold_lock(self, gate: _TestLockGate) -> None: ...
+
+class DmxUsbProEnginePart:
+    def fill(self, frame: object) -> None:
+        """Put a frame into the next picture."""
+    def remove(self) -> None:
+        """Take the part out. The next picture has its channels dark."""
+
+class DmxUsbProEngine:
+    def __init__(self, dark: Sequence[bytes]) -> None: ...
+    def add(
+        self,
+        pixels: int,
+        port: int,
+        dmx_start_address: int,
+        pixels_per_device: int,
+        pre_amble: bytes,
+        post_amble: bytes,
+        rgb_order: str,
+        white_mode: str,
+    ) -> DmxUsbProEnginePart: ...
+    def encode(self) -> bytes: ...
+    def blackout(self) -> bytes: ...
     def _test_hold_lock(self, gate: _TestLockGate) -> None: ...
 
 class RGBGather:

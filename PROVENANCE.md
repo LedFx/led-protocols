@@ -12,7 +12,9 @@ code of another project. The LIFX sender follows the packets and the pacing of
 lifx-async 7.11.2 (UPL-1.0) and holds none of its code; recorded packets of it
 are test fixtures. The Yeelight sender is written from the maker's published
 specification and what the maker's own client (BSD-3-Clause) sends; it holds no
-code of either.
+code of either. The AWA encoder follows HyperHDR (MIT) and holds none of its
+code. The tests run the HyperSerial firmware for the ESP32 (MIT), of which a copy
+is in `tests/reference/hyperserial/original`.
 
 The original performance measurements and raw evidence remain in
 [LedFx tools/benchmarks/native-e131](https://github.com/LedFx/LedFx/tree/c5c88522/tools/benchmarks/native-e131).
