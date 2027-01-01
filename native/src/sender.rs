@@ -67,10 +67,11 @@ const LEVELS: usize = 126;
 /// receiver ignore a sync packet sent to a multicast address that is not its
 /// Synchronization Address's group; one sent to the receiver itself is not
 /// such a packet. A multicast sender sends it to the group of the universe the
-/// sync packet names, 239.255.<high byte>.<low byte>.
+/// sync packet names, 239.255.<high byte>.<low byte>. Nothing goes there without one.
 fn sync_destination(receiver: Option<SocketAddrV4>, sync: &[u8]) -> SocketAddrV4 {
     receiver.unwrap_or_else(|| {
-        let [high, low] = [sync[SYNC_ADDRESS], sync[SYNC_ADDRESS + 1]];
+        let address = sync.get(SYNC_ADDRESS..SYNC_ADDRESS + 2);
+        let [high, low] = address.map_or([0, 0], |a| [a[0], a[1]]);
         SocketAddrV4::new(Ipv4Addr::new(239, 255, high, low), E131_PORT)
     })
 }
@@ -80,6 +81,7 @@ pub struct Sender<T: DatagramTransport> {
     pub closed: bool,
     sync_destination: SocketAddrV4,
     discovery_destination: SocketAddrV4,
+    /// Empty for none: the data packets then name no Synchronization Address.
     sync: Vec<u8>,
     /// The packets that name the universes of all parts.
     discovery: Vec<Vec<u8>>,
@@ -101,7 +103,7 @@ impl<T: DatagramTransport> Sender<T> {
         sync: Vec<u8>,
         override_destination: Option<SocketAddrV4>,
     ) -> io::Result<Self> {
-        if sync.len() != 49 {
+        if !sync.is_empty() && sync.len() != 49 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "invalid sync template",
@@ -146,7 +148,14 @@ impl<T: DatagramTransport> Sender<T> {
         let (universes, packets) = self.universes.packets(bank);
         for (universe, p) in universes.iter().zip(packets.iter_mut()) {
             p[111] = universe.sequence;
-            p[112] = if termination { 0x40 } else { 0 };
+            // Without sync packets Force_Synchronization, so that a node that waits for those
+            // of an earlier stream gives up after 2.5 s. Not with them: rpidmx512 then
+            // never starts to wait, and its universes change one by one.
+            p[112] = match (termination, self.sync.is_empty()) {
+                (true, _) => 0x40,
+                (false, true) => 0x20,
+                (false, false) => 0,
+            };
         }
         // Bounded stack descriptors avoid per-frame heap allocation. Each
         // chunk remains borrowed from the bank until all accepted suffixes finish.
@@ -207,7 +216,7 @@ impl<T: DatagramTransport> Sender<T> {
                 }
             }
         }
-        if termination {
+        if termination || self.sync.is_empty() {
             return Ok(());
         }
         match self.send_sync(deadline) {
