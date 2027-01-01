@@ -7,6 +7,7 @@ pub mod color;
 mod convert;
 pub mod ddp;
 mod destination;
+mod dmx_usb_pro;
 mod encoders;
 mod hue;
 mod lifx;
@@ -57,6 +58,8 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<nanoleaf::NanoleafEngine>()?;
     module.add_class::<twinkly::TwinklyEngine>()?;
     module.add_class::<lifx::LifxEngine>()?;
+    module.add_class::<dmx_usb_pro::DmxUsbProEngine>()?;
+    module.add_class::<dmx_usb_pro::DmxUsbProEnginePart>()?;
     module.add_class::<encoders::RGBGather>()?;
     module.add_class::<hue::HueEngine>()?;
     module.add_function(wrap_pyfunction!(engine_info, module)?)?;

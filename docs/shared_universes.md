@@ -50,6 +50,8 @@ sender.close()
 - Lights come and go while the sender stays: sequence numbers go on, and so does the sACN
   CID.
 
+Lights share the ports of a [DMX USB Pro](protocols/dmx-usb-pro.md) in the same way.
+
 `led_protocols.sharing` can tell the same without a sender. `check_can_share(layout, other)`
 raises `ChannelsTaken`, and `channels_in(layout, universe)` gives the channels that a light
 has in a universe.
