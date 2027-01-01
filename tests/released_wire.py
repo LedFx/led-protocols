@@ -127,6 +127,8 @@ def udp_realtime() -> Iterator[tuple[str, str]]:
         (True, False),
         DTYPES,
     ):
+        if packet_type == "RGB (HyperHDR)" and pixels > 500:
+            continue  # 0.9.1 sent DNRGB instead, which HyperHDR drops
         sender = UDPRealtimeSender._test_sender(
             destination=RECEIVER,
             pixel_count=pixels,
