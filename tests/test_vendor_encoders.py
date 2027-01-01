@@ -3,6 +3,7 @@
 import base64
 import json
 import struct
+from itertools import islice
 from typing import cast
 
 import numpy as np
@@ -291,19 +292,28 @@ def test_longdouble_wrap_cutoff_preserves_low_bits_before_narrowing() -> None:
     assert vendor.encode_adalight(frame, "RGB")[6:] == expected
 
 
-def ledfx_tcp_anim_data(panel_ids: tuple[int, ...], frame: NDArray[np.number]) -> str:
-    """LedFx's TCP custom-display animData, copied as an independent oracle.
+def panels_of(anim_data: str) -> list[tuple[int, list[tuple[int, ...]]]]:
+    """Each panel's ID and its frames of R, G, B, W and T, read as section 3.2.6.1 has it.
 
-    LedFx d13612c6, ledfx/devices/nanoleaf.py: NanoleafDevice.flush (lines
-    335-337) fills the status twin, then _tcp_anim_data (lines 226-231).
+    https://nanoleaf.atlassian.net/wiki/spaces/nlapid/pages/2789310530 (version 8):
+    the number of panels, and for each one its ID, its number of frames and those.
     """
-    status: dict[int, list[int]] = {}
-    for panel_id, col in zip(panel_ids, frame.astype(int).clip(0, 255)):
-        status[panel_id] = col.tolist()
-    anim_data = str(len(status))
-    for key, (r, g, b) in status.items():
-        anim_data += f" {key!s} 1 {r} {g} {b} 0 0"
-    return anim_data
+    numbers = map(int, anim_data.split(" "))
+    panels = []
+    for _ in range(next(numbers)):
+        panel_id, frames = next(numbers), next(numbers)
+        panels.append((panel_id, [tuple(islice(numbers, 5)) for _ in range(frames)]))
+    assert not list(numbers)
+    return panels
+
+
+def test_the_example_of_nanoleafs_document() -> None:
+    text = "3 82 1 255 0 255 0 20 60 1 0 255 255 0 20 118 1 0 0 0 0 20"
+    assert panels_of(text) == [
+        (82, [(255, 0, 255, 0, 20)]),
+        (60, [(0, 255, 255, 0, 20)]),
+        (118, [(0, 0, 0, 0, 20)]),
+    ]
 
 
 def test_nanoleaf_anim_data_literal() -> None:
@@ -339,12 +349,16 @@ _rng = np.random.default_rng(20261218)
         (2, tuple(range(65535, 65535 - 500, -1)), _rng.uniform(-9, 270, (500, 3))),
     ],
 )
-def test_nanoleaf_anim_data_matches_current_ledfx_tcp_frame(
+def test_nanoleaf_anim_data_has_one_frame_for_each_panel(
     version: int, panel_ids: tuple[int, ...], frame: NDArray[np.number]
 ) -> None:
     got = vendor.encode_nanoleaf_anim_data(frame, version, panel_ids)
     assert isinstance(got, str)
-    assert got == ledfx_tcp_anim_data(panel_ids, frame)
+    levels = [[int(level) for level in led] for led in np.clip(frame, 0, 255)]
+    assert panels_of(got) == [
+        (panel_id, [(*led, 0, 0)])
+        for panel_id, led in zip(panel_ids, levels, strict=True)
+    ]
 
 
 def nanoleaf_udp_rgb(frame: NDArray[np.number], panel_ids: tuple[int, ...]) -> bytes:
