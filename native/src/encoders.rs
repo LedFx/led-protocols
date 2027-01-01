@@ -1,6 +1,7 @@
 //! Vendor byte encoding only. The caller retains its serial/SDK/DTLS transport.
 use crate::{
     buffer::NumericPolicy,
+    color::Color,
     convert::to_bytes,
     hue::{self, HueLayout},
     original::Original,
@@ -128,7 +129,7 @@ impl RGBGather {
     }
 }
 
-fn encode<F>(
+pub(crate) fn encode<F>(
     py: Python<'_>,
     frame: &Bound<'_, PyAny>,
     kind: u8,
@@ -175,17 +176,9 @@ pub fn encode_adalight(
     if !(1..=65536).contains(&count) {
         return Err(PyValueError::new_err("invalid Adalight count"));
     }
-    let indices = match order {
-        "RGB" => [0, 1, 2],
-        "RBG" => [0, 2, 1],
-        "GRB" => [1, 0, 2],
-        "GBR" => [1, 2, 0],
-        "BRG" => [2, 0, 1],
-        "BGR" => [2, 1, 0],
-        _ => return Err(PyValueError::new_err("invalid RGB order")),
-    };
+    let color = Color::new(order, "None").map_err(PyValueError::new_err)?;
     encode(py, frame, kind, count, NumericPolicy::Wrap, |rgb| {
-        pack_adalight(rgb, count, indices)
+        pack_serial(b"Ada", rgb, color, 0)
     })
 }
 
@@ -274,16 +267,6 @@ const MEASURED_PACKING: bool = cfg!(any(
         any(target_os = "linux", target_os = "macos")
     )
 ));
-fn pack_adalight(rgb: &[u8], count: usize, indices: [usize; 3]) -> Vec<u8> {
-    if indices == [0, 1, 2] {
-        return pack_adalight_identity(rgb, count);
-    }
-    if MEASURED_PACKING && count >= 128 {
-        pack_adalight_bulk(rgb, count, indices)
-    } else {
-        pack_adalight_reference(rgb, count, indices)
-    }
-}
 fn pack_openrgb(rgb: &[u8], count: usize, device_id: u32) -> Vec<u8> {
     if MEASURED_PACKING && !cfg!(all(target_arch = "x86_64", target_os = "macos")) && count >= 128 {
         pack_openrgb_bulk(rgb, count, device_id)
@@ -292,21 +275,20 @@ fn pack_openrgb(rgb: &[u8], count: usize, device_id: u32) -> Vec<u8> {
     }
 }
 
-fn pack_adalight_identity(rgb: &[u8], count: usize) -> Vec<u8> {
+/// A frame of the Adalight family: three letters, the LED count less one with its
+/// check, and every LED's channels. There is room for `more` bytes after them.
+pub(crate) fn pack_serial(letters: &[u8; 3], rgb: &[u8], color: Color, more: usize) -> Vec<u8> {
+    let count = rgb.len() / 3;
     let [high, low] = ((count - 1) as u16).to_be_bytes();
-    let mut output = Vec::with_capacity(6 + rgb.len());
-    output.extend_from_slice(&[b'A', b'd', b'a', high, low, high ^ low ^ 0x55]);
-    output.extend_from_slice(rgb);
-    output
-}
-
-fn pack_adalight_reference(rgb: &[u8], count: usize, indices: [usize; 3]) -> Vec<u8> {
-    let n = (count - 1) as u16;
-    let [hi, lo] = n.to_be_bytes();
-    let mut out = Vec::with_capacity(6 + rgb.len());
-    out.extend_from_slice(&[b'A', b'd', b'a', hi, lo, hi ^ lo ^ 0x55]);
-    for pixel in rgb.as_chunks::<3>().0 {
-        out.extend_from_slice(&[pixel[indices[0]], pixel[indices[1]], pixel[indices[2]]]);
+    let size = 6 + count * color.channels();
+    let mut out = Vec::with_capacity(size + more);
+    out.extend_from_slice(letters);
+    out.extend_from_slice(&[high, low, high ^ low ^ 0x55]);
+    if color == Color::RGB {
+        out.extend_from_slice(rgb); // no need to fill it with zeros first
+    } else {
+        out.resize(size, 0);
+        color.apply(rgb, &mut out[6..]);
     }
     out
 }
@@ -372,22 +354,6 @@ fn pack_nanoleaf_anim_data(rgb: &[u8], ids: &[u16]) -> String {
     out
 }
 
-fn pack_adalight_bulk(rgb: &[u8], count: usize, indices: [usize; 3]) -> Vec<u8> {
-    let mut output = vec![0; 6 + rgb.len()];
-    let [high, low] = ((count - 1) as u16).to_be_bytes();
-    output[..6].copy_from_slice(&[b'A', b'd', b'a', high, low, high ^ low ^ 0x55]);
-    for (out, pixel) in output[6..]
-        .as_chunks_mut::<3>()
-        .0
-        .iter_mut()
-        .zip(rgb.as_chunks::<3>().0)
-    {
-        out[0] = pixel[indices[0]];
-        out[1] = pixel[indices[1]];
-        out[2] = pixel[indices[2]];
-    }
-    output
-}
 fn pack_openrgb_bulk(rgb: &[u8], count: usize, device_id: u32) -> Vec<u8> {
     let mut output = vec![0; 22 + count * 4];
     output[..4].copy_from_slice(b"ORGB");
@@ -421,35 +387,24 @@ mod tests {
             let input: Vec<u8> = (0..pixels * 3).map(|i| i as u8).collect();
             let loops = if pixels < 1024 { 10000 } else { 1000 };
             for trial in 0..7 {
-                for protocol in ["adalight", "openrgb"] {
-                    for candidate in if trial % 2 == 0 {
-                        [false, true]
-                    } else {
-                        [true, false]
-                    } {
-                        let begin = Instant::now();
-                        for _ in 0..loops {
-                            let output = match (protocol, candidate) {
-                                ("adalight", false) => pack_adalight_reference(
-                                    black_box(&input),
-                                    pixels,
-                                    black_box([2, 0, 1]),
-                                ),
-                                ("adalight", true) => pack_adalight_bulk(
-                                    black_box(&input),
-                                    pixels,
-                                    black_box([2, 0, 1]),
-                                ),
-                                (_, false) => pack_openrgb_reference(black_box(&input), pixels, 0),
-                                (_, true) => pack_openrgb_bulk(black_box(&input), pixels, 0),
-                            };
-                            black_box(output);
-                        }
-                        println!(
-                            "bulk-pack pixels={pixels} protocol={protocol} trial={trial} candidate={candidate} ns={}",
-                            begin.elapsed().as_nanos() / loops
-                        );
+                for candidate in if trial % 2 == 0 {
+                    [false, true]
+                } else {
+                    [true, false]
+                } {
+                    let begin = Instant::now();
+                    for _ in 0..loops {
+                        let output = if candidate {
+                            pack_openrgb_bulk(black_box(&input), pixels, 0)
+                        } else {
+                            pack_openrgb_reference(black_box(&input), pixels, 0)
+                        };
+                        black_box(output);
                     }
+                    println!(
+                        "bulk-pack pixels={pixels} protocol=openrgb trial={trial} candidate={candidate} ns={}",
+                        begin.elapsed().as_nanos() / loops
+                    );
                 }
             }
         }
@@ -464,49 +419,37 @@ mod tests {
     }
 
     #[test]
-    fn identity_adalight_copy_preserves_headers_offsets_and_tails() {
-        for (pixels, header) in [
+    fn a_serial_frame_has_its_header_and_every_led() {
+        for (count, header) in [
             (1, [65, 100, 97, 0, 0, 85]),
             (17, [65, 100, 97, 0, 16, 69]),
             (129, [65, 100, 97, 0, 128, 213]),
             (65536, [65, 100, 97, 255, 255, 85]),
         ] {
-            for offset in 0..32 {
-                let source: Vec<u8> = (0..pixels * 3 + offset).map(|i| (i * 79) as u8).collect();
-                let rgb = &source[offset..];
-                let encoded = pack_adalight_identity(rgb, pixels);
-                assert_eq!(&encoded[..6], &header);
-                assert_eq!(&encoded[6..], rgb);
-                assert_eq!(encoded, pack_adalight_reference(rgb, pixels, [0, 1, 2]));
+            let rgb: Vec<u8> = (0..count * 3).map(|i| (i * 79) as u8).collect();
+            let frame = pack_serial(b"Ada", &rgb, Color::RGB, 0);
+            assert_eq!(&frame[..6], &header);
+            assert_eq!(&frame[6..], rgb);
+
+            let color = Color::new("BRG", "Brighter").unwrap();
+            let frame = pack_serial(b"Ada", &rgb, color, 7);
+            assert_eq!(&frame[..6], &header);
+            assert!(frame.capacity() >= frame.len() + 7);
+            for (sent, led) in frame[6..].chunks(4).zip(rgb.chunks(3)) {
+                let white = *led.iter().min().unwrap();
+                assert_eq!(sent, [led[2], led[0], led[1], white]);
             }
         }
     }
 
     #[test]
-    fn bulk_packing_matches_all_orders_offsets_and_tails() {
+    fn bulk_packing_matches_all_offsets_and_tails() {
         for pixels in [
             1, 2, 3, 4, 5, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 170, 171, 1024,
         ] {
             for offset in 0..32 {
                 let source: Vec<u8> = (0..pixels * 3 + offset).map(|i| (i * 79) as u8).collect();
                 let rgb = &source[offset..];
-                for order in [
-                    [0, 1, 2],
-                    [0, 2, 1],
-                    [1, 0, 2],
-                    [1, 2, 0],
-                    [2, 0, 1],
-                    [2, 1, 0],
-                ] {
-                    assert_eq!(
-                        pack_adalight(rgb, pixels, order),
-                        pack_adalight_reference(rgb, pixels, order)
-                    );
-                    assert_eq!(
-                        pack_adalight_bulk(rgb, pixels, order),
-                        pack_adalight_reference(rgb, pixels, order)
-                    );
-                }
                 assert_eq!(
                     pack_openrgb(rgb, pixels, 0x12345678),
                     pack_openrgb_reference(rgb, pixels, 0x12345678)
@@ -526,6 +469,7 @@ mod tests {
             let input: Vec<u8> = (0..pixels * 3).map(|i| i as u8).collect();
             let floats: Vec<f64> = input.iter().map(|&x| x as f64 + 0.25).collect();
             let mut converted = vec![0; input.len()];
+            let color = Color::new("BRG", "None").unwrap();
             let repeats = if pixels < 1024 { 10000 } else { 1000 };
             for trial in 0..7 {
                 for operation in if trial % 2 == 0 {
@@ -549,7 +493,7 @@ mod tests {
                                 ));
                             }
                             1 => {
-                                black_box(pack_adalight(black_box(&input), pixels, [2, 0, 1]));
+                                black_box(pack_serial(b"Ada", black_box(&input), color, 0));
                             }
                             2 => {
                                 black_box(pack_openrgb(black_box(&input), pixels, 0));

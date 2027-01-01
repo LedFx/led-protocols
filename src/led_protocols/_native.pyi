@@ -206,6 +206,14 @@ class ArtNetEngine:
     def cleanup_error(self) -> str | None: ...
 
 def encode_adalight(frame: object, kind: int, count: int, order: str) -> bytes: ...
+def encode_awa(
+    frame: object,
+    kind: int,
+    count: int,
+    order: str,
+    white: str,
+    calibration: tuple[int, int, int, int] | None,
+) -> bytes: ...
 def encode_openrgb(frame: object, kind: int, count: int, device_id: int) -> bytes: ...
 def encode_hue(
     frame: object,

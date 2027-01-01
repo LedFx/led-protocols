@@ -1,5 +1,6 @@
 //! Native packet engine for the independent led-protocols distribution.
 pub mod artnet;
+mod awa;
 pub mod buffer;
 mod change_mask;
 pub mod color;
@@ -63,6 +64,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<hue::HueEngine>()?;
     module.add_function(wrap_pyfunction!(engine_info, module)?)?;
     module.add_function(wrap_pyfunction!(encoders::encode_adalight, module)?)?;
+    module.add_function(wrap_pyfunction!(awa::encode_awa, module)?)?;
     module.add_function(wrap_pyfunction!(encoders::encode_openrgb, module)?)?;
     module.add_function(wrap_pyfunction!(encoders::encode_hue, module)?)?;
     module.add_function(wrap_pyfunction!(encoders::encode_govee, module)?)?;
