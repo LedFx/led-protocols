@@ -49,7 +49,7 @@ fn pack(rgb: &[u8], color: Color, calibration: Option<[u8; 4]>) -> Vec<u8> {
 /// Three sums over the data, each modulo 255: of its bytes, of the first sum after
 /// each byte, and of each byte XOR its place.
 fn check_bytes(data: &[u8]) -> [u8; 3] {
-    let sums = add_bytewise(data);
+    let sums = add(data);
     // A receiver that gave up a frame may take the last byte for the A of a header.
     let placed = match (sums.placed % 255) as u8 {
         b'A' => 0xaa,
@@ -78,8 +78,66 @@ impl Sums {
     }
 }
 
+fn add(data: &[u8]) -> Sums {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: the CPU has AVX2.
+        return unsafe { add_avx2(data) };
+    }
+    add_bytewise(data)
+}
+
 fn add_bytewise(data: &[u8]) -> Sums {
     Sums::default().add_tail(0, data)
+}
+
+// In a block, a byte counts in `running` once for itself and once for each byte after it,
+// and the plain sum from before the block once for each byte of the block.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn add_avx2(data: &[u8]) -> Sums {
+    use std::arch::x86_64::*;
+    const BLOCK: usize = 32;
+    let (blocks, tail) = data.as_chunks::<BLOCK>();
+    let zero = _mm256_setzero_si256();
+    let ones = _mm256_set1_epi16(1);
+    let low_halves = _mm256_set1_epi64x(0xffff_ffff);
+    let first = _mm256_setr_epi8(
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+        25, 26, 27, 28, 29, 30, 31,
+    );
+    let weights = _mm256_sub_epi8(_mm256_set1_epi8(BLOCK as i8), first);
+    let mut place = first;
+    // Four u64 each. `before` adds up the plain sum from before every block.
+    let (mut plain, mut before, mut weighted, mut placed) = (zero, zero, zero, zero);
+    for block in blocks {
+        // SAFETY: a block has 32 bytes, and the load needs no alignment.
+        let bytes = unsafe { _mm256_loadu_si256(block.as_ptr().cast()) };
+        before = _mm256_add_epi64(before, plain);
+        plain = _mm256_add_epi64(plain, _mm256_sad_epu8(bytes, zero));
+        placed = _mm256_add_epi64(
+            placed,
+            _mm256_sad_epu8(_mm256_xor_si256(bytes, place), zero),
+        );
+        place = _mm256_add_epi8(place, _mm256_set1_epi8(BLOCK as i8));
+        // Two products are at most 255 * (32 + 31), so the i16 don't saturate.
+        let pairs = _mm256_maddubs_epi16(bytes, weights);
+        let fours = _mm256_madd_epi16(pairs, ones);
+        weighted = _mm256_add_epi64(weighted, _mm256_and_si256(fours, low_halves));
+        weighted = _mm256_add_epi64(weighted, _mm256_srli_epi64::<32>(fours));
+    }
+    let sum = |lanes: __m256i| {
+        let mut out = [0u64; 4];
+        // SAFETY: the array has 32 bytes, and the store needs no alignment.
+        unsafe { _mm256_storeu_si256(out.as_mut_ptr().cast(), lanes) };
+        out.iter().sum::<u64>()
+    };
+    Sums {
+        plain: sum(plain),
+        running: BLOCK as u64 * sum(before) + sum(weighted),
+        placed: sum(placed),
+    }
+    .add_tail(data.len() - tail.len(), tail)
 }
 
 #[cfg(test)]
@@ -105,7 +163,14 @@ mod tests {
     type Kernel = (&'static str, fn(&[u8]) -> Sums);
 
     fn kernels() -> Vec<Kernel> {
-        vec![("bytewise", add_bytewise)]
+        #[allow(unused_mut)]
+        let mut kernels: Vec<Kernel> = vec![("bytewise", add_bytewise)];
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: the CPU has AVX2.
+            kernels.push(("avx2", |data| unsafe { add_avx2(data) }));
+        }
+        kernels
     }
 
     fn assert_as_the_receiver(data: &[u8]) {

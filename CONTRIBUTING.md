@@ -207,6 +207,7 @@ of the build computer.
 | OSC levels (`osc_numeric.rs`) | AVX-512, AVX, or the compiler's loop | NEON on Linux, the compiler's loop on macOS | portable |
 | Changed LEDs of `float64` (`change_mask.rs`) | AVX2, or the compiler's loop | the compiler's loop | portable |
 | Order and white of bytes (`color.rs`) | SSSE3 | NEON for white on Linux | portable |
+| Check bytes of AWA (`awa.rs`) | AVX2 | portable | portable |
 | White of Art-Net floats (`color.rs`) | the compiler's loop | NEON on Linux | portable |
 
 "The compiler's loop" means plain Rust that was measured at least as fast there. ARMv7 uses the
