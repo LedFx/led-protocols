@@ -1,6 +1,6 @@
 """Send LED frames over E1.31, Art-Net, DDP and other LED protocols."""
 
-__version__ = "0.11.0"
+__version__ = "0.12.0"
 
 from led_protocols.artnet import ArtNetSender, SharedArtNetSender
 from led_protocols.ddp import DDPSender

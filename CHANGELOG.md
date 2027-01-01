@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.12.0](https://github.com/LedFx/led-protocols/compare/v0.11.0...v0.12.0) (2027-01-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* rename the package to led-protocols ([#97](https://github.com/LedFx/led-protocols/issues/97))
+
+### Features
+
+* rename the package to led-protocols ([#97](https://github.com/LedFx/led-protocols/issues/97)) ([bb7e750](https://github.com/LedFx/led-protocols/commit/bb7e750e4ec02b2529b8dcb3d440ee46a48eef6b))
+
 ## [0.11.0](https://github.com/LedFx/ledfx-senders/compare/v0.10.0...v0.11.0) (2026-12-31)
 
 
