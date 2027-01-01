@@ -15,7 +15,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from led_protocols import _native
-from led_protocols._validation import _hue_layout, _integer, _wrapped
+from led_protocols._validation import _color, _hue_layout, _integer, _wrapped
 from led_protocols.frames import Frame
 
 Policy = Literal["wrap", "strict", "clip"]
@@ -96,8 +96,7 @@ def _nanoleaf_frame(frame: Frame, panels: int) -> tuple[Frame, int, int]:
 
 def encode_adalight(frame: Frame, color_order: str) -> bytes:
     """Adafruit inclusive u16 count (N-1), checksum and ordered RGB."""
-    if color_order not in ("RGB", "RBG", "GRB", "GBR", "BRG", "BGR"):
-        raise ValueError("invalid RGB order")
+    _color(color_order, "None")
     data, kind, count = _rgb(frame, 65536, "wrap")
     return _native.encode_adalight(data, kind, count, color_order)
 

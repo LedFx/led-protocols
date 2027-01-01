@@ -214,9 +214,9 @@ portable code. Rare types (`float16`, `longdouble`, other integers) go through N
 portable code.
 
 Packing has faster routes too, all plain Rust: Art-Net copies groups of up to 32 channels
-with a route of its own on x86-64. Adalight with an order other than RGB and OpenRGB fill a buffer
-made in advance from 128 LEDs on, on the platforms where that was measured (x86-64 and ARM64, for
-OpenRGB without Intel macOS). Adalight in RGB is one copy. Everything else uses the plain version.
+with a route of its own on x86-64. OpenRGB fills a buffer made in advance from 128 LEDs on, on the
+platforms where that was measured (x86-64 without Intel macOS, and ARM64). Adalight uses
+`color.rs`, and one copy for RGB. Everything else uses the plain version.
 
 A new kernel needs a portable version, a test that compares the two over many lengths and
 alignments, and a benchmark. Keep it only where it is measured faster.
@@ -244,7 +244,8 @@ What was found so far:
 
 - [Whole calls on five platforms](https://github.com/LedFx/led-protocols/actions/runs/37236053291)
   are why the packing routes above are used where they are. 128 LEDs is a careful choice,
-  not the measured best. Adalight was measured in BRG, and in RGB separately.
+  not the measured best. Adalight was measured in BRG, and in RGB separately, when it still had
+  code of its own for the order.
 - With 50,000 LEDs in RGB, encoding for Adalight took about as long as LedFx's earlier NumPy
   code for `uint8`. For `float64` it reached only about 0.38 times its throughput. The old
   code checked less and did not copy the frame. This is still so.
