@@ -741,6 +741,7 @@ def threads(seconds: float, races: bool) -> None:
     failures: list[BaseException] = []
     work = shared_senders(stop) * 2
     if races:
+        gil = getattr(sys, "_is_gil_enabled", lambda: True)()
         frame = np.zeros((20000, 3), np.float64)
         buffer = bytearray(3000)
         target = DDPSender._test_sender(60000, destination=HOST, mode="discard")
@@ -748,6 +749,10 @@ def threads(seconds: float, races: bool) -> None:
 
         def write() -> None:
             while not stop.is_set():
+                if gil:
+                    # Without one this may free what is being copied, which callers must not do.
+                    frame.resize((40000, 3), refcheck=False)
+                    frame.resize((20000, 3), refcheck=False)
                 frame[:] = np.nan
                 frame[:] = 1.0
                 try:

@@ -285,7 +285,7 @@ and those of the standard library. They find some faults earlier and hide others
 The transport's targets send to loopback and to multicast groups: run them in a network namespace
 (`unshare -rn`, with `lo` up) if others are on your network.
 
-`native/fuzz/run.py` has more: threads on a Python without a GIL with AddressSanitizer or
+`native/fuzz/run.py` has more: threads, also on a Python without a GIL, with AddressSanitizer or
 ThreadSanitizer, the library's tests with AddressSanitizer or on an emulated processor, and the
 coverage of each. The targets of the kernels and of the transport run without cargo-fuzz too, over
 made-up inputs: `run.py tests targets` does that on any processor, and `run.py miri` under Miri.

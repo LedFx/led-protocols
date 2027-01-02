@@ -252,15 +252,19 @@ jobs:
       - run: uv run --no-sync python native/fuzz/run.py miri --quiet
 
   threads:
-    name: Threads without a GIL (${{ matrix.sanitizer }})
+    name: Threads (${{ matrix.python }}, ${{ matrix.sanitizer }})
     strategy:
       fail-fast: false
       matrix:
-        sanitizer: [address, thread]
+        # With a GIL they also resize a frame while another thread's send waits with it.
+        include:
+          - { python: "3.14", sanitizer: address }
+          - { python: 3.14t, sanitizer: address }
+          - { python: 3.14t, sanitizer: thread }
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      UV_PYTHON: "3.14t"
+      UV_PYTHON: ${{ matrix.python }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
