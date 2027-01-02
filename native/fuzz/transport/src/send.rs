@@ -3,7 +3,7 @@
 //! whole and in order, and what it took arrives so.
 use crate::input::Input;
 use crate::transport::{Datagram, DatagramTransport, Deadline, Destinations, Transport};
-use libc::plan::{self, Report, SEES_EVERY_SEND, Sent, Step, system};
+use libc::plan::{Report, SEES_EVERY_SEND, Sent, Step, system};
 use std::cell::RefCell;
 use std::io::{self, ErrorKind};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
@@ -48,7 +48,8 @@ struct World {
     closed: bool,
 }
 
-pub fn run(data: &[u8]) {
+/// True if the transport was connected to itself.
+pub fn run(data: &[u8]) -> bool {
     let _one = crate::one_at_a_time();
     let mut input = Input(data);
     let mut world = World::new(&mut input);
@@ -69,6 +70,7 @@ pub fn run(data: &[u8]) {
             _ => world.keep_gil(&mut input),
         }
     }
+    system().itself
 }
 
 fn listen(address: SocketAddrV4) -> io::Result<UdpSocket> {
@@ -179,11 +181,15 @@ impl World {
     }
 
     fn open_or_close_a_port(&mut self, input: &mut Input) {
-        let index = input.below(2);
+        let choice = input.byte();
+        let index = usize::from(choice % 2);
         let (address, socket) = &mut self.places[index];
         if socket.take().is_none() {
-            // Another program may have taken the port meanwhile.
+            // Another program may have taken the port meanwhile, or the transport itself.
             *socket = listen(*address).ok();
+        } else if index == 0 && choice & 0x60 == 0x20 && !self.transport.connected() {
+            // By chance Linux does it once in 28,000 times.
+            system().own = Some(*address);
         }
         self.troubled = true;
         if index == 0 {
@@ -258,10 +264,8 @@ impl World {
             .collect();
         self.plan(input);
         let wait = input.pick(&[5000, 5000, 20, 0]);
-        let fits = |packet: &Datagram<'_>| {
-            let alone = self.places.len() == 3 && self.receiver.is_some();
-            packet.bytes.len() <= 65_507 && (!alone || Some(packet.destination) == self.receiver)
-        };
+        let fits =
+            |packet: &Datagram<'_>| packet.bytes.len() <= 65_507 && self.has_socket_for(packet);
         let all = !self.troubled && !self.closed && wait == 5000 && packets.iter().all(fits);
         // No sender makes one so large. Answers that wait are dropped for it, and then the
         // next batch fails too.
@@ -280,10 +284,9 @@ impl World {
             work();
         }
         let sent = system().sent.take().unwrap();
+        let refused = system().refused;
         // What was left over is not for the next batch.
-        let old = system().old;
-        *system() = plan::System::default();
-        system().old = old;
+        system().forget_plans();
 
         if all {
             let count = packets.len();
@@ -293,7 +296,13 @@ impl World {
             );
         }
         if SEES_EVERY_SEND {
-            self.check(&packets, &result, &sent);
+            self.check(&packets, &result, &sent, refused);
+            if system().itself {
+                let own = sent.iter().filter(|sent| sent.to.is_none() && !sent.lost);
+                self.answers.extend(own.map(|sent| sent.bytes.clone()));
+                // Its buffer may have no room for all of them.
+                self.dropped = true;
+            }
             let arrives = |place| {
                 let here = move |(sent, packet): &(&Sent, &Datagram)| {
                     !sent.lost && packet.destination == place
@@ -316,10 +325,40 @@ impl World {
         }
     }
 
+    /// A transport for one receiver alone sends to nobody else.
+    fn has_socket_for(&self, packet: &Datagram<'_>) -> bool {
+        let alone = self.places.len() == 3 && self.receiver.is_some();
+        !alone || Some(packet.destination) == self.receiver
+    }
+
     /// The system was given what the transport says.
-    fn check(&self, packets: &[Datagram<'_>], result: &io::Result<usize>, sent: &[Sent]) {
+    fn check(
+        &self,
+        packets: &[Datagram<'_>],
+        result: &io::Result<usize>,
+        sent: &[Sent],
+        refused: Option<i32>,
+    ) {
         match result {
-            Ok(count) => assert_eq!(sent.len(), *count, "another count than was sent"),
+            Ok(count) => {
+                assert_eq!(sent.len(), *count, "another count than was sent");
+                // Time that is over ends nothing by itself.
+                if let Some(next) = packets.get(*count) {
+                    let refused = refused.is_some() || !self.has_socket_for(next);
+                    assert!(refused, "gave up without a refusal");
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::TimedOut => {
+                // EINTR or EAGAIN. On the connected socket any error may be about an earlier
+                // datagram, and then the next one is tried again.
+                let again = match refused {
+                    Some(4 | 11) => true,
+                    Some(number) => number > 0 && Some(packets[0].destination) == self.receiver,
+                    None => false,
+                };
+                assert!(again, "{refused:?} is no lack of time");
+                assert!(sent.is_empty());
+            }
             Err(error) if self.closed => {
                 assert_eq!(error.kind(), ErrorKind::NotConnected);
                 assert!(sent.is_empty());
@@ -403,9 +442,7 @@ impl World {
         let result = self
             .transport
             .receive(&mut |datagram| read.push(datagram.to_vec()));
-        let old = system().old;
-        *system() = plan::System::default();
-        system().old = old;
+        system().forget_plans();
         let mut answers = std::mem::take(&mut self.answers);
         // Windows gives no part of a datagram that is too large.
         answers.retain(|answer| !cfg!(windows) || answer.len() <= LARGEST_ANSWER);
@@ -420,8 +457,9 @@ impl World {
                 "an answer that nobody gave"
             );
         }
-        // A report of the last batch comes before any is read.
-        if result.is_err() {
+        // A report of the last batch comes before any is read, and of its own datagrams there
+        // may be more than it reads at once.
+        if result.is_err() || system().itself {
             self.answers = left.cloned().collect();
         }
         if result.is_ok() && !self.dropped && !self.closed && SEES_EVERY_SEND {
