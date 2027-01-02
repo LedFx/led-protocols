@@ -42,9 +42,13 @@ for that, `send` drops the frame and returns `False`. So a light that falls behi
 newest frame instead of a queue of old ones, and one that never answers gets two frames a
 second. The dark picture of `close(blackout=True)` doesn't wait.
 
-LIFX warns of "excessive message rates" and gives no number. It advises an acknowledgement for each
-message that changes the light. This pace, with one for each frame, is that of
+LIFX once advised [at most 20 messages a second](https://github.com/LIFX/lifx-protocol-docs/blob/3de97af19703d49a97246267f08dbfd143118db0/README.md#limits)
+to a device. Its newer description warns of "excessive message rates" without a number, and advises an
+acknowledgement for each message that changes the light. Our pace, with one for each frame, is that of
 [lifx-async](https://github.com/Djelibeybi/lifx-async/tree/d54f7b427e3831eb34cdf9d2b950f7e03b66fc79).
+A light that acknowledges at once can get more than 20 messages a second. If you want to keep to 20,
+send fewer frames: a strip of more than 82 zones takes several messages for each, and so does a
+chain of tiles.
 
 If the last frame of your program is a dropped one, the light goes on showing an older one. Call
 `service()` then: it sends the newest frame once the light has answered, or once its answer is a
@@ -69,11 +73,26 @@ has its port, which LIFX says is usually 56700 but need not be. Whether a light 
 messages is in the maker's list of products: a strip needs "extended linear zones", a tile
 "matrix zones".
 
+## What is not known
+
+These need a real light. If you have one, please
+[tell us](https://github.com/LedFx/led-protocols/issues) which model it is, its firmware, and what
+you saw.
+
+- **How many messages a second it stands.** The advice of 20 is older than strips with extended
+  zones and than tiles.
+- **Whether a strip of more than 82 zones shows a frame in parts.** Each message applies at once, as
+  lifx-async sends it. LIFX also has a value `NO_APPLY`, with which all zones could change together
+  at the last message. We don't use it: if the last message got lost, the strip would show nothing of
+  the frame, and nobody has told us that the parts can be seen.
+
 ## Sources
 
 - LIFX's [description of the LAN protocol](https://lan.developer.lifx.com/docs/introduction), which
   has no version, as it was on 2 January 2027: the header and its reserved numbers, acknowledgements,
   the three messages, and colors.
+- LIFX's [older description](https://github.com/LIFX/lifx-protocol-docs/blob/3de97af19703d49a97246267f08dbfd143118db0/README.md#limits),
+  last changed in August 2015: 20 messages a second. The newer one leaves that out.
 - LIFX's [list of messages](https://github.com/LIFX/public-protocol/blob/9289015784bd338a546ce4fe67daa1df0b2abfcd/protocol.yml):
   the fields and their sizes.
 - [lifx-async](https://github.com/Djelibeybi/lifx-async/tree/d54f7b427e3831eb34cdf9d2b950f7e03b66fc79)
