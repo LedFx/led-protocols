@@ -46,7 +46,10 @@ def host() -> str:
 
 
 def symbolizer() -> str:
-    """What gives a sanitizer's report its functions and lines. Rust's tools don't have it."""
+    """What gives a sanitizer's report its functions and lines. Rust's tools don't have it.
+    Windows has its own, and a path with a colon can't stand in the sanitizer's options."""
+    if os.name == "nt":
+        return ""
     versions = sorted(
         Path("/usr/lib").glob("llvm-*/bin/llvm-symbolizer"),
         key=lambda path: float(path.parts[3].removeprefix("llvm-")),
