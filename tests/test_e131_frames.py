@@ -146,14 +146,15 @@ def test_released_view() -> None:
 
 def test_a_sender_keeps_no_part_of_the_callers_frame() -> None:
     sender = make_sender(171)
-    for dtype in (np.uint8, np.float32, np.float64):
-        frame = np.full(513, 12, dtype=dtype)
+    for level, dtype in enumerate((np.uint8, np.float32, np.float64), 1):
+        frame = np.full(513, level, dtype=dtype)
         sender.send(frame)
         frame[:] = 99
         sender._engine.send()
-    assert (
-        pictures(sender) == [[b"\x0c" * 510 + bytes(2), b"\x0c" * 3 + bytes(509)]] * 6
-    )
+    assert pictures(sender) == [
+        [bytes([level] * 510) + bytes(2), bytes([level] * 3) + bytes(509)]
+        for level in (1, 1, 2, 2, 3, 3)
+    ]
 
 
 def test_common_inputs_pass_through() -> None:

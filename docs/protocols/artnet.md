@@ -70,7 +70,7 @@ they become bytes, and what is outside 0 to 255
 ## Keeping the light awake
 
 A node may let go of the lights if it hears nothing for a while, and a packet can get lost.
-`service_interval` is 0.8 seconds: call `service()` that often, and
+`service_interval` is 1 second: call `service()` that often, and
 [the last picture goes out again](../senders.md#a-picture-that-stands-still), with its ArtSync. The
 specification repeats a picture about every 4 seconds, and recommends 0.8 to 1 second.
 

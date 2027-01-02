@@ -27,7 +27,8 @@ use std::{
 
 /// Where the levels begin in an ArtDmx packet.
 const LEVELS: usize = 18;
-/// A picture that stands still is repeated this often, as the specification recommends.
+/// A picture that stands still is repeated after 0.8 to 1.0 s, as the specification
+/// recommends.
 const REFRESH: Duration = Duration::from_millis(800);
 
 /// A packet of a universe without levels. It has at least two channels, and with `even`

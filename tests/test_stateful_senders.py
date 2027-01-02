@@ -576,10 +576,10 @@ def test_service_sends_every_led_where_a_frame_has_only_changes() -> None:
     sender = realtime("WARLS")
     send_at(sender, bytes(6), 0)
     send_at(sender, bytes([0, 0, 0, 7, 8, 9]), 0.5)
-    CLOCK.now = 1.474
+    CLOCK.now = 1.279
     sender.service()
     assert len(sender._engine.captures()) == 2
-    CLOCK.now = 1.475
+    CLOCK.now = 1.281
     sender.service()
     assert sender._engine.captures()[-1][0] == bytes([1, 2, 0, 0, 0, 0, 1, 7, 8, 9])
     # As after a frame: the next repeat is an interval later.

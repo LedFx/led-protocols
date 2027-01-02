@@ -119,7 +119,8 @@ class _SharedSender(_Output):
     def send(self) -> bool:
         """Send one picture of all lights. One without a new frame shows its last.
 
-        False if no light has had a frame yet. Raises what Sender.send() raises.
+        False if no light has had a frame yet, and in sACN also if the picture was left
+        out as unchanged. Raises what Sender.send() raises.
         """
         return self._engine.send()
 

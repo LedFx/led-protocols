@@ -37,6 +37,8 @@ with SharedE131Sender.multicast(source_name="example") as sender:
 - `service`, `service_interval`, `connect` and `close` work [as with every sender](senders.md).
   `service` repeats the picture that `send` sent last. Only if that could not go out, it sends the
   next one, with what was filled in since.
+- In sACN `send` [leaves out a picture that doesn't change](protocols/e131.md#how-often), and returns
+  `False` then.
 - A light writes only into its own channels. `add` raises `ChannelsTaken` if another light
   has some of them. The error has the `universe`, the other light's channels there (`first`
   to `last`, counted from 1) and its `layout`.

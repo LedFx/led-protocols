@@ -44,7 +44,8 @@ with DDPSender("192.0.2.10", 100) as light:
         light.service()
 ```
 
-It sends the newest frame that you gave to `send`, and only if none went out for that long. If that
+It sends the newest frame that you gave to `send`, and only if none went out for four fifths of
+`service_interval`: so a call that comes a little early is not in vain. If that
 frame could not go out, because `send` raised an `OSError`, `service` tries again at once. A frame
 that `send` refused with a `ValueError` doesn't count. Before the first frame and after `close()`
 `service` does nothing. It raises [the errors of `send`](errors.md).

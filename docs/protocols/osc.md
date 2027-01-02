@@ -45,7 +45,7 @@ when the frame was left out as unchanged.
 
 If your program has no new frame, call [`service()`](../senders.md#a-picture-that-stands-still)
 every `service_interval` seconds, which is `keepalive_interval`. It sends what an equal frame would
-send.
+send, and does so after four fifths of that time already, as a call can come a little early.
 
 The first frame is always sent. After a `send` that failed, every frame counts as new.
 Frames are compared by their original values: 7.2 after 7.1 is a change, although both are sent

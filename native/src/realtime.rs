@@ -1,6 +1,6 @@
 //! Stateful OSC and WLED realtime submission over the shared deadline transport.
 use crate::{
-    clock::{Clock, python_clock},
+    clock::{Clock, due_after, python_clock},
     color::{Color, White},
     destination::SocketDestination,
     input::Input,
@@ -255,7 +255,8 @@ impl<T: DatagramTransport> State<T> {
 
     /// Send the newest picture if that is due: at once if it has not gone out yet.
     fn service(&mut self, now: Instant) -> io::Result<bool> {
-        let due = !self.sent || self.interval_over(self.last, now);
+        let over = |interval| self.last.is_none_or(|t| now - t >= due_after(interval));
+        let due = !self.sent || self.interval.is_some_and(over);
         if !self.given || self.output.closed || !due {
             return Ok(false);
         }

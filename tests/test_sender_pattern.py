@@ -167,7 +167,7 @@ def test_service_repeats_the_newest_picture_when_it_is_due(
         light.service()
         assert len(pictures(light)) == 2
         return
-    clock.now += interval - 0.01
+    clock.now += interval * 0.8 - 0.01
     light.service()
     assert len(pictures(light)) == 2
     clock.now += 0.02
@@ -180,6 +180,18 @@ def test_service_repeats_the_newest_picture_when_it_is_due(
     if name in SEQUENCE:
         first, *others = [packet[SEQUENCE[name]] for packet in picture_packets(light)]
         assert others == [first + 1, first + 2, first + 3]
+
+
+def test_a_call_once_in_an_interval_never_comes_too_early(
+    light: Sender, clock: Clock
+) -> None:
+    light.send(FRAME)
+    for calls in range(1, 6):
+        # A timer is never exact.
+        clock.now += (light.service_interval or 1) * (0.97 if calls % 2 else 1.03)
+        light.service()
+        repeats = calls if light.service_interval else 0
+        assert len(pictures(light)) == 1 + repeats
 
 
 def test_a_frame_puts_the_service_off(light: Sender, clock: Clock) -> None:

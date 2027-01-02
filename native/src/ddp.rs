@@ -1,6 +1,6 @@
 //! Whole-frame DDP/OPC engine sharing owned banks and deadline UDP transport.
 use crate::buffer::{Banks, Levels};
-use crate::clock::{Clock, python_clock};
+use crate::clock::{Clock, due_after, python_clock};
 use crate::color::{Color, White};
 use crate::destination::SocketDestination;
 use crate::input::Input;
@@ -97,7 +97,9 @@ impl<T: DatagramTransport> State<T> {
     /// Send the newest picture if that is due: at once if it has not gone out yet.
     fn service(&mut self) -> io::Result<bool> {
         let repeat = match (self.last, self.service_interval) {
-            (Some(last), Some(interval)) => self.clock.at(Instant::now()) - last >= interval,
+            (Some(last), Some(interval)) => {
+                self.clock.at(Instant::now()) - last >= due_after(interval)
+            }
             _ => false,
         };
         if self.output.closed || !(self.unsent || repeat) {

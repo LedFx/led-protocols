@@ -146,7 +146,13 @@ streams.
 | `close(False)` | `close()` |
 | `close()` | `close(blackout=True)` |
 | `channel_count` | `pixel_count`, LEDs, and `layout` |
-| a service for Art-Net of your own | `service()`, every 0.8 seconds |
+| a service for Art-Net of your own | `service()`, once a second |
 
 In 0.12 `service()` of sACN repeated the last frame that went out. Now it sends the newest, also if
 that one failed.
+
+sACN follows ANSI E1.31-2025 in two more points:
+
+- [The same picture goes out three times](protocols/e131.md#how-often), and then about once a second.
+  `send` returns `False` for a frame that it left out. In 0.12 every frame went out.
+- The announcement of the universes names the `sync_universe` too.

@@ -68,6 +68,7 @@ Sender = (
 )
 # These answer with a bool of their own.
 WITH_AN_ANSWER = (
+    E131Sender,
     LifxSender,
     OSCSender,
     UDPRealtimeSender,
