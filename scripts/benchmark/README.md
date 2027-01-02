@@ -67,6 +67,14 @@ The tables leave a case out, and say why, when its sender reported an error or c
 packets were lost without `netem`, or when its rounds differ by more than 5 %. Measure such a case
 again with `--into`.
 
+On an AMD Zen 3 processor the tight loop has two speeds for some senders, up to a fifth apart (Ryzen 7
+5800X, Linux 6.12.124, 2 January 2027). The kernel copies a packet with one instruction, `rep movsb`.
+That one is slow when the packet of the program and the buffer of the kernel start at nearly the same
+place in their pages of 4 KiB, and the packet begins at bytes 13 to 43 of a cache line. The
+kernel keeps using one buffer, also for the next process, so a whole round can be slow or
+fast. It hits each sender with other buffers, so no setting is fair to all. Such a case is left out like
+any other.
+
 ## What it needs
 
 The first run downloads the sources of QLC+, OLA and openpixelcontrol at the commits in
