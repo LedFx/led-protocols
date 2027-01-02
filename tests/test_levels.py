@@ -121,24 +121,14 @@ SENDERS = {
     "opc": lambda: captured(lambda: OPCSender("127.0.0.1", 2)),
     "realtime": lambda: realtime("DRGB"),
     "realtime_changes": lambda: realtime("WARLS"),
-    "nanoleaf": lambda: NanoleafSender._test_sender(
-        destination="127.0.0.1", port=60222, version=2, panel_ids=(1, 2), mode="capture"
+    "nanoleaf": lambda: captured(lambda: NanoleafSender("127.0.0.1", (1, 2))),
+    "twinkly": lambda: captured(
+        lambda: TwinklySender("127.0.0.1", 2, token=bytes(8), source_pixels=(1, 0))
     ),
-    "twinkly": lambda: TwinklySender._test_sender(
-        version=3,
-        token=bytes(8),
-        pixel_count=2,
-        source_pixels=(1, 0),
-        channel_order=(0, 1, 2),
+    "lifx": lambda: captured(
+        lambda: LifxSender("127.0.0.1", 2, serial=bytes(6), source=2)
     ),
-    "lifx": lambda: LifxSender._test_sender(
-        serial=bytes(6),
-        source=2,
-        tile_size=None,
-        pixel_count=2,
-        source_pixels=(0, 1),
-    ),
-    "wiz": lambda: WizSender._test_sender(run_widths=(1, 1)),
+    "wiz": lambda: captured(lambda: WizSender("127.0.0.1", run_widths=(1, 1))),
 }
 
 

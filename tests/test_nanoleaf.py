@@ -5,21 +5,13 @@ from ipaddress import IPv4Address
 
 import numpy as np
 import pytest
-from busy_engine import assert_waits_without_the_gil
+from colors import captured
 
 from led_protocols import NanoleafSender
 
 
-def sender(
-    version: int,
-    ids: tuple[int, ...],
-    mode: str = "capture",
-    port: int = 60222,
-    destination: str | IPv4Address = "127.0.0.1",
-) -> NanoleafSender:
-    return NanoleafSender._test_sender(
-        destination=destination, port=port, version=version, panel_ids=ids, mode=mode
-    )
+def sender(version: int, ids: tuple[int, ...]) -> NanoleafSender:
+    return captured(lambda: NanoleafSender("127.0.0.1", ids, version=version))
 
 
 @pytest.mark.parametrize(
@@ -67,8 +59,23 @@ def test_clipping_avoids_platform_dependent_int_overflow() -> None:
 def test_invalid_metadata_rejected_before_transport(
     version: int, ids: tuple[int, ...]
 ) -> None:
-    with pytest.raises((ValueError, OverflowError)):
+    with pytest.raises(ValueError):
         sender(version, ids)
+    with pytest.raises(TypeError):
+        sender(version, list(ids))  # type: ignore[arg-type]
+
+
+def test_a_sender_is_for_a_canvas_or_newer_unless_told() -> None:
+    light = captured(lambda: NanoleafSender("192.0.2.10", (300, 7)))
+    light.send(bytes([1, 2, 3, 4, 5, 6]))
+    packet = bytes.fromhex("0002 012c 010203 000000 0007 040506 000000")
+    assert light._engine.captures() == [(packet, "192.0.2.10:60222")]
+
+
+@pytest.mark.parametrize("version", [0, 3, True, "2"])
+def test_there_are_two_versions(version: object) -> None:
+    with pytest.raises((TypeError, ValueError), match="version must be"):
+        NanoleafSender("192.0.2.10", (1,), version=version)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -88,13 +95,8 @@ def test_actual_loopback_delivery_and_close(destination: str | IPv4Address) -> N
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
         receiver.bind(("127.0.0.1", 0))
         receiver.settimeout(1)
-        s = sender(
-            1,
-            (42,),
-            mode="socket",
-            port=receiver.getsockname()[1],
-            destination=destination,
-        )
+        port = receiver.getsockname()[1]
+        s = NanoleafSender(destination, (42,), port=port, version=1)
         s.send(np.array([[1, 2, 3]], dtype=np.uint8))
         assert receiver.recv(128) == bytes.fromhex("012a010102030001")
         s.close()
@@ -115,19 +117,6 @@ def test_rare_clamp_truncates_in_original_precision(dtype: type[np.floating]) ->
     s.close()
 
 
-@pytest.mark.parametrize("operation", ["send", "close"])
-def test_contended_calls_release_gil(operation: str) -> None:
-    s = sender(1, (7,))
-    try:
-        assert_waits_without_the_gil(
-            s._engine._test_hold_lock,
-            lambda: s.send(bytes(3)) if operation == "send" else s.close(),
-        )
-        assert s.closed == (operation == "close")
-    finally:
-        s.close()
-
-
 @pytest.mark.parametrize("failure", ["size", "numeric", "closed"])
 def test_reentrant_exporter_cleanup(failure: str) -> None:
     import subprocess
@@ -139,8 +128,9 @@ def test_reentrant_exporter_cleanup(failure: str) -> None:
 import sys
 from array import array
 from led_protocols import NanoleafSender
+from led_protocols._sender import Wire,_on_wire
 failure=sys.argv[1]
-sender=NanoleafSender._test_sender(destination="127.0.0.1",port=60222,version=1,panel_ids=(7,),mode="capture")
+with _on_wire(Wire(mode="capture")):sender=NanoleafSender("127.0.0.1",(7,))
 events=[]
 if failure=='closed':sender.close()
 class Exporter:

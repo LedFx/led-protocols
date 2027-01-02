@@ -13,9 +13,8 @@ One color for the whole lamp:
 ```python
 from led_protocols import WizSender
 
-lamp = WizSender(destination="192.0.2.10")
-lamp.send(bytes([255, 100, 0]))  # one pixel: the color of the whole lamp
-lamp.close()
+with WizSender("192.0.2.10") as lamp:
+    lamp.send(bytes([255, 100, 0]))  # one pixel: the color of the whole lamp
 ```
 
 A strip or lamp with segments shows up to 12 runs of color. `run_widths` has how many
@@ -28,14 +27,16 @@ segments = 18
 runs = min(12, segments)
 widths = tuple((i + 1) * segments // runs - i * segments // runs for i in range(runs))
 
-strip = WizSender(destination="192.0.2.11", run_widths=widths)
-strip.send(bytes(runs * 3))
-strip.close()
+with WizSender("192.0.2.11", run_widths=widths) as strip:
+    strip.send(bytes(runs * 3))
 ```
+
+It is used [like every sender](../senders.md), but takes no number of LEDs: that is 1, or the
+number of runs.
 
 | Argument | Default | |
 | --- | --- | --- |
-| `destination` | | The lamp: a host name, an IPv4 address or an `IPv4Address`. |
+| `host` | | The lamp: a host name, an IPv4 address or an `IPv4Address`. |
 | `port` | 38899 | |
 | `run_widths` | `None` | A tuple of 1 to 12 widths, each 1 to 255, or `None` for one color. Segments after the last run stay dark. |
 | `scene_id` | 258 | The custom mode that [runs](#before-the-first-frame) are sent as, 256 to 65535. |
@@ -65,7 +66,8 @@ falls behind or stops answering, set `frames_per_second` to 10.
 `send` returns whether something went out. A frame that comes too soon is dropped. A frame
 that shows the same as the last one goes out once a second, because messages get lost and
 the sender doesn't wait for the lamp's answer. So keep calling `send`, also for a picture that
-stands still.
+stands still, or call `service()` every second, which is `service_interval`. It repeats the last
+frame that went out. If your program stops after a frame that came too soon, send that one again.
 
 WiZ publishes no description of this protocol. Everything here comes from people who
 looked at their own lamps. What was seen on which lamp, and what is only reported, is in
@@ -99,6 +101,9 @@ measured what that does over months.
 Runs of segments need neither: brightness 0 makes a run dark while the lamp stays on
 ([seen on a floor light, firmware 1.38.0][segments]). The sender never switches such a lamp
 off.
+
+`close(blackout=True)` sends such a black frame, so without `off_for_black` a lamp with one color
+may go on glowing.
 
 ## Before the first frame
 
@@ -149,7 +154,7 @@ There are two ways out, both in the WiZ app:
 from led_protocols import WizSender
 
 key = bytes.fromhex("00" * 16)  # in place of the zeros, your home's udp_signing_key
-lamp = WizSender(destination="192.0.2.10", key=key)
+lamp = WizSender("192.0.2.10", key=key)
 lamp.send(bytes([255, 100, 0]))
 lamp.close()
 ```

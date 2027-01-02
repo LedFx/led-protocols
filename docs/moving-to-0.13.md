@@ -49,3 +49,40 @@ A call in the old way raises `TypeError`. Be careful with the count, which was t
 A DDP frame is now whole LEDs. The new `with`, `service()`, `close(blackout=True)` and
 `white_mode="given"` are on the [page on senders](senders.md) and the
 [page on DDP](protocols/ddp.md#white-leds).
+
+## LIFX, Nanoleaf and Twinkly
+
+```python
+from led_protocols import LifxSender, NanoleafSender, TwinklySender
+
+# 0.12: NanoleafSender(destination="192.0.2.10", port=60222, version=2, panel_ids=(101, 102))
+panels = NanoleafSender("192.0.2.10", (101, 102))
+
+# 0.12: TwinklySender(destination="192.0.2.10", version=3, token=token, pixel_count=250,
+#                     source_pixels=tuple(range(250)), channel_order=(3, 0, 1, 2))
+string = TwinklySender("192.0.2.10", 250, token=bytes(8), led_profile="RGBW")
+
+# 0.12: LifxSender(destination="192.0.2.10", serial=serial, source=1234, tile_size=None,
+#                  pixel_count=82, source_pixels=tuple(range(82)))
+strip = LifxSender("192.0.2.10", 82, serial=bytes(6))
+
+for light, channels in ((panels, 3), (string, 4), (strip, 3)):
+    light.send(bytes(light.pixel_count * channels))
+    light.close()
+```
+
+| 0.12 | 0.13 |
+| --- | --- |
+| `destination=` | `host`, the first argument |
+| `NanoleafSender(panel_ids=...)` | the second argument |
+| `pixel_count=` of `TwinklySender` and `LifxSender` | the second argument |
+| `channel_order=(0, 1, 2)` | `led_profile="RGB"`, the default |
+| `channel_order=(3, 0, 1, 2)` | `led_profile="RGBW"`. Other orders are gone: no light is known to have one. |
+| `source_pixels=tuple(range(...))` | leave it out |
+| `tile_size=None` | leave it out |
+| `source=` a number chosen at random | leave it out |
+| `send` of `NanoleafSender` and `TwinklySender` gave nothing | it gives `True` |
+
+New defaults: Nanoleaf's `port` 60222 and `version` 2, Twinkly's `version` 3. They are
+[not right for older Light Panels](protocols/nanoleaf.md) and
+[for older Twinklys](protocols/twinkly.md#versions).

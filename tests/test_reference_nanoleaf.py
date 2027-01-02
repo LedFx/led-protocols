@@ -1,7 +1,7 @@
 """What Nanoleaf panels show, read after their maker's document."""
 
 import pytest
-from colors import DTYPES, frame_of, sent, shown
+from colors import DTYPES, captured, frame_of, sent, shown
 from reference.nanoleaf.simulator import NanoleafPanels
 
 from led_protocols import NanoleafSender
@@ -9,13 +9,7 @@ from led_protocols.encoders import encode_nanoleaf_anim_data
 
 
 def nanoleaf(version: int, panel_ids: tuple[int, ...]) -> NanoleafSender:
-    return NanoleafSender._test_sender(
-        destination="127.0.0.1",
-        port=60222,
-        version=version,
-        panel_ids=panel_ids,
-        mode="capture",
-    )
+    return captured(lambda: NanoleafSender("127.0.0.1", panel_ids, version=version))
 
 
 @pytest.mark.parametrize("dtype", DTYPES)

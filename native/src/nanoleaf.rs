@@ -4,7 +4,7 @@ use crate::{
     destination::SocketDestination,
     input::Input,
     output::{Output, lock},
-    transport::{DatagramTransport, Transport, TransportInfo, send_error},
+    transport::{DatagramTransport, Transport, TransportInfo, os_error, send_error},
 };
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::{io, sync::Mutex};
@@ -61,6 +61,15 @@ impl<T: DatagramTransport> State<T> {
         self.banks.commit();
         Ok(())
     }
+
+    fn close(&mut self, blackout: bool) {
+        if blackout && !self.output.closed {
+            self.banks.darken();
+            // The panels may be off already. The counters have the error.
+            let _ = self.output.send_frame(&self.banks.staging);
+        }
+        self.output.close();
+    }
 }
 
 #[pyclass]
@@ -84,15 +93,19 @@ impl NanoleafEngine {
 #[pymethods]
 impl NanoleafEngine {
     #[new]
-    #[pyo3(signature=(destination, version, ids, mode="socket"))]
+    #[pyo3(signature=(destination, version, ids, mode="socket", backend="batched", batch_size=64, override_destination=None))]
     fn new(
         destination: SocketDestination,
         version: u8,
         ids: Vec<u16>,
         mode: &str,
+        backend: &str,
+        batch_size: usize,
+        override_destination: Option<SocketDestination>,
     ) -> PyResult<Self> {
         let banks = banks(version, &ids).map_err(PyValueError::new_err)?;
-        let output = Output::open(destination.receiver(None)?, mode, "portable", 1)?;
+        let receiver = destination.receiver(override_destination)?;
+        let output = Output::open(receiver, mode, backend, batch_size)?;
         Ok(Self {
             inner: Mutex::new(State { banks, output }),
             channels: ids.len() * 3,
@@ -108,10 +121,23 @@ impl NanoleafEngine {
     fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<()> {
         self.send_input(py, Input::new(frame)?)
     }
-    fn close(&self, py: Python<'_>) -> PyResult<()> {
+    fn connect(&self, py: Python<'_>) -> PyResult<()> {
         let output = &mut lock(py, &self.inner)?.output;
-        py.detach(|| output.close());
+        output.check_open()?;
+        py.detach(|| output.transport.connect()).map_err(os_error)
+    }
+    /// The panels keep a picture without being told again.
+    fn service(&self, py: Python<'_>) -> PyResult<bool> {
+        lock(py, &self.inner).and(Ok(false))
+    }
+    fn close(&self, py: Python<'_>, blackout: bool) -> PyResult<()> {
+        let state = &mut *lock(py, &self.inner)?;
+        py.detach(|| state.close(blackout));
         Ok(())
+    }
+    #[getter]
+    fn connected(&self, py: Python<'_>) -> PyResult<bool> {
+        Ok(lock(py, &self.inner)?.output.connected())
     }
     #[getter]
     fn closed(&self, py: Python<'_>) -> PyResult<bool> {

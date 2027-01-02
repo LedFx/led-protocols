@@ -64,31 +64,18 @@ UDP_SENDERS: dict[str, Constructor] = {
         timeout=1,
         minimise_traffic=True,
     ),
-    "nanoleaf": lambda destination: NanoleafSender(
-        destination=destination,  # type: ignore[arg-type]
-        port=60222,
-        version=1,
-        panel_ids=(7,),
-    ),
+    "nanoleaf": lambda destination: NanoleafSender(destination, (7,)),  # type: ignore[arg-type]
     "lifx": lambda destination: LifxSender(
-        destination=destination,  # type: ignore[arg-type]
+        destination,  # type: ignore[arg-type]
+        1,
         serial=bytes(6),
-        source=2,
-        tile_size=None,
-        pixel_count=1,
-        source_pixels=(0,),
     ),
     "twinkly": lambda destination: TwinklySender(
-        destination=destination,  # type: ignore[arg-type]
-        version=3,
+        destination,  # type: ignore[arg-type]
+        1,
         token=bytes(8),
-        pixel_count=1,
-        source_pixels=(0,),
-        channel_order=(0, 1, 2),
     ),
-    "wiz": lambda destination: WizSender(
-        destination=destination,  # type: ignore[arg-type]
-    ),
+    "wiz": lambda destination: WizSender(destination),  # type: ignore[arg-type]
     "yeelight": lambda destination: YeelightSender(
         destination=destination,  # type: ignore[arg-type]
         method="set_scene",
@@ -137,7 +124,7 @@ NATIVE_ENGINES: dict[str, Constructor] = {
         2,
         None,
         1,
-        (0,),
+        None,
         "capture",
     ),
     "TwinklyEngine": lambda destination: _native.TwinklyEngine(
@@ -145,8 +132,8 @@ NATIVE_ENGINES: dict[str, Constructor] = {
         3,
         bytes(8),
         1,
-        (0,),
-        (0, 1, 2),
+        None,
+        3,
         "capture",
     ),
     "WizEngine": lambda destination: _native.WizEngine(

@@ -120,13 +120,11 @@ def realtime(mode: str, minimise: bool) -> UDPRealtimeSender:
     )
 
 
-def twinkly(source_pixels: tuple[int, ...], order: tuple[int, ...]) -> TwinklySender:
-    return TwinklySender._test_sender(
-        version=3,
-        token=bytes(8),
-        pixel_count=LEDS,
-        source_pixels=source_pixels,
-        channel_order=order,
+def twinkly(source_pixels: tuple[int, ...] | None = None) -> TwinklySender:
+    return captured(
+        lambda: TwinklySender(
+            "127.0.0.1", LEDS, token=bytes(8), source_pixels=source_pixels
+        )
     )
 
 
@@ -152,23 +150,15 @@ MAKERS: dict[str, Callable[[], Sender]] = {
     "realtime": lambda: realtime("DRGB", minimise=False),
     "realtime_minimised": lambda: realtime("DRGB", minimise=True),
     "realtime_changes": lambda: realtime("WARLS", minimise=False),
-    "nanoleaf": lambda: NanoleafSender._test_sender(
-        destination="127.0.0.1",
-        port=60222,
-        version=2,
-        panel_ids=tuple(range(LEDS)),
-        mode="capture",
+    "nanoleaf": lambda: captured(
+        lambda: NanoleafSender("127.0.0.1", tuple(range(LEDS)))
     ),
-    "twinkly": lambda: twinkly(tuple(range(LEDS)), (0, 1, 2)),
-    "twinkly_moved": lambda: twinkly((5, 4, 3, 2, 1, 0), (1, 0, 2)),
-    "lifx": lambda: LifxSender._test_sender(
-        serial=bytes(6),
-        source=2,
-        tile_size=None,
-        pixel_count=LEDS,
-        source_pixels=tuple(range(LEDS)),
+    "twinkly": twinkly,
+    "twinkly_moved": lambda: twinkly((5, 4, 3, 2, 1, 0)),
+    "lifx": lambda: captured(
+        lambda: LifxSender("127.0.0.1", LEDS, serial=bytes(6), source=2)
     ),
-    "wiz": lambda: WizSender._test_sender(run_widths=(1,) * LEDS),
+    "wiz": lambda: captured(lambda: WizSender("127.0.0.1", run_widths=(1,) * LEDS)),
     "dmx_usb_pro": DmxUsbProLight,
 }
 REFUSALS = (TypeError, ValueError, OverflowError, RuntimeError, BufferError)

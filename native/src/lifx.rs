@@ -1,11 +1,12 @@
 //! Frames for LIFX strips and tiles over UDP, paced by the light's acknowledgements.
 //! Finding the light, its power and its layout stay outside.
 use crate::{
+    clock::{Clock, python_clock},
     destination::SocketDestination,
     encoders::{Channels, SendError},
     input::Input,
     output::{Output, lock},
-    transport::{DatagramTransport, Transport},
+    transport::{DatagramTransport, Transport, os_error},
 };
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::{
@@ -207,6 +208,16 @@ impl Packets {
         }
     }
 
+    fn darken(&mut self) {
+        for (packet, leds) in self.bytes.iter_mut().zip(&self.leds) {
+            if !leds.is_empty() {
+                for led in packet[self.colors_at..].as_chunks_mut::<COLOR_BYTES>().0 {
+                    *led = color([0; 3]);
+                }
+            }
+        }
+    }
+
     /// Number the packets on from `next`. Returns the acknowledged one's number.
     fn number(&mut self, next: &mut u8) -> u8 {
         for packet in &mut self.bytes {
@@ -266,6 +277,7 @@ struct State<T: DatagramTransport> {
     next_sequence: u8,
     channels: Channels,
     output: Output<T>,
+    clock: Clock,
 }
 impl<T: DatagramTransport> State<T> {
     /// Send the snapshot in `channels`, or drop it and return false if the light
@@ -291,6 +303,17 @@ impl<T: DatagramTransport> State<T> {
         self.in_flight.add(acknowledged, now);
         Ok(true)
     }
+
+    /// The dark picture goes out also to a light that is behind.
+    fn close(&mut self, blackout: bool) {
+        if blackout && !self.output.closed {
+            self.packets.darken();
+            self.packets.number(&mut self.next_sequence);
+            // The light may be off already. The counters have the error.
+            let _ = self.output.send_frame(&self.packets.bytes);
+        }
+        self.output.close();
+    }
 }
 
 #[pyclass]
@@ -305,7 +328,7 @@ impl LifxEngine {
             state.output.check_open()?;
             state.channels.snapshot(py, &input, kind, self.channels)?;
             let state = &mut *state;
-            py.detach(|| state.send(Instant::now()))
+            py.detach(|| state.send(state.clock.at(Instant::now())))
         };
         drop(input);
         Ok(result?)
@@ -314,25 +337,30 @@ impl LifxEngine {
 #[pymethods]
 impl LifxEngine {
     #[new]
-    #[pyo3(signature=(destination, serial, source, tile_size, pixel_count, source_pixels, mode="socket"))]
+    #[pyo3(signature=(destination, serial, source, tile_size, pixel_count, source_pixels, mode="socket", backend="batched", batch_size=64, override_destination=None, clock=None))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         destination: SocketDestination,
         serial: Serial,
         source: u32,
         tile_size: Option<(u8, u8)>,
         pixel_count: usize,
-        source_pixels: Vec<Option<usize>>,
+        source_pixels: Option<Vec<Option<usize>>>,
         mode: &str,
+        backend: &str,
+        batch_size: usize,
+        override_destination: Option<SocketDestination>,
+        clock: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
-        let receiver = destination.receiver(None)?;
+        let receiver = destination.receiver(override_destination)?;
+        let sources = source_pixels.unwrap_or_else(|| (0..pixel_count).map(Some).collect());
         let shape = tile_size.map_or(Shape::Strip, |(width, height)| Shape::Tiles {
             width,
             height,
         });
-        let packets = Packets::new(serial, source, shape, pixel_count, source_pixels)
+        let packets = Packets::new(serial, source, shape, pixel_count, sources)
             .map_err(PyValueError::new_err)?;
-        let batch_size = packets.bytes.len().min(1024);
-        let output = Output::open(receiver, mode, "batched", batch_size)?;
+        let output = Output::open(receiver, mode, backend, batch_size)?;
         Ok(Self {
             channels: pixel_count * 3,
             inner: Mutex::new(State {
@@ -344,6 +372,7 @@ impl LifxEngine {
                 next_sequence: 0,
                 channels: Channels::default(),
                 output,
+                clock: Clock::new(clock.map(python_clock)),
             }),
         })
     }
@@ -354,13 +383,28 @@ impl LifxEngine {
         };
         self.send_input(py, input, kind).map(Some)
     }
-    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<bool> {
-        self.send_input(py, Input::new(frame)?, kind)
+    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let input = Input::new(frame)?;
+        let kind = input.kind().unwrap_or(2);
+        self.send_input(py, input, kind)
     }
-    fn close(&self, py: Python<'_>) -> PyResult<()> {
+    fn connect(&self, py: Python<'_>) -> PyResult<()> {
         let output = &mut lock(py, &self.inner)?.output;
-        py.detach(|| output.close());
+        output.check_open()?;
+        py.detach(|| output.transport.connect()).map_err(os_error)
+    }
+    /// The light keeps a picture without being told again.
+    fn service(&self, py: Python<'_>) -> PyResult<bool> {
+        lock(py, &self.inner).and(Ok(false))
+    }
+    fn close(&self, py: Python<'_>, blackout: bool) -> PyResult<()> {
+        let state = &mut *lock(py, &self.inner)?;
+        py.detach(|| state.close(blackout));
         Ok(())
+    }
+    #[getter]
+    fn connected(&self, py: Python<'_>) -> PyResult<bool> {
+        Ok(lock(py, &self.inner)?.output.connected())
     }
     #[getter]
     fn closed(&self, py: Python<'_>) -> PyResult<bool> {

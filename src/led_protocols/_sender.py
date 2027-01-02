@@ -144,8 +144,8 @@ class Sender(ABC):
         self.close()
 
     def __repr__(self) -> str:
-        name = type(self).__name__
-        return f"{name}({str(self._host)!r}, {self.pixel_count} LEDs)"
+        name, leds = type(self).__name__, self.pixel_count
+        return f"{name}({str(self._host)!r}, {leds} LED{'s' if leds > 1 else ''})"
 
 
 def _whole_frame(frame: Frame, leds: int, channels: int, *, rows: bool) -> Frame:
@@ -160,7 +160,8 @@ def _whole_frame(frame: Frame, leds: int, channels: int, *, rows: bool) -> Frame
     else:
         raise TypeError("frame must be an ndarray or byte buffer")
     if size != leds * channels:
-        raise ValueError(f"{leds} LEDs need {leds * channels} values, not {size}")
+        need = "1 LED needs" if leds == 1 else f"{leds} LEDs need"
+        raise ValueError(f"{need} {leds * channels} values, not {size}")
     if not isinstance(frame, np.ndarray):
         return frame
     if rows and frame.shape != (leds, channels):

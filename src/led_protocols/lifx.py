@@ -1,72 +1,54 @@
-"""Owned LIFX UDP session for strips and tiles, paced by acknowledgements."""
+"""LIFX sender for strips and tiles, paced by their acknowledgements."""
 
-from ipaddress import IPv4Address, IPv6Address
-from typing import Self
+import secrets
 
 from led_protocols import _native
 from led_protocols._destination import socket_destination
+from led_protocols._sender import Host, Sender, _whole_frame, _wire
 from led_protocols._validation import _integer
-from led_protocols.encoders import _rgb
 from led_protocols.frames import Frame
 
 MAX_PIXELS = 1_000_000
 
 
-class LifxSender:
+class LifxSender(Sender):
     """Frames for one LIFX strip or tile device, over UDP.
 
-    ``tile_size`` is the ``(width, height)`` of each tile, or None for a strip,
-    which must support extended multizone messages. ``source_pixels`` has the
-    frame's pixel for each LED, in the light's own order (tile by tile, row by
-    row), or None for an LED that stays dark. It may name a pixel twice and leave
-    pixels out.
+    serial is the light's 6 bytes. source names this sender to the light, which copies it
+    into its answers. None chooses one at random.
 
-    ``serial`` is the light's 6 bytes. ``source`` names this sender to the light,
-    which copies it into its answers: choose one at random, above 1.
+    tile_size is the (width, height) of each tile, or None for a strip, which must support
+    extended multizone messages.
 
-    Finite levels clamp to 0..255, then truncate. They go out as hue, saturation
-    and brightness at 3500 kelvin, without a fade. Finding the light, its power
-    and its layout stay with the caller.
+    source_pixels is a tuple with the frame's LED for each LED of the light, tile by tile
+    and row by row, or None for one that stays dark. It may name one twice and leave some
+    out. Without source_pixels the light shows the frame in its own order.
+
+    Colors go out as hue, saturation and brightness at 3500 kelvin, without a fade. Finding
+    the light, its power and its layout stay with the caller.
     """
+
+    _engine: _native.LifxEngine
 
     def __init__(
         self,
+        host: Host,
+        pixel_count: int,
         *,
-        destination: str | IPv4Address | IPv6Address,
+        serial: bytes,
+        source: int | None = None,
+        tile_size: tuple[int, int] | None = None,
+        source_pixels: tuple[int | None, ...] | None = None,
         port: int = 56700,
-        serial: bytes,
-        source: int,
-        tile_size: tuple[int, int] | None,
-        pixel_count: int,
-        source_pixels: tuple[int | None, ...],
-    ) -> None:
-        self._setup(
-            destination,
-            port,
-            serial,
-            source,
-            tile_size,
-            pixel_count,
-            source_pixels,
-            "socket",
-        )
-
-    def _setup(
-        self,
-        destination: str | IPv4Address | IPv6Address,
-        port: int,
-        serial: bytes,
-        source: int,
-        tile_size: tuple[int, int] | None,
-        pixel_count: int,
-        source_pixels: tuple[int | None, ...],
-        mode: str,
     ) -> None:
         _integer(port, "port", 1, 65535)
         if not isinstance(serial, bytes):
             raise TypeError("serial must be bytes")
         if len(serial) != 6:
             raise ValueError("serial must be 6 bytes")
+        if source is None:
+            source = 2 + secrets.randbelow(2**32 - 2)
+        # To a light 0 and 1 are programs that give no number of their own.
         _integer(source, "source", 2, 2**32 - 1)
         if tile_size is not None:
             if not isinstance(tile_size, tuple):
@@ -76,72 +58,38 @@ class LifxSender:
             _integer(tile_size[0], "tile width", 1, 64)
             _integer(tile_size[1], "tile height", 1, 255)
         _integer(pixel_count, "pixel_count", 1, MAX_PIXELS)
-        if not isinstance(source_pixels, tuple):
-            raise TypeError("source_pixels must be an immutable tuple")
-        for pixel in source_pixels:
-            if pixel is not None:
-                _integer(pixel, "source pixel", 0, pixel_count - 1)
-        self._pixel_count = pixel_count
+        if source_pixels is not None:
+            if not isinstance(source_pixels, tuple):
+                raise TypeError("source_pixels must be an immutable tuple")
+            for pixel in source_pixels:
+                if pixel is not None:
+                    _integer(pixel, "source pixel", 0, pixel_count - 1)
+        self._host = host
+        self.pixel_count = pixel_count
+        wire = _wire.get()
         self._engine = _native.LifxEngine(
-            socket_destination(destination, port),
+            socket_destination(host, port),
             serial,
             source,
             tile_size,
             pixel_count,
             source_pixels,
-            mode,
+            wire.mode,
+            wire.backend,
+            wire.batch_size,
+            wire.receiver,
+            wire.clock,
         )
-
-    @classmethod
-    def _test_sender(
-        cls,
-        *,
-        destination: str | IPv4Address | IPv6Address = "127.0.0.1",
-        port: int = 56700,
-        serial: bytes,
-        source: int,
-        tile_size: tuple[int, int] | None,
-        pixel_count: int,
-        source_pixels: tuple[int | None, ...],
-        mode: str = "capture",
-    ) -> Self:
-        sender = cls.__new__(cls)
-        sender._setup(
-            destination,
-            port,
-            serial,
-            source,
-            tile_size,
-            pixel_count,
-            source_pixels,
-            mode,
-        )
-        return sender
 
     def send(self, frame: Frame) -> bool:
-        """Send one frame, of ``pixel_count`` pixels.
+        """Send one frame, unless the light is behind. See Sender.send().
 
-        Returns False when the light is behind: it has yet to acknowledge two
-        frames of the last second. The frame is then dropped. Send the next one as
-        usual.
-
-        Raises ConnectionRefusedError when the receiver's port is closed, and
-        OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
-        cannot be reached. The frame is then not, or not completely, sent. The OS
-        may notice only on a later send, so one that succeeds does not prove that the
-        receiver is there, and the first after it is back can still raise.
+        Returns False, and drops the frame, when the light has yet to acknowledge two
+        frames of the last second. Send the next one as usual.
         """
         sent = self._engine.send_common(frame)
-        if sent is not None:
-            return sent
-        normalized, kind, count = _rgb(frame, self._pixel_count)
-        if count != self._pixel_count:
-            raise ValueError("frame must have the configured number of pixels")
-        return self._engine.send(normalized, kind)
-
-    def close(self) -> None:
-        self._engine.close()
-
-    @property
-    def closed(self) -> bool:
-        return self._engine.closed
+        if sent is None:
+            sent = self._engine.send(
+                _whole_frame(frame, self.pixel_count, 3, rows=True)
+            )
+        return sent

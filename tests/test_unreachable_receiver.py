@@ -101,49 +101,23 @@ def _realtime(port: int) -> Opened:
 
 
 def _nanoleaf(port: int) -> Opened:
-    sender = NanoleafSender(
-        destination="127.0.0.1", port=port, version=1, panel_ids=(7,)
-    )
+    sender = NanoleafSender("127.0.0.1", (7,), port=port)
     return sender, lambda value: sender.send(_frame(value))
 
 
 def _twinkly(port: int) -> Opened:
-    sender = TwinklySender(
-        destination="127.0.0.1",
-        port=port,
-        version=3,
-        token=bytes(8),
-        pixel_count=1,
-        source_pixels=(0,),
-        channel_order=(0, 1, 2),
-    )
+    sender = TwinklySender("127.0.0.1", 1, token=bytes(8), port=port)
     return sender, lambda value: sender.send(_frame(value))
 
 
 def _lifx(port: int) -> Opened:
-    sender = LifxSender(
-        destination="127.0.0.1",
-        port=port,
-        serial=bytes(6),
-        source=2,
-        tile_size=None,
-        pixel_count=1,
-        source_pixels=(0,),
-    )
-
-    def send(value: int) -> None:
-        sender.send(_frame(value))
-
-    return sender, send
+    sender = LifxSender("127.0.0.1", 1, serial=bytes(6), port=port)
+    return sender, lambda value: sender.send(_frame(value))
 
 
 def _wiz(port: int) -> Opened:
-    sender = WizSender(destination="127.0.0.1", port=port)
-
-    def send(value: int) -> None:
-        sender.send(_frame(value))
-
-    return sender, send
+    sender = WizSender("127.0.0.1", port=port)
+    return sender, lambda value: sender.send(_frame(value))
 
 
 def _yeelight(port: int) -> Opened:

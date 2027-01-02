@@ -119,41 +119,31 @@ def osc(leds: int, way: Way) -> OSCSender:
 
 
 def twinkly(leds: int, way: Way) -> TwinklySender:
-    return TwinklySender._test_sender(
-        destination=way.host,
-        port=way.port,
-        version=3,
-        token=bytes(8),
-        pixel_count=leds,
-        source_pixels=tuple(range(leds)),
-        channel_order=(0, 1, 2),
-        mode=way.mode,
+    wire = Wire(mode=way.mode, backend=way.backend)
+    return captured(
+        lambda: TwinklySender(way.host, leds, token=bytes(8), port=way.port), wire
     )
 
 
 def lifx(leds: int, way: Way) -> LifxSender:
-    return LifxSender._test_sender(
-        destination=way.host,
-        port=way.port,
-        serial=bytes(6),
-        source=2,
-        tile_size=None,
-        pixel_count=leds,
-        source_pixels=tuple(range(leds)),
-        mode=way.mode,
+    wire = Wire(mode=way.mode, backend=way.backend)
+    return captured(
+        lambda: LifxSender(way.host, leds, serial=bytes(6), source=2, port=way.port),
+        wire,
     )
 
 
 # Each sender, and the LEDs in one of its packets.
-WITH_A_BACKEND: list[tuple[Callable[[int, Way], Sender], int]] = [
+SENDERS: list[tuple[Callable[[int, Way], Sender], int]] = [
     (e131, 170),
     (e131_sync, 170),
     (art_net, 170),
     (ddp, 480),
     (realtime, 485),
     (osc, 1),
+    (twinkly, 300),
+    (lifx, 82),
 ]
-SENDERS = [*WITH_A_BACKEND, (twinkly, 300), (lifx, 82)]
 # One send takes at most 64 packets, and 45 of the largest.
 PACKETS = [1, 2, 3, 46, 64, 65, 130]
 
@@ -201,7 +191,7 @@ def made_and_received(
 
 
 @pytest.mark.parametrize("packets", PACKETS)
-@pytest.mark.parametrize("make,leds_each", WITH_A_BACKEND)
+@pytest.mark.parametrize("make,leds_each", SENDERS)
 def test_a_socket_gets_the_packets_that_a_sender_makes(
     make: Callable[[int, Way], Sender], leds_each: int, packets: int
 ) -> None:

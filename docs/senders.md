@@ -7,12 +7,23 @@ with DDPSender("192.0.2.10", 100) as light:
     light.send(bytes(300))  # red, green and blue for each of the 100 LEDs
 ```
 
-So far this holds for [`DDPSender`](protocols/ddp.md) and [`OPCSender`](protocols/opc.md).
+So far this holds for [`DDPSender`](protocols/ddp.md), [`LifxSender`](protocols/lifx.md),
+[`NanoleafSender`](protocols/nanoleaf.md), [`OPCSender`](protocols/opc.md),
+[`TwinklySender`](protocols/twinkly.md) and [`WizSender`](protocols/wiz.md).
 The pages of the other protocols say how those work.
 
 The light's address comes first, a host name, an IPv4 address or an `IPv4Address`, and then the
 number of LEDs. All other settings have names and defaults. `led_protocols.Sender` is the type of
 them all.
+
+Some lights need more, or something else:
+
+| | |
+| --- | --- |
+| `LifxSender(host, pixel_count, serial=...)` | Its `serial` has no default. |
+| `NanoleafSender(host, panel_ids)` | The numbers of the panels, one for each LED in a frame. |
+| `TwinklySender(host, pixel_count, token=...)` | Its `token` has no default. |
+| `WizSender(host)` | One LED, or the number of `run_widths`. |
 
 | | |
 | --- | --- |

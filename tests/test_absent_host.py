@@ -239,10 +239,7 @@ def test_a_sender_that_reads_answers_tells_these_errors_apart_too(
         + f"""
 from led_protocols import LifxSender
 
-sender = LifxSender(
-    destination="127.0.0.1", port=port, serial=bytes(6), source=2,
-    tile_size=None, pixel_count=1, source_pixels=(0,),
-)
+sender = LifxSender("127.0.0.1", 1, serial=bytes(6), port=port)
 sender.send(bytes(3))
 source_port = receiver.recvfrom(2048)[1][1]
 for _ in range(3):

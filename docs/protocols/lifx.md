@@ -6,39 +6,41 @@ extended multizone messages. Single bulbs are not supported.
 ```python
 from led_protocols import LifxSender
 
-sender = LifxSender(
-    destination="192.0.2.10",
-    serial=bytes.fromhex("d073d5010203"),
-    source=0x12345678,  # any number above 1, chosen at random
-    tile_size=(8, 8),  # or None for a strip
-    pixel_count=128,  # pixels in each frame
-    source_pixels=tuple(range(128)),  # for each LED, its pixel in the frame
-)
-if not sender.send(bytes(128 * 3)):
-    print("The light is behind: this frame was dropped.")
-sender.close()
+serial = bytes.fromhex("d073d5010203")
+
+with LifxSender("192.0.2.10", 82, serial=serial) as strip:
+    if not strip.send(bytes(82 * 3)):  # red, green and blue for each of the 82 zones
+        print("The light is behind: this frame was dropped.")
+
+# Two tiles of 64 LEDs
+with LifxSender("192.0.2.10", 128, serial=serial, tile_size=(8, 8)) as tiles:
+    tiles.send(bytes(128 * 3))
 ```
+
+It is used [like every sender](../senders.md). `service_interval` is `None`: a light keeps the last
+frame.
 
 | Argument | Default | |
 | --- | --- | --- |
-| `destination` | | The light: a host name, an IPv4 address or an `IPv4Address`. |
-| `port` | 56700 | |
+| `host` | | The light: a host name, an IPv4 address or an `IPv4Address`. |
+| `pixel_count` | | The LEDs in a frame, 1 to 1,000,000. |
 | `serial` | | The light's 6 bytes. |
-| `source` | | A number that names this sender to the light, 2 to 4,294,967,295. |
-| `tile_size` | | `(width, height)` of each tile, up to 64 by 255, or `None` for a strip. |
-| `pixel_count` | | Pixels in a frame, 1 to 1,000,000. |
-| `source_pixels` | | A tuple with the pixel for each LED, or `None` for an LED that stays dark. |
+| `source` | `None` | A number that names this sender to the light, 2 to 4,294,967,295. `None` chooses one at random. |
+| `tile_size` | `None` | `(width, height)` of each tile, up to 64 by 255, or `None` for a strip. |
+| `source_pixels` | `None` | A tuple with the frame's LED for each LED of the light, or `None` in it for one that stays dark. Without it the light shows the frame in its own order. |
+| `port` | 56700 | |
 
-`source_pixels` has the LEDs in the light's own order, tile by tile and row by row. It may
-name a pixel twice and leave pixels out, so a chain of turned tiles needs no other step. A
-strip has at most 65,535 zones, and a chain at most 255 tiles, all of the same size.
+A light's own order is tile by tile and row by row. That is not what you see if tiles are turned
+or don't hang in a row: the light reports where each one is, and `source_pixels` puts that right. It
+may name an LED twice and leave some out. A strip has at most 65,535 zones, and a chain at most
+255 tiles, all of the same size.
 
 ## Pace
 
 The light acknowledges one packet of each frame. While two frames of the last second wait
 for that, `send` drops the frame and returns `False`. So a light that falls behind shows the
 newest frame instead of a queue of old ones, and one that never answers gets two frames a
-second.
+second. The dark picture of `close(blackout=True)` doesn't wait.
 
 A frame has 200 ms to go out. After that `send` raises [`OSError`](../errors.md).
 

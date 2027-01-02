@@ -6,13 +6,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-const RGB: ChannelOrder = ChannelOrder::Three([0, 1, 2]);
-const WRGB: ChannelOrder = ChannelOrder::Four([3, 0, 1, 2]);
+const RGB: Profile = Profile::Rgb;
+const RGBW: Profile = Profile::Rgbw;
 const TOKEN_A: Token = [1, 2, 3, 4, 5, 6, 7, 8];
 
 /// A strip: each LED shows the pixel of its own number.
-fn strip(version: u8, leds: usize, order: ChannelOrder) -> Result<Datagrams, &'static str> {
-    Datagrams::new(version, TOKEN_A, leds, (0..leds).collect(), order)
+fn strip(version: u8, leds: usize, profile: Profile) -> Result<Datagrams, &'static str> {
+    Datagrams::new(version, TOKEN_A, leds, (0..leds).collect(), profile)
 }
 
 #[test]
@@ -24,16 +24,8 @@ fn each_version_has_its_limit() {
     assert!(strip(2, 21833, RGB).is_err());
     assert_eq!(strip(3, 76800, RGB).unwrap().packets.len(), 256);
     assert!(strip(3, 76801, RGB).is_err());
-    assert_eq!(strip(3, 57600, WRGB).unwrap().packets.len(), 256);
-    assert!(strip(3, 57601, WRGB).is_err());
-}
-
-#[test]
-fn channel_order_names_each_channel_once() {
-    for order in [&[0, 1][..], &[0, 1, 1], &[1, 2, 3], &[0, 1, 2, 3, 4], &[]] {
-        assert!(ChannelOrder::new(order).is_err(), "{order:?}");
-    }
-    assert_eq!(ChannelOrder::new(&[3, 0, 1, 2]).unwrap().channels(), 4);
+    assert_eq!(strip(3, 57600, RGBW).unwrap().packets.len(), 256);
+    assert!(strip(3, 57601, RGBW).is_err());
 }
 
 /// Accepts the first datagrams of a frame only, as a full socket buffer does.
@@ -53,6 +45,8 @@ fn a_frame_that_goes_out_in_part_is_an_error() {
         datagrams: strip(3, 301, RGB).unwrap(),
         channels: Channels::default(),
         output: Output::new(AcceptsOne, "127.0.0.1:7777".parse().unwrap()),
+        clock: Clock::new(None),
+        last: None,
     };
     state.channels.test_bytes(vec![0; 903]);
     assert!(matches!(
@@ -64,11 +58,11 @@ fn a_frame_that_goes_out_in_part_is_an_error() {
 #[test]
 #[ignore = "manual packing measurement; no CI timing threshold"]
 fn benchmark_fill() {
-    for (leds, order) in [(250, RGB), (250, WRGB), (1200, RGB), (1200, WRGB)] {
+    for (leds, profile) in [(250, RGB), (250, RGBW), (1200, RGB), (1200, RGBW)] {
         let pixels = 1024;
-        let frame: Vec<u8> = (0..pixels * order.channels()).map(|i| i as u8).collect();
+        let frame: Vec<u8> = (0..pixels * profile.channels()).map(|i| i as u8).collect();
         let scattered = (0..leds).map(|led| led * 389 % pixels).collect();
-        let mut datagrams = Datagrams::new(3, TOKEN_A, pixels, scattered, order).unwrap();
+        let mut datagrams = Datagrams::new(3, TOKEN_A, pixels, scattered, profile).unwrap();
         for trial in 0..5 {
             let loops = 20_000;
             let begin = Instant::now();
@@ -78,7 +72,7 @@ fn benchmark_fill() {
             }
             println!(
                 "twinkly-fill leds={leds} channels={} trial={trial} ns={}",
-                order.channels(),
+                profile.channels(),
                 begin.elapsed().as_nanos() / loops
             );
         }

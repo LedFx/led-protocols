@@ -49,6 +49,7 @@ fn state(frames_per_second: u32) -> State<Lamp> {
         refusal: None,
         channels: Channels::default(),
         output: Output::new(Lamp::default(), "127.0.0.1:38899".parse().unwrap()),
+        clock: Clock::new(None),
     };
     state.channels.test_bytes(vec![0; 3]);
     state

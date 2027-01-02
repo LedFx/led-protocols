@@ -1,16 +1,17 @@
 //! Colors for a WiZ lamp over UDP: one for the whole lamp, or up to 12 runs of its segments.
 //! Finding the lamp, its limits and its home's key stay outside.
 use crate::{
+    clock::{Clock, python_clock},
     destination::SocketDestination,
     encoders::{Channels, SendError, push_base64},
     input::Input,
     output::{Output, lock},
-    transport::{DatagramTransport, Transport},
+    transport::{DatagramTransport, Transport, os_error},
 };
 use pyo3::{exceptions::PyValueError, prelude::*};
 use ring::hmac;
 use std::{
-    io::Write as _,
+    io::{self, Write as _},
     sync::Mutex,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -192,13 +193,14 @@ struct State<T: DatagramTransport> {
     layout: Layout,
     key: Option<hmac::Key>,
     pace: Pace,
-    /// The params of the picture that went out last, and of the next one.
+    /// The params of the picture that went out last, or nothing, and of the next one.
     sent: Vec<u8>,
     next: Vec<u8>,
     request: Vec<u8>,
     refusal: Option<i32>,
     channels: Channels,
     output: Output<T>,
+    clock: Clock,
 }
 impl<T: DatagramTransport> State<T> {
     /// Send the snapshot in `channels`. Returns false, and sends nothing, if it is
@@ -207,27 +209,61 @@ impl<T: DatagramTransport> State<T> {
         let pixels = self.channels.convert().map_err(SendError::Frame)?;
         self.next.clear();
         self.layout.write(pixels, &mut self.next);
-        let outcome = self.send_next(now, unix_time);
+        self.send_next(now, unix_time).map_err(SendError::Transport)
+    }
+
+    /// Send the last picture again if that is due. False if not.
+    fn service(&mut self, now: Instant, unix_time: u64) -> io::Result<bool> {
+        if self.sent.is_empty() || self.output.closed {
+            return Ok(false);
+        }
+        self.next.clone_from(&self.sent);
+        self.send_next(now, unix_time)
+    }
+
+    /// The dark picture doesn't wait for the pace.
+    fn close(&mut self, blackout: bool, unix_time: u64) {
+        if blackout && !self.output.closed {
+            self.next.clear();
+            let dark = vec![0; self.layout.pixel_count() * 3];
+            self.layout.write(&dark, &mut self.next);
+            // The lamp may be off already. The counters have the error.
+            let _ = self.transmit(unix_time);
+        }
+        self.output.close();
+    }
+
+    fn send_next(&mut self, now: Instant, unix_time: u64) -> io::Result<bool> {
+        let outcome = self.send_if_due(now, unix_time);
         if outcome.is_err() {
             // The lamp is gone. Once it is back it needs the picture at once.
             self.pace.sent_and_due = None;
         }
-        outcome.map_err(SendError::Transport)
+        outcome
     }
-    fn send_next(&mut self, now: Instant, unix_time: u64) -> std::io::Result<bool> {
+    fn send_if_due(&mut self, now: Instant, unix_time: u64) -> io::Result<bool> {
         self.output
             .transport
             .receive(&mut |answer| self.refusal = refusal(answer))?;
         if !self.pace.allows(now, self.next == self.sent) {
             return Ok(false);
         }
-        write_request(&mut self.request, &self.next, self.key.as_ref(), unix_time);
-        self.output
-            .send_frame(std::slice::from_ref(&self.request))?;
+        self.transmit(unix_time)?;
         self.pace.sent(now);
         std::mem::swap(&mut self.sent, &mut self.next);
         Ok(true)
     }
+    fn transmit(&mut self, unix_time: u64) -> io::Result<()> {
+        write_request(&mut self.request, &self.next, self.key.as_ref(), unix_time);
+        self.output.send_frame(std::slice::from_ref(&self.request))
+    }
+}
+
+/// For the signature, which a lamp compares with its own clock.
+fn unix_time() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
 }
 
 #[pyclass]
@@ -242,12 +278,7 @@ impl WizEngine {
             state.output.check_open()?;
             state.channels.snapshot(py, &input, kind, self.channels)?;
             let state = &mut *state;
-            py.detach(|| {
-                let unix_time = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |since| since.as_secs());
-                state.send(Instant::now(), unix_time)
-            })
+            py.detach(|| state.send(state.clock.at(Instant::now()), unix_time()))
         };
         drop(input);
         Ok(result?)
@@ -256,7 +287,7 @@ impl WizEngine {
 #[pymethods]
 impl WizEngine {
     #[new]
-    #[pyo3(signature=(destination, run_widths, scene, min_dimming, off_for_black, key, frames_per_second, mode="socket"))]
+    #[pyo3(signature=(destination, run_widths, scene, min_dimming, off_for_black, key, frames_per_second, mode="socket", backend="batched", batch_size=64, override_destination=None, clock=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         destination: SocketDestination,
@@ -267,14 +298,18 @@ impl WizEngine {
         key: Option<Key>,
         frames_per_second: u8,
         mode: &str,
+        backend: &str,
+        batch_size: usize,
+        override_destination: Option<SocketDestination>,
+        clock: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
-        let receiver = destination.receiver(None)?;
+        let receiver = destination.receiver(override_destination)?;
         let layout = Layout::new(run_widths, scene, min_dimming, off_for_black)
             .map_err(PyValueError::new_err)?;
         if !(1..=MAX_FRAMES_PER_SECOND).contains(&frames_per_second) {
             return Err(PyValueError::new_err("frames_per_second must be 1 to 30"));
         }
-        let output = Output::open(receiver, mode, "batched", 1)?;
+        let output = Output::open(receiver, mode, backend, batch_size)?;
         Ok(Self {
             channels: layout.pixel_count() * 3,
             inner: Mutex::new(State {
@@ -290,6 +325,7 @@ impl WizEngine {
                 refusal: None,
                 channels: Channels::default(),
                 output,
+                clock: Clock::new(clock.map(python_clock)),
             }),
         })
     }
@@ -300,13 +336,29 @@ impl WizEngine {
         };
         self.send_input(py, input, kind).map(Some)
     }
-    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<bool> {
-        self.send_input(py, Input::new(frame)?, kind)
+    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let input = Input::new(frame)?;
+        let kind = input.kind().unwrap_or(2);
+        self.send_input(py, input, kind)
     }
-    fn close(&self, py: Python<'_>) -> PyResult<()> {
+    fn connect(&self, py: Python<'_>) -> PyResult<()> {
         let output = &mut lock(py, &self.inner)?.output;
-        py.detach(|| output.close());
+        output.check_open()?;
+        py.detach(|| output.transport.connect()).map_err(os_error)
+    }
+    fn service(&self, py: Python<'_>) -> PyResult<bool> {
+        let state = &mut *lock(py, &self.inner)?;
+        py.detach(|| state.service(state.clock.at(Instant::now()), unix_time()))
+            .map_err(os_error)
+    }
+    fn close(&self, py: Python<'_>, blackout: bool) -> PyResult<()> {
+        let state = &mut *lock(py, &self.inner)?;
+        py.detach(|| state.close(blackout, unix_time()));
         Ok(())
+    }
+    #[getter]
+    fn connected(&self, py: Python<'_>) -> PyResult<bool> {
+        Ok(lock(py, &self.inner)?.output.connected())
     }
     #[getter]
     fn closed(&self, py: Python<'_>) -> PyResult<bool> {

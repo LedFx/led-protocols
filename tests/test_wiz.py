@@ -1,5 +1,6 @@
 """WizSender: its settings, its key, its pace and UDP ownership."""
 
+import json
 import socket
 import threading
 import time
@@ -9,18 +10,19 @@ from contextlib import closing
 import numpy as np
 import pytest
 from busy_engine import assert_waits_without_the_gil
-from colors import sent
+from colors import captured, sent
 from numpy.typing import NDArray
 from reference.wiz.simulator import INVALID_PARAMS, SECURITY_ERROR, WizLamp
 
 from led_protocols import WizSender
+from led_protocols._sender import Wire
 
 #: The key of pywizlight's own tests: 00 11 22 and so on to ff.
 KEY = bytes(range(0, 256, 17))
 
 
 def test_an_invalid_frame_sends_nothing() -> None:
-    sender = WizSender._test_sender(run_widths=(1, 1))
+    sender = captured(lambda: WizSender("127.0.0.1", run_widths=(1, 1)))
     for frame in (
         np.array([[1, 2, 3], [4, 5, np.nan]]),
         np.array([[1, 2, 3], [4, np.nan, 6]], np.float32),
@@ -60,14 +62,70 @@ def test_settings_a_lamp_cannot_have_are_refused(
     changes: dict[str, object], error: type[Exception]
 ) -> None:
     with pytest.raises(error):
-        WizSender._test_sender(**changes)  # type: ignore[arg-type]
+        captured(lambda: WizSender("127.0.0.1", **changes))  # type: ignore[arg-type]
+
+
+def test_a_sender_without_settings_is_for_one_color() -> None:
+    sender = captured(lambda: WizSender("192.0.2.10"))
+    assert repr(sender) == "WizSender('192.0.2.10', 1 LED)"
+    assert sender.pixel_count == 1
+    with pytest.raises(ValueError, match="^1 LED needs 3 values, not 6$"):
+        sender.send(bytes(6))
+    assert sender.send(bytes([255, 0, 0]))
+    assert sender._engine.captures()[0][1] == "192.0.2.10:38899"
+
+
+def test_a_signature_of_service_and_of_the_dark_picture_is_a_new_one() -> None:
+    """A lamp refuses one that is about a minute old."""
+    now = 0.0
+    wire = Wire(mode="capture", clock=lambda: now)
+    sender = captured(lambda: WizSender("127.0.0.1", key=KEY), wire)
+    sender.send(bytes([255, 0, 0]))
+    signed_at = time.time()
+    while time.time() < int(signed_at) + 1:
+        time.sleep(0.05)
+    now = 1.0
+    sender.service()
+    sender.close(blackout=True)
+    first, *others = [json.loads(packet)["params"]["sigTs"] for packet in sent(sender)]
+    assert all(other > first for other in others)
+    lamp = WizLamp(key=KEY)
+    for packet, leds in zip(
+        sent(sender), ([(255, 0, 0)], [(255, 0, 0)], [(0, 0, 0)]), strict=True
+    ):
+        lamp.receive(packet)
+        assert lamp.leds == leds
+    assert lamp.refused == []
+
+
+@pytest.mark.parametrize("off_for_black", [False, True])
+def test_the_dark_picture_doesnt_wait_for_the_pace(off_for_black: bool) -> None:
+    sender = captured(lambda: WizSender("127.0.0.1", off_for_black=off_for_black))
+    assert sender.send(bytes([255, 0, 0]))
+    assert not sender.send(bytes([0, 255, 0]))
+    sender.close(blackout=True)
+    black = json.loads(sent(sender)[-1])["params"]
+    assert black["state"] is not off_for_black
+    assert len(sent(sender)) == 2
+
+
+def test_service_repeats_what_went_out_and_not_what_came_too_soon() -> None:
+    now = 0.0
+    wire = Wire(mode="capture", clock=lambda: now)
+    sender = captured(lambda: WizSender("127.0.0.1"), wire)
+    assert sender.send(bytes([255, 0, 0]))
+    assert not sender.send(bytes([0, 255, 0]))
+    now = 1.0
+    sender.service()
+    first, second = sent(sender)
+    assert first == second
 
 
 def test_the_key_stands_in_no_repr_no_error_and_no_attribute() -> None:
     secret = b"SeCrEt-HoMe-KeY!"
-    sender = WizSender._test_sender(key=secret)
+    sender = captured(lambda: WizSender("127.0.0.1", key=secret))
     with pytest.raises(ValueError) as refused:
-        WizSender._test_sender(key=secret + b"?")
+        WizSender("127.0.0.1", key=secret + b"?")
     with pytest.raises((TypeError, ValueError)) as refused_natively:
         type(sender._engine)(
             "127.0.0.1:38899", None, 258, 10, False, secret + b"?", 20, "capture"
@@ -125,7 +183,7 @@ def stream(sender: WizSender, seconds: float) -> int:
 
 def test_a_stream_over_the_network_keeps_its_pace(lamp_at: tuple[WizLamp, int]) -> None:
     lamp, port = lamp_at
-    sender = WizSender(destination="127.0.0.1", port=port, key=KEY)
+    sender = WizSender("127.0.0.1", port=port, key=KEY)
     assert 1 <= stream(sender, 1) <= 21
     assert lamp.refused == []
     assert sender.refusal is None
@@ -143,7 +201,7 @@ def test_the_sender_says_that_the_lamp_refuses(
     lamp_at: tuple[WizLamp, int], key: bytes | None, refusal: int
 ) -> None:
     lamp, port = lamp_at
-    with closing(WizSender(destination="127.0.0.1", port=port, key=key)) as sender:
+    with closing(WizSender("127.0.0.1", port=port, key=key)) as sender:
         give_up_at = time.monotonic() + 10
         while sender.refusal is None and time.monotonic() < give_up_at:
             stream(sender, 0.05)
@@ -151,15 +209,7 @@ def test_the_sender_says_that_the_lamp_refuses(
         assert lamp.leds == [(0, 0, 0)]
 
 
-@pytest.mark.parametrize("operation", ["send", "close", "refusal"])
-def test_contended_calls_release_the_gil(operation: str) -> None:
-    sender = WizSender._test_sender()
-    calls = {
-        "send": lambda: sender.send(bytes(3)),
-        "close": sender.close,
-        "refusal": lambda: sender.refusal,
-    }
-    try:
-        assert_waits_without_the_gil(sender._engine._test_hold_lock, calls[operation])
-    finally:
-        sender.close()
+def test_the_refusal_waits_without_the_gil() -> None:
+    sender = captured(lambda: WizSender("127.0.0.1"))
+    assert_waits_without_the_gil(sender._engine._test_hold_lock, lambda: sender.refusal)
+    sender.close()

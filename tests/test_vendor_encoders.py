@@ -7,6 +7,7 @@ from typing import cast
 
 import numpy as np
 import pytest
+from colors import captured
 from numpy.typing import DTypeLike, NDArray
 
 from led_protocols import Frame, NanoleafSender
@@ -286,13 +287,7 @@ def test_nanoleaf_anim_data_matches_current_ledfx_tcp_frame(
 
 def nanoleaf_udp_rgb(frame: NDArray[np.number], panel_ids: tuple[int, ...]) -> bytes:
     """The RGB bytes NanoleafSender puts in its version-2 datagram."""
-    sender = NanoleafSender._test_sender(
-        destination="127.0.0.1",
-        port=60222,
-        version=2,
-        panel_ids=panel_ids,
-        mode="capture",
-    )
+    sender = captured(lambda: NanoleafSender("127.0.0.1", panel_ids))
     try:
         sender.send(frame)
         packet = sender._engine.captures()[0][0]

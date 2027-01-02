@@ -204,5 +204,7 @@ def test_ddp_sends_the_white_that_a_frame_has(pixels: int, dtype: str) -> None:
             == levels[:, columns].astype(np.uint8).tobytes()
         )
         assert {p[2] for p in packets} == {0x1B}
-        with pytest.raises(ValueError, match=f"{pixels} LEDs need {pixels * 4} values"):
+        with pytest.raises(
+            ValueError, match=rf"^{pixels} LEDs? needs? {pixels * 4} values"
+        ):
             sender.send(bytes(pixels * 3))

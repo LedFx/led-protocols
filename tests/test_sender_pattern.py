@@ -1,7 +1,9 @@
 """What every sender has in common: how it is made, used, kept awake and closed."""
 
 import contextlib
+import functools
 import inspect
+import itertools
 import socket
 import threading
 import time
@@ -11,19 +13,51 @@ import numpy as np
 import pytest
 from busy_engine import SECONDS, assert_waits_without_the_gil
 from colors import sent
+from reference.lifx.simulator import LifxLight
+from reference.light import Light
+from reference.nanoleaf.simulator import NanoleafPanels
+from reference.wiz.simulator import WizLamp
 
-from led_protocols import DDPSender, OPCSender, Sender
+import led_protocols
+from led_protocols import (
+    DDPSender,
+    LifxSender,
+    NanoleafSender,
+    OPCSender,
+    Sender,
+    TwinklySender,
+    WizSender,
+)
 from led_protocols._sender import Host, Wire, _on_wire
 
-LEDS = 100
+# As many as the smallest light can have: the runs of a WiZ strip.
+LEDS = 12
 HOST = "192.0.2.10"
+SERIAL = bytes.fromhex("d073d5010203")
 SENDERS: dict[str, Callable[[Host], Sender]] = {
     "DDPSender": lambda host: DDPSender(host, LEDS),
+    "LifxSender": lambda host: LifxSender(host, LEDS, serial=SERIAL),
+    "NanoleafSender": lambda host: NanoleafSender(host, tuple(range(LEDS))),
     "OPCSender": lambda host: OPCSender(host, LEDS),
+    "TwinklySender": lambda host: TwinklySender(host, LEDS, token=bytes(8)),
+    "WizSender": lambda host: WizSender(host, run_widths=(1,) * LEDS),
+}
+# What comes before the settings, where that isn't the host and the number of LEDs.
+POSITIONAL = {"NanoleafSender": ["host", "panel_ids"], "WizSender": ["host"]}
+# The settings for which no value is right for everybody.
+NEEDED: dict[str, dict[str, object]] = {
+    "LifxSender": {"serial": SERIAL},
+    "TwinklySender": {"token": bytes(8)},
 }
 # Where a datagram has its number, for those that count.
 SEQUENCE = {"DDPSender": 1}
-FRAME = bytes(range(1, 151)) * 2
+# The lights whose datagrams don't end with the levels as they are.
+LIGHTS: dict[str, Callable[[], Light | LifxLight]] = {
+    "LifxSender": lambda: LifxLight(LEDS, SERIAL),
+    "NanoleafSender": lambda: NanoleafPanels(2, range(LEDS)),
+    "WizSender": lambda: WizLamp(segments=LEDS),
+}
+FRAME = bytes(range(1, LEDS * 3 + 1))
 DARK = bytes(LEDS * 3)
 
 
@@ -66,8 +100,17 @@ def gone(name: str, clock: Clock) -> Iterator[Sender]:
 
 
 def pictures(sender: Sender) -> list[bytes]:
-    """The levels in each datagram: here they are its end, and fit in one."""
-    return [packet[-len(DARK) :] for packet in sent(sender)]
+    """The levels in each datagram: here they fit in one."""
+    make = LIGHTS.get(type(sender).__name__)
+    if make is None:
+        return [packet[-len(DARK) :] for packet in sent(sender)]
+    shown = []
+    for packet in sent(sender):
+        light = make()
+        light.receive(packet)
+        assert not light.refused
+        shown.append(bytes(itertools.chain(*light.leds)))
+    return shown
 
 
 def test_a_block_connects_and_closes(light: Sender) -> None:
@@ -122,6 +165,7 @@ def test_service_repeats_the_last_picture_when_it_is_due(
     name: str, light: Sender, clock: Clock
 ) -> None:
     light.send(FRAME[::-1])
+    clock.now += 0.1
     light.send(FRAME)
     interval = light.service_interval
     if interval is None:
@@ -139,15 +183,15 @@ def test_service_repeats_the_last_picture_when_it_is_due(
     clock.now += interval
     light.service()
     assert pictures(light)[3:] == [FRAME]
-    first, *others = [packet[SEQUENCE[name]] for packet in sent(light)]
-    assert others == [first + 1, first + 2, first + 3]
+    if name in SEQUENCE:
+        first, *others = [packet[SEQUENCE[name]] for packet in sent(light)]
+        assert others == [first + 1, first + 2, first + 3]
 
 
 def test_a_frame_puts_the_service_off(light: Sender, clock: Clock) -> None:
-    light.send(FRAME)
-    for _ in range(5):
+    for frame in (FRAME, FRAME[::-1]) * 3:
         clock.now += 0.9
-        light.send(FRAME)
+        assert light.send(frame)
         light.service()
     assert len(sent(light)) == 6
 
@@ -240,20 +284,23 @@ def test_nothing_follows_the_dark_picture_of_another_thread(light: Sender) -> No
 
 
 def test_repr_names_the_light(name: str, light: Sender) -> None:
-    assert repr(light) == f"{name}('192.0.2.10', 100 LEDs)"
+    assert repr(light) == f"{name}('192.0.2.10', {LEDS} LEDs)"
 
 
 def test_all_but_the_light_is_named_and_has_a_default(name: str, light: Sender) -> None:
-    host, count, *settings = inspect.signature(type(light)).parameters.values()
-    assert (host.name, count.name) == ("host", "pixel_count")
-    for setting in settings:
-        assert setting.kind is setting.KEYWORD_ONLY, setting
-        assert setting.default is not setting.empty, setting
+    parameters = inspect.signature(type(light)).parameters.values()
+    named = [p for p in parameters if p.kind is p.KEYWORD_ONLY]
+    others = [p.name for p in parameters if p.kind is not p.KEYWORD_ONLY]
+    assert others == POSITIONAL.get(name, ["host", "pixel_count"])
+    needed = {p.name for p in named if p.default is p.empty}
+    assert needed == NEEDED.get(name, {}).keys()
 
 
 def test_a_frame_of_another_size_is_named_in_leds_and_values(light: Sender) -> None:
     for frame in (bytes(900), np.zeros((300, 3)), np.zeros((300, 3), np.uint8)):
-        with pytest.raises(ValueError, match="^100 LEDs need 300 values, not 900$"):
+        with pytest.raises(
+            ValueError, match=f"^{LEDS} LEDs need {LEDS * 3} values, not 900$"
+        ):
             light.send(frame)
     assert sent(light) == []
 
@@ -276,7 +323,11 @@ def test_a_call_from_before_0_13_says_that_the_host_comes_first(
 
 
 def test_a_setting_outside_its_range_is_refused(name: str) -> None:
-    make: Callable[..., Sender] = {"DDPSender": DDPSender, "OPCSender": OPCSender}[name]
+    if name in POSITIONAL:
+        pytest.skip("its own tests have its settings")
+    make: Callable[..., Sender] = functools.partial(
+        getattr(led_protocols, name), **NEEDED.get(name, {})
+    )
     for count in (0, -1, 2**32):
         with pytest.raises(ValueError, match="pixel_count must be between 1 and"):
             make(HOST, count)
