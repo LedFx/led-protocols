@@ -332,6 +332,18 @@ fn receiver_output(receiver: SocketAddrV4) -> Output<SocketTransport> {
     )
 }
 
+#[test]
+fn a_wait_ends_when_the_socket_has_room_and_never_after_the_deadline() {
+    let transport = SocketTransport::new(Destinations::Groups, true, 1).unwrap();
+    let socket = transport.groups.as_ref().unwrap();
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(5);
+    transport.wait(socket, deadline).unwrap();
+    assert!(Instant::now() < deadline);
+    let error = transport.wait(socket, start).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+}
+
 /// Reads until there are `count` datagrams, or a report.
 fn answers(transport: &mut SocketTransport, count: usize) -> io::Result<Vec<Vec<u8>>> {
     let mut read = Vec::new();
