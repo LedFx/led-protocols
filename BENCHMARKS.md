@@ -2,9 +2,9 @@
 
 How long `led-protocols` needs to send a frame, beside other senders of the same protocols.
 
-> **Draft.** The numbers on this page are of 1 and 2 January 2027, from before version 0.13.0. One
-> run with 0.13.0 replaces them all. The two first tables are a shorter run without most of the
-> other libraries.
+These are the numbers of version 0.13.0, measured on 2 January 2027, before its release, at commit `5f3d1e7`.
+What was added after that doesn't change these sends: each needs the same number of instructions in our
+code, within 0.1 %.
 
 What was measured: a virtual machine on a Ryzen 7 5800X with Debian 13, nothing else running, and a
 network card of Linux that throws the packets away. No real network and no light took part. So the
@@ -18,37 +18,48 @@ Microseconds for one frame, the median. Less is better.
 
 | Protocol | Sender | 170 LEDs | 1,000 LEDs | 10,000 LEDs |
 | --- | --- | ---: | ---: | ---: |
-| sACN (E1.31) | **led-protocols** | 15 | 18 | 32 |
-| | OLA | 13 | 31 | 198 |
-| | QLC+ | 16 | 33 | 206 |
-| | plain Python | 15 | 31 | 175 |
-| Art-Net | **led-protocols** | 12 | 15 | 22 |
-| | QLC+ | 15 | 34 | 215 |
-| | plain Python | 13 | 29 | 173 |
-| DDP | **led-protocols** | 11 | 13 | 18 |
-| | plain Python | 12 | 20 | 73 |
-| WLED's UDP realtime | **led-protocols** | 11 | 13 | 20 |
-| | plain Python | 13 | 20 | 72 |
-| Open Pixel Control | **led-protocols** | 11 | 13 | 27 |
-| | plain Python | 12 | 15 | 28 |
+| sACN (E1.31) | **led-protocols** | 11.2 | 13.2 | 21.2 |
+| | OLA | 10.8 | 27.7 | 195 |
+| | QLC+ | 11.9 | 29.4 | 204 |
+| | sacn | 99.6 | 383 | 2,880 |
+| | PyArtNet | 211 | 1,104 | 9,136 |
+| | plain Python | 11.4 | 26.8 | 171 |
+| Art-Net | **led-protocols** | 10.9 | 12.9 | 17.6 |
+| | QLC+ | 12.3 | (1) | (1) |
+| | stupidArtnet | 16.2 | 38.1 | 237 |
+| | PyArtNet | 208 | 1,100 | 9,058 |
+| | plain Python | 11.4 | 26.8 | 172 |
+| DDP | **led-protocols** | 10.6 | 12.1 | 15.6 |
+| | aioddp | (1) | 54.4 | 145 |
+| | plain Python | 11.3 | 19.3 | 72.1 |
+| WLED's UDP realtime | **led-protocols** | 10.8 | 12.4 | 16.9 |
+| | plain Python | 11.2 | 18.7 | 70.7 |
+| Open Pixel Control | **led-protocols** | 10.5 | 12.2 | 25.1 |
+| | plain Python | 11.1 | 13.3 | 26.0 |
+| OSC, one message for each LED | **led-protocols** | 28.2 | 88.8 | |
+| | pyliblo3 | 646 | 3,097 | |
+| | python-osc | 1,429 | 7,193 | |
+| | oscpy | 1,495 | 7,749 | |
+| | plain Python | 460 | 2,219 | |
+| OSC, one message for all LEDs | **led-protocols** | 11.9 | 18.7 | |
+| | python-osc | 893 | 4,956 | |
+| | plain Python | 27.0 | 34.2 | |
 
-- **With 170 LEDs nobody is ahead by much.** That is one packet, and most of its time is the
-  system's. In sACN OLA is a little faster than `led-protocols`, and plain Python is as fast.
-- **With 10,000 LEDs of Art-Net `led-protocols` is 10 times as fast as the fastest other library**,
-  QLC+. That holds at 60 frames a second, to one address, and with a network card that
+(1) Its rounds differed too much: see [what is left out](#what-is-left-out).
+
+- **With 170 LEDs nobody is ahead by much** in the first five protocols. That is one packet, and most of its
+  time is the system's. In sACN OLA is a little faster than `led-protocols`, and plain Python is as fast.
+- **With 10,000 LEDs `led-protocols` is 9 times as fast as the fastest other library**: OLA for sACN, and
+  aioddp for DDP. That holds at 60 frames a second, to one address, and with a network card that
   [cuts the packets itself](docs/sending.md#one-send-for-many-packets). The card here only takes them, and
-  a real one was not measured. In sACN it is 6 times as fast as OLA.
-- Plain Python is faster than those two. Against it `led-protocols` is 8 times as fast in Art-Net, and 5 times in sACN.
-- With a card that leaves the cutting to Linux it is 4.7 times QLC+ for Art-Net (46 µs) and 3.6 times OLA for
-  sACN (55 µs).
+  a real one was not measured. For Art-Net we give no such factor, as QLC+ is left out there.
+- Plain Python is faster than most libraries. Against it `led-protocols` is 10 times as fast in Art-Net, 8 times
+  in sACN and 5 times in DDP.
+- With synchronization packets sACN takes 14.1, 16.2 and 24.5 µs.
 - To multicast groups, the usual way of sACN, [the packets can't be sent in one piece](docs/sending.md#one-send-for-many-packets).
   Then these factors don't hold. That was not measured.
 - A frame of Open Pixel Control is one packet of any size, so there is nothing to cut, and plain
-  Python is as fast.
-
-Other libraries in Python take a value for each channel. They were measured in another run on the
-same computer. For 1,000 LEDs at 60 frames a second sacn needs 383 µs, PyArtNet about 1,100,
-aioddp 53, stupidArtnet 37, and for OSC with one message for each LED pyliblo3 3,100 and python-osc 7,300.
+  Python is nearly as fast.
 
 ## One frame right after another
 
@@ -57,29 +68,61 @@ what a call costs when everything it needs is still in the processor's fast memo
 
 | Protocol | Sender | 170 LEDs | 1,000 LEDs | 10,000 LEDs |
 | --- | --- | ---: | ---: | ---: |
-| sACN (E1.31) | **led-protocols** | 2.3 | 2.9 | 7.6 |
-| | OLA | 2.5 | 14.8 | 147 |
-| | QLC+ | 2.6 | 15.2 | 151 |
-| | plain Python | 2.3 | 12.9 | 126 |
-| Art-Net | **led-protocols** | 2.2 | 2.8 | 5.9 |
-| | QLC+ | 2.7 | 15.9 | 157 |
-| | plain Python | 2.3 | 12.9 | 125 |
-| DDP | **led-protocols** | 2.2 | 2.7 | 4.8 |
-| | plain Python | 2.3 | 6.8 | 47 |
-| WLED's UDP realtime | **led-protocols** | 2.3 | 2.7 | 5.3 |
-| | plain Python | 2.3 | 6.6 | 46 |
-| Open Pixel Control | **led-protocols** | 2.2 | 3.1 | 12.4 |
-| | plain Python | 2.3 | 3.2 | 12.5 |
+| sACN (E1.31) | **led-protocols** | 2.33 | 2.92 | 7.73 |
+| | OLA | 2.53 | 15.3 | 150 |
+| | QLC+ | 2.64 | 15.9 | 157 |
+| | plain Python | 2.37 | 13.4 | 130 |
+| Art-Net | **led-protocols** | 2.30 | 2.86 | 6.03 |
+| | QLC+ | 2.72 | 16.3 | (1) |
+| | stupidArtnet | 3.20 | 18.2 | 179 |
+| | plain Python | 2.35 | 13.4 | 129 |
+| DDP | **led-protocols** | 2.27 | 2.71 | 4.80 |
+| | aioddp | 8.40 | 16.8 | 91.0 |
+| | plain Python | 2.34 | 7.01 | 49.4 |
+| WLED's UDP realtime | **led-protocols** | 2.31 | 2.77 | 5.31 |
+| | plain Python | 2.30 | 6.86 | 48.7 |
+| Open Pixel Control | **led-protocols** | 2.25 | 3.18 | 12.6 |
+| | plain Python | 2.31 | 3.33 | 12.9 |
 
-The factors are larger here, 19 for sACN and 27 for Art-Net with 10,000 LEDs, again to one address and with a
-card that cuts. A real card limits this loop: 10,000 LEDs of sACN take 332 µs on a cable with
+The factors are larger here: with 10,000 LEDs 19 for sACN against OLA and for DDP against aioddp. Again that is to one
+address and with a card that cuts. If Linux has to cut the packets, they are 6 and 9. With `float32` and 10,000
+LEDs of Open Pixel Control plain Python is a little faster than `led-protocols` (15.8 and 16.5 µs).
+
+A real card limits this loop: 10,000 LEDs of sACN take 332 µs on a cable with
 1 Gbit/s. At 60 frames a second the same call takes longer, although the processor runs the same number of
 instructions. In the pause other things push the code of the call out of the fast caches, and a
 processor that slept takes longest. This was counted for a frame of 170 LEDs of sACN on 1 January 2027.
 
 ## Version 0.13.0 beside 0.12.0
 
-Both send the same bytes, which is checked before the clock starts. The numbers come with the run for 0.13.0.
+Both send the same bytes, which is checked before the clock starts. One frame right after another, in
+microseconds, with a card that cuts the packets:
+
+| Protocol | LEDs | 0.12.0 | 0.13.0 | Times as fast |
+| --- | ---: | ---: | ---: | ---: |
+| sACN, with synchronization packets | 170 | 6.15 | 4.13 | 1.5 |
+| | 1,000 | 11.9 | 4.75 | 2.5 |
+| | 10,000 | 72.8 | 9.55 | 7.6 |
+| Art-Net | 170 | 4.67 | 2.29 | 2.0 |
+| | 1,000 | 10.6 | 2.88 | 3.7 |
+| | 10,000 | 71.8 | 6.05 | 11.9 |
+| DDP | 170 | 3.96 | 2.29 | 1.7 |
+| | 1,000 | 6.44 | 2.72 | 2.4 |
+| | 10,000 | 28.1 | 4.87 | 5.8 |
+| WLED's UDP realtime | 170 | 4.55 | 2.32 | 2.0 |
+| | 1,000 | 7.76 | 2.77 | 2.8 |
+| | 10,000 | 38.1 | 5.38 | 7.1 |
+| Open Pixel Control | 170 | 4.05 | 2.25 | 1.8 |
+| | 1,000 | 5.03 | 3.23 | 1.6 |
+| | 10,000 | 14.7 | 12.7 | 1.2 |
+| OSC, one message for each LED | 170 | 191 | 13.5 | 14.1 |
+| | 1,000 | 1,108 | 61.9 | 17.9 |
+| OSC, one message for all LEDs | 170 | 5.70 | 2.94 | 1.9 |
+| | 1,000 | 14.2 | 8.07 | 1.8 |
+
+At 60 frames a second the gain is smaller: 10,000 LEDs of Art-Net went from 107 to 18.1 µs, and of sACN from
+107 to 25.5 µs. Most of the other rows of that table have no number. For parts of that
+run everything was slow, both versions alike, and we don't know why.
 
 Two things are not in them. 0.12.0 always sent synchronization packets for sACN, and 0.13.0 does so
 [only if you ask](docs/moving-to-0.13.md#art-net-and-sacn): the comparison has them in both. And
@@ -94,8 +137,32 @@ recording was played to the [simulated lights](tests/reference/README.md) of our
 - **The time between two frames is the same for all**: that of the program's own clock.
 - **What a light shows depends on the protocol and hardly on the sender.** With 1 % of the packets lost, 92 %
   of the frames of 1,000 LEDs were shown whole with sACN and Art-Net (6 packets for each), and 96 %
-  with DDP (3 packets).
+  with DDP and WLED's UDP realtime (3 packets).
 - OSC with one message for each LED suffers most: of 170 LEDs 19 % of the frames were whole.
+- **There `led-protocols` needs longer to repair the last picture.** It leaves out a picture that doesn't change, and
+  [repeats it after a second](docs/protocols/osc.md#frames-that-dont-change). The others sent it again with each
+  call. So with 1 % of the packets lost the last picture was right after 1,017 ms, and with the others after 17 ms.
+
+## What is left out
+
+Rounds of the same case may differ by 5 %, or by 10 % for single calls. In the first three rounds of one
+frame right after another 16 of 142 cases differed more. We measured those 16 again the same evening, with the same limits, and use the
+second result for all of them. 11 were within 5 % then. These 5 were not, in microseconds:
+
+| Sender | Three rounds |
+| --- | --- |
+| led-protocols, sACN, 50,000 LEDs | 35.7, 36.0 and 41.1 |
+| led-protocols, Art-Net, 50,000 LEDs | 38.1, 34.8 and 34.0 |
+| led-protocols, DDP, 50,000 LEDs | 22.6, 23.4 and 20.5 |
+| QLC+, Art-Net, 10,000 LEDs | 163, 163 and 152 |
+| openpixelcontrol in C, 170 LEDs | 9.7, 10.1 and 10.3 |
+
+For our own 50,000 LEDs we know where the time goes: one process is fast and the next one slow, and most of the
+difference is in the C library's copying, inside our process. We don't know why it is slower there, nor why the
+other two differ.
+
+Without a number at 60 frames a second are QLC+ with 1,000 LEDs of Art-Net, aioddp with 170, `opc.py` with 170, the C
+client with 10,000, and plain Python with `float32` and 170 LEDs of Art-Net.
 
 ## Every number
 
