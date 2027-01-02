@@ -79,18 +79,16 @@ A frame (`led_protocols.Frame`) is one of
   the first LED, then of the next.
 - a NumPy array of shape `(LEDs, 3)`, of integers, floats or booleans.
 
-Levels go from 0 to 255, and floats are cut off, not rounded. Keep them in that range: what
-becomes of 300 depends on the protocol. Some take 255, some go on from 0 and make it 44, and
-E1.31 and Hue raise `ValueError`. NaN and infinity always raise an error. OSC sends the level
-divided by 255, also if that is more than 1.
-[The page on frames](https://github.com/LedFx/led-protocols/blob/main/docs/frames.md) has the rule of each protocol.
+Levels go from 0 to 255 in every protocol. What is below becomes 0, what is above becomes 255,
+and floats are cut off, not rounded. NaN raises `ValueError`. OSC sends the level divided by 255.
+[The page on frames](https://github.com/LedFx/led-protocols/blob/main/docs/frames.md) has the details.
 
 `send` copies the frame first. Don't change it in another thread until `send` is back.
 
 ## Errors
 
-- `ValueError`, `TypeError` and `OverflowError`: the sender doesn't take the frame or a
-  setting, and nothing was sent.
+- `ValueError` and `TypeError`: the sender doesn't take the frame or a setting, and nothing was
+  sent.
 - `OSError`: the system could not send, or not in time. It is a `ConnectionRefusedError` if
   nothing listens on the light's port, and has the `errno` `EHOSTUNREACH` or `ENETUNREACH` if
   there is no way to the light.
@@ -140,6 +138,10 @@ otherwise builds the library, which needs Rust.
 
 The package has type hints.
 
+## Moving to 0.13
+
+[This page](https://github.com/LedFx/led-protocols/blob/main/docs/moving-to-0.13.md) has what changed since 0.12 and what to write instead.
+
 ## Moving from ledfx-senders
 
 Up to version 0.11.0 this package was `ledfx-senders`, imported as `ledfx_senders`. Only the
@@ -152,6 +154,12 @@ DDP, OPC, OSC and UDP realtime senders.
 
 [CONTRIBUTING.md](https://github.com/LedFx/led-protocols/blob/main/CONTRIBUTING.md) has how to build and test it, and how releases are made.
 [CHANGELOG.md](https://github.com/LedFx/led-protocols/blob/main/CHANGELOG.md) has what changed, and
-[PROVENANCE.md](https://github.com/LedFx/led-protocols/blob/main/PROVENANCE.md) where the code comes from. The license is
-[GPL-3.0](https://github.com/LedFx/led-protocols/blob/main/LICENSE.txt). The Rust crates in the
-wheels have [licenses of their own](https://github.com/LedFx/led-protocols/blob/main/LICENSE-THIRD-PARTY.txt).
+[PROVENANCE.md](https://github.com/LedFx/led-protocols/blob/main/PROVENANCE.md) where the code comes from.
+
+## License
+
+[MIT](https://github.com/LedFx/led-protocols/blob/main/LICENSE-MIT) or
+[Apache-2.0](https://github.com/LedFx/led-protocols/blob/main/LICENSE-APACHE), as you like. Versions
+up to 0.12.0 are under GPL-3.0. The Rust crates in the wheels have
+[licenses of their own](https://github.com/LedFx/led-protocols/blob/main/LICENSE-THIRD-PARTY.txt), and so
+do [some of the tests](https://github.com/LedFx/led-protocols/blob/main/PROVENANCE.md#licenses).

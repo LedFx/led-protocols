@@ -1,14 +1,13 @@
 """Shared packet and stateful sender implementation details."""
 
 from ipaddress import IPv4Address, IPv6Address
-from typing import ClassVar, Self, cast
+from typing import ClassVar, Self
 
 import numpy as np
-from numpy.typing import NDArray
 
 from led_protocols import _native
 from led_protocols._destination import SocketDestination, socket_destination
-from led_protocols._validation import _color, _integer, _wrapped
+from led_protocols._validation import _color, _integer, _levels
 from led_protocols.frames import Frame
 
 
@@ -24,29 +23,7 @@ def _normalize(frame: Frame, count: int, opc: bool) -> Frame:
         raise TypeError("frame must be an ndarray or byte buffer")
     if frame.size != count or (opc and frame.shape != (count // 3, 3)):
         raise ValueError("data must contain the configured number of RGB pixels")
-    dtype = frame.dtype
-    if dtype.kind not in "buif":
-        raise ValueError("unsupported channel dtype")
-    # PEP3118 identity, not dtype equality: longdouble may compare equal to f64
-    # on some platforms while exporting a different buffer format.
-    if dtype.isnative and dtype.char in "Bfd":
-        return (
-            frame
-            if frame.flags.c_contiguous and frame.flags.aligned
-            else np.require(frame, requirements=["C", "A"])
-        )
-    numeric = cast(NDArray[np.number | np.bool_], frame)
-    finite = np.isfinite(numeric)
-    if not finite.all():
-        if opc:
-            # Preserve the original first-invalid int() exception (NaN vs inf).
-            int(numeric.ravel()[np.flatnonzero(~finite)[0]])
-        raise ValueError("nonfinite channel level")
-    if not opc and dtype.kind == "f":
-        return np.ascontiguousarray(_wrapped(numeric))
-    return np.ascontiguousarray(
-        np.clip(frame, 0, 255) if opc else frame, dtype=np.uint8
-    )
+    return _levels(frame)[0]
 
 
 class _PacketSender:

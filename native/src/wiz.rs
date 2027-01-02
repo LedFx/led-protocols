@@ -1,7 +1,6 @@
 //! Colors for a WiZ lamp over UDP: one for the whole lamp, or up to 12 runs of its segments.
 //! Finding the lamp, its limits and its home's key stay outside.
 use crate::{
-    buffer::NumericPolicy,
     destination::SocketDestination,
     encoders::{Channels, SendError, push_base64},
     input::Input,
@@ -206,10 +205,7 @@ impl<T: DatagramTransport> State<T> {
     /// Send the snapshot in `channels`. Returns false, and sends nothing, if it is
     /// too soon or the lamp was just told the same.
     fn send(&mut self, now: Instant, unix_time: u64) -> Result<bool, SendError> {
-        let pixels = self
-            .channels
-            .convert(NumericPolicy::Clip)
-            .map_err(SendError::Frame)?;
+        let pixels = self.channels.convert().map_err(SendError::Frame)?;
         self.next.clear();
         self.layout.write(pixels, &mut self.next);
         let outcome = self.send_next(now, unix_time);

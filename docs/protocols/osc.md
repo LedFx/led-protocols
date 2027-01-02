@@ -50,16 +50,15 @@ when the frame was left out as unchanged. Its second argument, `now`, is the tim
 and defaults to `time.monotonic()`. If you give it, use one clock for all frames.
 
 The first frame is always sent. After a `send` that failed, the same frame counts as new.
-Frames are compared by their original values, before any conversion. Equal numbers of
-different types are equal, and so are 0.0 and -0.0. The comparison is exact:
-`uint64(2**64-1)` differs from `float64(2**64)`, although NumPy may round them to the same.
+Frames are compared by their original values: 7.2 after 7.1 is a change, although both are sent
+as 7. Equal levels of different types are equal, and so are 0.0 and -0.0. Wider integers than
+`uint8`, and a `longdouble` frame that `float64` can't hold exactly, are compared by what they
+are sent as.
 
 ## Levels
 
-A level is cut to a whole number, divided by 255 and sent as a big-endian `float32`. 255
-becomes 1.0. Levels are **not** limited to 0 to 255: 300 becomes 1.176, and -1 becomes
--0.0039. Floats from -2⁶³ up to, but not including, 2⁶³ and integers of 64 bits with a sign
-are taken. Others, NaN and infinity raise `ValueError`, and nothing changes.
+A level is [cut off and clamped](../frames.md#what-becomes-of-a-level) to a whole number from 0
+to 255, divided by 255 and sent as a big-endian `float32`. 255 becomes 1.0, and so does 300.
 
 A frame has 200 ms to go out. After that `send` raises [`OSError`](../errors.md). `close`
 sends nothing.

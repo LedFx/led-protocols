@@ -107,6 +107,13 @@ The private `_native` module and the `_test_*` methods are not part of the API.
 in `docs/protocols/` and a row in the README's table. Correct the page in the pull request that
 changes what the sender does.
 
+## License of contributions
+
+The library is under `MIT OR Apache-2.0`. Unless you say otherwise, what you contribute is under
+both licenses too, as section 5 of the Apache license has it, without further terms. Don't bring
+code of others under another license into the library. Simulated lights may have it, with the
+[rules for them](tests/reference/README.md#rules).
+
 ## Pull requests and CI
 
 The title is a [Conventional Commit](https://www.conventionalcommits.org), since it becomes the
@@ -226,23 +233,20 @@ A release build is one unit with link time optimization (`[profile.release]` in
 
 ## SIMD
 
-Levels become bytes in `native/src/convert.rs`, with one kernel for each rule (wrap, strict,
-clamp) and for `float32` and `float64`. Every kernel looks at every level, and there is no way
-around the check. Which one runs is decided when the program runs. Nothing is built for the CPU
+Levels become bytes in `native/src/convert.rs`, with one kernel for `float32` and one for
+`float64`. Every kernel looks at every level, and there is no way around the check. Which one runs is decided when the program runs. Nothing is built for the CPU
 of the build computer.
 
 | | x86-64 | AArch64 | Others |
 | --- | --- | --- | --- |
-| Levels to bytes | AVX-512 (F, DQ, BW, VL), AVX2 or SSE2 | NEON for wrap and for strict `float64`. The compiler's loops for the rest. | portable |
-| OSC levels (`osc_numeric.rs`) | AVX-512, AVX, or the compiler's loop | NEON on Linux, the compiler's loop on macOS | portable |
+| Levels to bytes | AVX-512 (F, DQ, BW, VL), AVX2 or SSE2 | the compiler's loop | portable |
 | Changed LEDs of `float64` (`change_mask.rs`) | AVX2, or the compiler's loop | the compiler's loop | portable |
 | Order and white of bytes (`color.rs`), also for OpenRGB | SSSE3 | NEON for white on Linux | portable |
 | Check bytes of AWA (`awa.rs`) | AVX2 | portable | portable |
 | White of Art-Net floats (`color.rs`) | the compiler's loop | NEON on Linux | portable |
 
 "The compiler's loop" means plain Rust that was measured at least as fast there. ARMv7 uses the
-portable code. `float32` levels for OSC become `float64` first. Rare types (`float16`,
-`longdouble`, other integers) go through NumPy or exact portable code.
+portable code. Rare types (`float16`, `longdouble`, other integers) go through NumPy.
 
 Packing has faster routes too, all plain Rust: Art-Net copies groups of up to 32 channels
 with a route of its own on x86-64. OpenRGB fills a buffer made in advance from 128 LEDs on, on the
@@ -264,7 +268,7 @@ cargo test --locked --release --lib convert::tests::benchmark_supported_kernels 
 The workflow "Manual SIMD validation and measurements" (`simd-benchmark.yml`) is started by hand.
 On Linux x86-64 and ARM64, macOS Intel and ARM64 and Windows it tests the kernels, measures them
 against the scalar code, and compares whole calls of today's build with the pinned build of
-`12d9030`. The wheels, programs, sources and their SHA-256 are frozen before and checked after. It
+`12d9030`. Or choose one runner, and another commit to compare with. The wheels, programs, sources and their SHA-256 are frozen before and checked after. It
 releases nothing, and no release waits for it.
 
 Say what a number is of. A kernel's time has neither the copy of the frame nor the packing and the

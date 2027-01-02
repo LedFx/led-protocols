@@ -37,7 +37,6 @@ fn state(pixels: usize, osc: bool) -> State<Probe> {
         previous: Original::default(),
         initialized: false,
         bytes: vec![0; pixels * 3],
-        floats: vec![0.0; pixels * 3],
         mask: vec![false; pixels],
         committed: layout.packets().to_vec(),
         layout,
@@ -121,15 +120,13 @@ fn invalid_late_value_preserves_wire_counters_and_time() {
 
 #[test]
 fn equal_typed_osc_frames_keep_validation_and_signed_zero_contracts() {
-    for kind in 0..=4 {
+    for kind in 0..=2 {
         let mut s = state(1, true);
         fn input(s: &mut State<Probe>, kind: u8) {
             s.current.kind = kind;
             s.current.bytes = vec![0; 3];
             s.current.floats = vec![-0.0; 3];
             s.current.doubles = vec![-0.0; 3];
-            s.current.signed = vec![0; 3];
-            s.current.unsigned = vec![0; 3];
         }
         input(&mut s, kind);
         s.send(0.0).unwrap();
@@ -140,10 +137,9 @@ fn equal_typed_osc_frames_keep_validation_and_signed_zero_contracts() {
         s.send(0.1).unwrap();
         assert_eq!(s.suppressed, 1);
         assert_eq!(s.committed, committed);
-        if kind == 1 || kind == 2 || kind == 4 {
-            s.current.floats[2] = f32::INFINITY;
+        if kind != 0 {
+            s.current.floats[2] = f32::NAN;
             s.current.doubles[2] = f64::NAN;
-            s.current.unsigned[2] = u64::MAX;
             assert_eq!(s.send(0.2).unwrap_err().kind(), io::ErrorKind::InvalidInput);
             assert_eq!(s.attempts, 2);
             assert_eq!(s.committed, committed);
@@ -153,14 +149,11 @@ fn equal_typed_osc_frames_keep_validation_and_signed_zero_contracts() {
         s.current.bytes[0] = 1;
         s.current.floats[0] = 1.0;
         s.current.doubles[0] = 1.0;
-        s.current.signed[0] = 1;
-        s.current.unsigned[0] = 1;
         s.output.transport.prefix = 0;
         assert!(s.send(0.3).is_err());
-        if kind == 1 || kind == 2 || kind == 4 {
+        if kind != 0 {
             s.current.floats[2] = f32::NAN;
-            s.current.doubles[2] = f64::INFINITY;
-            s.current.unsigned[2] = u64::MAX;
+            s.current.doubles[2] = f64::NAN;
             let attempts = s.attempts;
             assert_eq!(
                 s.send(0.35).unwrap_err().kind(),
@@ -189,19 +182,6 @@ fn a_failed_osc_repeat_stays_due() {
     s.send(0.61).unwrap();
     assert_eq!((s.last, s.frames), (Some(0.61), 2));
     assert_eq!(s.committed, expected);
-}
-
-#[test]
-fn malformed_equal_zero_rare_tokens_are_rejected_before_suppression() {
-    let mut s = state(1, true);
-    s.current.kind = 5;
-    s.current.rare = vec![0; 9];
-    s.send(0.0).unwrap();
-    s.current.kind = 5;
-    s.current.rare = vec![0; 9];
-    s.current.rare[2] = 1 << 40; // Reserved bits cannot hide behind canonical zero.
-    assert_eq!(s.send(0.1).unwrap_err().kind(), io::ErrorKind::InvalidInput);
-    assert_eq!((s.attempts, s.suppressed), (1, 0));
 }
 
 #[test]

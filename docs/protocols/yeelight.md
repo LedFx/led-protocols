@@ -53,8 +53,8 @@ lists `set_scene` too, but takes no color there.
 
 ## Colors and black
 
-Levels outside 0 to 255 are clamped. A lamp takes the hue from the color and how bright it is
-from a brightness of 1 to 100 percent. So `(128, 64, 0)` goes out as `(255, 128, 0)` at 50
+Levels outside 0 to 255 [are clamped](../frames.md#what-becomes-of-a-level). A lamp takes the
+hue from the color and how bright it is from a brightness of 1 to 100 percent. So `(128, 64, 0)` goes out as `(255, 128, 0)` at 50
 percent. The light is right to 2 levels of 255.
 
 No brightness is black, since the least is 1. Black switches the light off, and the next color

@@ -191,7 +191,7 @@ def test_an_invalid_frame_sends_nothing() -> None:
     setup = Setup("set_scene")
     for frame in (
         np.array([[1, 2, np.nan]]),
-        np.array([[1, 2, np.inf]], np.float32),
+        np.array([[1, 2, np.nan]], np.float32),
         np.zeros((0, 3)),
         np.zeros((2, 3)),
         np.zeros((1, 4)),

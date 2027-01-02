@@ -65,9 +65,8 @@ into the next picture, and `encode` gives that picture. A light without a new fr
 its last one, and `add` raises `ChannelsTaken` if another light has some of the channels.
 After `remove`, the next `encode` has the light's channels dark.
 
-Levels outside 0 to 255 [are clamped](../frames.md#what-becomes-of-a-level): -5 becomes 0,
-and 300 becomes 255. This differs from Art-Net, which wraps them, and from sACN, which
-refuses them. NaN and infinity raise `ValueError`. White comes out of the bytes.
+Levels outside 0 to 255 [are clamped](../frames.md#what-becomes-of-a-level). White comes out of the
+bytes.
 
 ## The serial port
 

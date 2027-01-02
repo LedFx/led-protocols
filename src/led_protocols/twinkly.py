@@ -134,9 +134,7 @@ class TwinklySender:
         """
         if self._engine.send_common(frame):
             return
-        normalized, kind, count = _pixels(
-            frame, self._channels, self._pixel_count, "clip"
-        )
+        normalized, kind, count = _pixels(frame, self._channels, self._pixel_count)
         if count != self._pixel_count:
             raise ValueError("frame must have the configured number of pixels")
         self._engine.send(normalized, kind)

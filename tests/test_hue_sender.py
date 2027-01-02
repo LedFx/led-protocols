@@ -235,6 +235,7 @@ def test_literal_vectors_and_sequence_is_constant(
             for dtype in ["u1", "i2", "u8", "f4", "f8", ">f8", np.longdouble]
         ],
         (np.array([[-0.9, 255.9, 2.9]]), b"\0\xff\2"),
+        (np.array([[-300, 256, 1e300]]), b"\0\xff\xff"),
         (np.array([[1, 99, 2, 99, 255, 99]])[:, ::2], b"\1\2\xff"),
     ],
 )
@@ -259,26 +260,15 @@ def test_numeric_frames_match_wire(
 
 @pytest.mark.hue_oracle
 @pytest.mark.parametrize("dtype", ["f4", "f8", ">f8", np.longdouble])
-@pytest.mark.parametrize(
-    "levels,error",
-    [
-        ([256, 0, 0], ValueError),
-        ([-1, 0, 0], ValueError),
-        ([256, float("nan"), float("inf")], ValueError),
-        ([256, float("inf"), float("nan")], OverflowError),
-    ],
-)
 def test_invalid_numeric_input_leaves_session_usable(
     oracle: StrictOracle,
     dtype: object,
-    levels: list[float],
-    error: type[Exception],
 ) -> None:
     sender = make_sender(oracle.port)
     try:
         sender.connect()
-        with pytest.raises(error):
-            sender.send(np.array([levels], dtype=dtype))  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            sender.send(np.array([[256, 0, float("nan")]], dtype=dtype))  # type: ignore[arg-type]
         oracle.expect_no_plaintext(0.03)
         assert sender.connected
         sender.send(bytes(3))

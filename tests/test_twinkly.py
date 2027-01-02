@@ -143,7 +143,7 @@ def test_an_invalid_frame_sends_nothing() -> None:
     sender = strip(3, 2)
     for frame in (
         np.array([[1, 2, 3], [4, 5, np.nan]]),
-        np.array([[1, 2, 3], [4, np.inf, 6]], np.float32),
+        np.array([[1, 2, 3], [4, np.nan, 6]], np.float32),
         np.zeros((1, 3)),
         np.zeros((3, 3)),
         np.zeros((2, 4)),

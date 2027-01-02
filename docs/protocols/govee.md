@@ -13,7 +13,7 @@ assert message.startswith(b'{"msg": {"cmd": "razer"')
 ```
 
 A frame has 1 to 255 segments. `stretch` is a flag in the message. Levels outside 0 to 255
-[wrap](../frames.md#what-becomes-of-a-level).
+[are clamped](../frames.md#what-becomes-of-a-level).
 
 Govee has not published this command; the format was found by reverse engineering. The colors
 are in base64 within JSON. Decoded, they are 0xBB, the length as two bytes with the high one
