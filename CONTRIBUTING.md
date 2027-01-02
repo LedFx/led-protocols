@@ -120,17 +120,18 @@ The title is a [Conventional Commit](https://www.conventionalcommits.org), since
 commit on `main` and the line in the changelog. CI checks it. Two checks are required:
 `CI passed` and `Conventional PR title`.
 
-CI builds 42 wheels: seven Pythons (3.11 to 3.15, 3.14t and 3.15t) for Linux on x86-64, ARM64
-and ARMv7, Windows on x86-64, and macOS on Intel and ARM64. What runs when:
+CI builds 56 wheels: seven Pythons (3.11 to 3.15, 3.14t and 3.15t) for Linux on x86-64, ARM64
+and ARMv7, Alpine on x86-64 and ARM64, Windows on x86-64, and macOS on Intel and ARM64. What runs
+when:
 
 | | |
 | --- | --- |
-| Pull request | Everything, but Intel macOS only if native or packaging code changes. |
-| Merge queue | Lint, the Rust tests, and the Linux x86-64 and Windows wheels on Python 3.11 and 3.15. |
+| Pull request | Everything, but Intel macOS only if native or packaging code changes, and for Alpine only the wheels for Python 3.14. |
+| Merge queue | Lint, the Rust tests, and the Linux x86-64 (glibc) and Windows wheels on Python 3.11 and 3.15. |
 | `main`, tags, weekly, started by hand | Everything. |
 | A release's version bump, or the changelog alone | Lint. Its tag runs everything before publishing. |
 
-So a fault on Intel macOS alone, or one that the [merge queue](https://github.com/LedFx/.github/blob/main/docs/merge-queue.md)
+So a fault on Intel macOS or with another Python on Alpine alone, or one that the [merge queue](https://github.com/LedFx/.github/blob/main/docs/merge-queue.md)
 doesn't look for, can show after a merge, but not after a release. If you change how the Intel
 jobs run, start CI by hand on your branch.
 
@@ -139,6 +140,10 @@ have the native engine and no LedFx, and free-threaded Pythons must keep the GIL
 threads send at the same time. cibuildwheel itself runs only the two smoke scripts,
 `ci/native_wheel_smoke.py` and `ci/hue_wheel_smoke.py`, and the runtime jobs run the test suite
 on each wheel. That makes 35 cells of Python and platform, all with the Hue oracle.
+
+The 14 wheels for Alpine (musl) come from the same jobs as the others for x86-64 and ARM64. The
+suite runs on one of them, for Python 3.14 on x86-64, in `python:3.14-alpine`. They link GCC's
+unwinder statically, since that image has no `libgcc_s`.
 
 ARMv7 wheels are built and tested in 32-bit containers on ARM64 runners, under QEMU where the
 runner can't run 32-bit code. PyPI has no NumPy wheels for ARMv7. So each of the seven is
@@ -157,7 +162,7 @@ builds and tests it outside a checkout.
 
 Which wheels are built is set in `[tool.cibuildwheel]` in `pyproject.toml`, and on which runner
 in `[[tool.release-ci.targets]]`. cibuildwheel's version is pinned once, in the `wheel-build`
-group: change it together with `uv.lock`. PyO3 0.29 doesn't support free-threaded 3.13t
+group: change it together with `uv.lock`. PyO3 supports free-threaded 3.13t no more since 0.29
 ([changelog](https://pyo3.rs/v0.29.2/changelog.html), #5865).
 
 The oldest macOS for a wheel comes from both Rust and Python: on Intel 10.12 for CPython 3.11,
@@ -190,8 +195,8 @@ ahead of it would be in the release but not in its notes.
 2. The tag starts `.github/workflows/ci.yml`. It stops at once if the tag and the versions in
    `pyproject.toml`, `__init__.py`, `native/Cargo.toml`, both lock files and the release manifest
    differ.
-3. All six platforms are built, and the 43 installed wheels (35, and eight on ARMv7), the
-   source distribution and the Rust and Hue tests must pass.
+3. All six platforms are built, and the 44 installed wheels (35, one on Alpine, and
+   eight on ARMv7), the source distribution and the Rust and Hue tests must pass.
 4. One job publishes the files of this same run with the
    [shared release steps](https://github.com/LedFx/release-ci), pinned by SHA. It checks that no
    wheel is missing, the metadata, the tag and the hashes, uploads to PyPI, checks GitHub's
