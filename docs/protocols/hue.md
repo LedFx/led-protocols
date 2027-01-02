@@ -46,8 +46,10 @@ Only one program at a time can stream to an area.
 | `close_timeout` | 0.2 | Seconds, more than 0. |
 
 A message to the bridge has at most 20 channels. An area with more gets several messages for each
-frame, one after the other. Keep the identity and the key
-of logs and reports. The sender puts them in no error and no `repr`.
+frame, one after the other.
+
+Keep the identity and the key out of logs and reports. The sender puts them in no error and no
+`repr`.
 
 ## The key in memory
 
