@@ -54,4 +54,4 @@ def test_what_one_version_cannot_run_has_no_comparison() -> None:
     assert "| old | - | 5 | no comparison |" in text
     assert "| new | - | 7 | no comparison |" in text
     assert "2 can't be compared" in text
-    assert "- Before, old: TypeError: what" in text
+    assert "- Before: TypeError: what\n  (old)" in text

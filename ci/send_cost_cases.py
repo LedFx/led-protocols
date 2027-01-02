@@ -145,7 +145,9 @@ def main(package: Path, report: Path) -> None:
                 call()
             # Whatever an older or a newer version says to these calls.
             except Exception as error:  # noqa: BLE001
-                wrong[name] = f"{type(error).__name__}: {error}"
+                # Without the folder of this run.
+                message = str(error).replace(f"{package}/", "")
+                wrong[name] = f"{type(error).__name__}: {message}"
                 continue
             wrong[name] = None
             gc.collect()

@@ -22,9 +22,9 @@ from typing import TypedDict
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = Path(__file__).with_name("send_cost_cases.py")
-# More than this is the change, and not where things happen to lie in memory: see
-# CONTRIBUTING.md.
-NOISE = 0.03
+# What is marked. Code that didn't change differs by up to 0.4 %, also when other code did:
+# see CONTRIBUTING.md.
+LIMIT = 0.03
 
 
 class Report(TypedDict):
@@ -142,34 +142,36 @@ def table(base: dict[str, Count], head: dict[str, Count]) -> str:
             continue
         change = now.instructions / before.instructions - 1
         text = f"{change:+.1%}"
-        if abs(change) > NOISE:
+        if abs(change) > LIMIT:
             text = f"**{text}, {'more' if change > 0 else 'less'} work**"
         row = f"| {name} | {before.instructions:,.0f} | {now.instructions:,.0f} | {text} |"
         changes.append((change, row))
     changes.sort(key=lambda each: -abs(each[0]))
-    more = sum(change > NOISE for change, _ in changes)
-    less = sum(change < -NOISE for change, _ in changes)
+    more = sum(change > LIMIT for change, _ in changes)
+    less = sum(change < -LIMIT for change, _ in changes)
     lines = [
         "### Instructions of a send, in our own code",
         "",
         f"Of {len(head)} cases {more} became more work and {less} less, by more than"
-        f" {NOISE:.0%}."
+        f" {LIMIT:.0%}."
         + (f" {len(others)} can't be compared." if others else "")
-        + " Smaller changes are noise. The system's share is not in it.",
+        + " Without a change it is up to 0.4%. The system's share is not in it.",
         "",
         "| Case | Before | After | Change |",
         "| --- | ---: | ---: | ---: |",
         *(row for _, row in changes),
         *others,
     ]
-    reasons = {
-        f"- {when}, {name}: {count.wrong}"
-        for when, version in (("Before", base), ("After", head))
-        for name, count in version.items()
-        if count.instructions is None
-    }
+    reasons: dict[str, list[str]] = {}
+    for when, version in (("Before", base), ("After", head)):
+        for name, count in version.items():
+            if count.instructions is None:
+                reasons.setdefault(f"{when}: {count.wrong}", []).append(name)
     if reasons:
-        lines += ["", "No comparison:", "", *sorted(reasons)]
+        lines += ["", "No comparison:", ""]
+        lines += [
+            f"- {wrong}\n  ({'; '.join(names)})" for wrong, names in reasons.items()
+        ]
     return "\n".join(lines) + "\n"
 
 

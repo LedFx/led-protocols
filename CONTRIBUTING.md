@@ -280,9 +280,9 @@ Valgrind and Rust:
 uv run --frozen --only-group dev --python 3.12 python ci/send_cost.py origin/main
 ```
 
-It compares that commit with your files as they are. What changed by more than 3 % is marked. Two
-builds of the same commit differed by at most 0.2 % (2 January 2027, x86-64), so a smaller change is
-mostly real too.
+It compares that commit with your files as they are. What changed by more than 3 % is marked. A
+smaller change can be real too: two builds of the same commit differed by at most 0.2 %, and a change
+in code that no case calls made 0.4 % (2 January 2027, x86-64).
 
 It sees only our own code, from the call in Python to the finished packets. It doesn't see:
 
