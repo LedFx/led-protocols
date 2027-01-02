@@ -3,6 +3,7 @@ pub mod artnet;
 mod awa;
 pub mod buffer;
 mod change_mask;
+mod check_bytes;
 mod clock;
 pub mod color;
 mod convert;
@@ -367,3 +368,7 @@ impl Engine {
         Ok(sender.universes.packets(Bank::Committed).1.to_vec())
     }
 }
+
+#[cfg(fuzzing)]
+#[path = "../fuzz/python/mod.rs"]
+pub mod fuzz;

@@ -407,3 +407,7 @@ impl WizEngine {
 #[cfg(test)]
 #[path = "../tests/wiz.rs"]
 mod tests;
+
+#[cfg(fuzzing)]
+#[path = "../fuzz/python/wiz.rs"]
+pub mod fuzz;

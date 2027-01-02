@@ -1,0 +1,314 @@
+name: Memory safety
+
+# The fuzz targets and the sanitizers ("Memory safety" in CONTRIBUTING.md). Together the jobs
+# reach every unsafe block and function of native/, and the last one proves it: what no
+# run reached, and no exception in ci/unsafe_exceptions.toml explains, fails the workflow.
+#
+# This log is public. A run that finds something says only which one it was and how to repeat
+# it on your own computer (--quiet). Don't print or upload an input or a trace here.
+on:
+  schedule:
+    - cron: "23 2 * * 6"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+env:
+  # A nightly, as the sanitizers and cargo-fuzz need. Nothing else here is built with it.
+  FUZZ_TOOLCHAIN: nightly-2027-01-01
+  CARGO_FUZZ: 0.13.2
+  UV_PYTHON: "3.14"
+  UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}/.venv
+
+jobs:
+  fuzz:
+    name: Fuzz ${{ matrix.area }} (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+        area: [kernels, transport_send, transport_receiver, python]
+        include:
+          - { runner: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { area: kernels, seconds: 150 }
+          - { area: transport_send, seconds: 600 }
+          - { area: transport_receiver, seconds: 600 }
+          - { area: python, seconds: 180 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.11
+          install_args: uv
+          cache: false
+      - name: Install the nightly and Python with NumPy
+        shell: bash
+        run: |
+          rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal --component llvm-tools --component rust-src
+          uv sync --frozen --only-group dev
+      - run: cargo "+$FUZZ_TOOLCHAIN" install cargo-fuzz --version "$CARGO_FUZZ" --locked
+      # As a release, and with the checks of a debug build. Each hides what the other finds.
+      # In a network of its own, as the transport's targets really send.
+      - run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # The inner shell expands $@.
+          # shellcheck disable=SC2016
+          alone=(unshare --map-root-user --net bash -euc
+            'ip link set lo up; ip route add 224.0.0.0/4 dev lo; exec "$@"' alone)
+          run=(uv run --no-sync python native/fuzz/run.py)
+          "${alone[@]}" "${run[@]}" fuzz "$AREA" --seconds "$SECONDS_EACH" --quiet
+          "${alone[@]}" "${run[@]}" fuzz "$AREA" --checked --seconds "$SECONDS_EACH" --quiet
+          "${alone[@]}" "${run[@]}" coverage "$AREA" --output reached --quiet
+        env:
+          AREA: ${{ matrix.area }}
+          SECONDS_EACH: ${{ matrix.seconds }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # The Rust target comes first: the last job takes it from the name.
+          name: ${{ matrix.target }}+fuzz-${{ matrix.area }}
+          path: reached
+          retention-days: 7
+          if-no-files-found: error
+
+  tests:
+    name: Tests with AddressSanitizer (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { runner: windows-latest, target: x86_64-pc-windows-msvc }
+          - { runner: macos-latest, target: aarch64-apple-darwin }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.11
+          install_args: uv
+          cache: false
+      - name: Install the nightly and Python with NumPy
+        shell: bash
+        run: |
+          rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal --component llvm-tools --component rust-src
+          uv sync --frozen --only-group dev
+      - name: Find the sanitizer's library of Visual Studio
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          vswhere="$(cygpath -u 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe')"
+          library="$("$vswhere" -latest -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\clang_rt.asan_dynamic-x86_64.dll' | tail -n 1)"
+          dirname "$(cygpath -u "$library")" | xargs cygpath -w >> "$GITHUB_PATH"
+      - run: uv run --no-sync python native/fuzz/run.py tests library --output reached --quiet
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}+tests
+          path: reached
+          retention-days: 7
+          if-no-files-found: error
+
+  # GitHub's computers differ: many have no AVX-512, and none lacks AVX2. Intel's emulator
+  # has each processor, and stops at an instruction that the chosen one doesn't know, so
+  # this also finds a kernel that runs without a look at what the processor has.
+  processors:
+    name: Other processors (${{ matrix.chip }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Ice Lake has AVX-512, Haswell AVX2, Nehalem SSE 4.2.
+        chip: [icl, hsw, nhm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.11
+          install_args: uv
+          cache: false
+      - name: Install the nightly and Python with NumPy
+        shell: bash
+        run: |
+          rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal --component llvm-tools --component rust-src
+          uv sync --frozen --only-group dev
+      - name: Install Intel's Software Development Emulator
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/sde.tar.xz" "$SDE_URL"
+          echo "$SDE_SHA512  $RUNNER_TEMP/sde.tar.xz" | sha512sum --check
+          mkdir "$RUNNER_TEMP/sde"
+          tar -xJf "$RUNNER_TEMP/sde.tar.xz" -C "$RUNNER_TEMP/sde" --strip-components 1
+        env:
+          SDE_URL: https://downloadmirror.intel.com/934942/sde-external-10.17.0-2026-12-02-lin.tar.xz
+          SDE_SHA512: 9c6d0d012648cb50eadb63d9fcb5813ae0d5dd253ac86201618e88742dfe5a30d6d184c8255243cb8a2047d6c36c772f40aa6fca5676c2858c30ef6b667cda43
+      - run: |
+          emulated=(--output reached --sanitizer none --under "$RUNNER_TEMP/sde/sde64 -$CHIP --" --quiet)
+          # Only the kernels. The tests that send have deadlines too short for an emulator, and
+          # the transport's targets need addresses that it keeps for itself.
+          uv run --no-sync python native/fuzz/run.py tests targets "${emulated[@]}" \
+            --only kernels made_up_inputs
+          uv run --no-sync python native/fuzz/run.py tests library "${emulated[@]}" \
+            --only convert color change_mask check_bytes
+        env:
+          CHIP: ${{ matrix.chip }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: x86_64-unknown-linux-gnu+${{ matrix.chip }}
+          path: reached
+          retention-days: 7
+          if-no-files-found: error
+
+  # What the transport gives the system has other sizes with 32 bits and with musl.
+  layouts:
+    name: Other layouts (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: armv7-unknown-linux-gnueabihf
+            packages: gcc-arm-linux-gnueabihf libc6-dev-armhf-cross qemu-user
+            under: qemu-arm -L /usr/arm-linux-gnueabihf
+            # All but the recorder: QEMU doesn't know its socket's options.
+            only: "made_up_inputs tests:: what_arrives"
+          - target: armv7-unknown-linux-musleabihf
+            packages: qemu-user
+            under: qemu-arm
+            only: "made_up_inputs tests:: what_arrives"
+          - target: x86_64-unknown-linux-musl
+            packages: musl-tools
+            under: ""
+            only: ""
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.11
+          install_args: uv
+          cache: false
+      - name: Install the nightly and Python with NumPy
+        shell: bash
+        run: |
+          rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal --component llvm-tools --component rust-src
+          uv sync --frozen --only-group dev
+      - name: Install what builds and runs it
+        run: |
+          rustup target add --toolchain "$FUZZ_TOOLCHAIN" "$TARGET"
+          # packages.microsoft.com answers 403 at times, failing apt-get update; nothing here installs from it.
+          sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com {} \; -print -delete
+          sudo apt-get update
+          read -ra packages <<< "$PACKAGES"
+          sudo apt-get install -y "${packages[@]}"
+        env:
+          PACKAGES: ${{ matrix.packages }}
+          TARGET: ${{ matrix.target }}
+      - run: |
+          read -ra only <<< "$ONLY"
+          uv run --no-sync python native/fuzz/run.py tests targets \
+            --target "$TARGET" --sanitizer none --under "$UNDER" --quiet --only "${only[@]}"
+        env:
+          ONLY: ${{ matrix.only }}
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER: arm-linux-gnueabihf-gcc
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER: rust-lld
+          TARGET: ${{ matrix.target }}
+          UNDER: ${{ matrix.under }}
+
+  # Miri knows Rust's rules for pointers, which no sanitizer does. It runs no Python.
+  miri:
+    name: Miri
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.11
+          install_args: uv
+          cache: false
+      - name: Install the nightly and Python with NumPy
+        shell: bash
+        run: |
+          rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal --component miri --component rust-src
+          uv sync --frozen --only-group dev
+      - run: uv run --no-sync python native/fuzz/run.py miri --quiet
+
+  threads:
+    name: Threads (${{ matrix.python }}, ${{ matrix.sanitizer }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # With a GIL they also resize a frame while another thread's send waits with it.
+        include:
+          - { python: "3.14", sanitizer: address }
+          - { python: 3.14t, sanitizer: address }
+          - { python: 3.14t, sanitizer: thread }
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.11
+          install_args: uv
+          cache: false
+      - name: Install the nightly and Python with NumPy
+        shell: bash
+        run: |
+          rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal --component llvm-tools --component rust-src
+          uv sync --frozen --only-group dev
+      - run: |
+          for what in threads races; do
+            uv run --no-sync python native/fuzz/run.py calls "$what" --seconds 300 \
+              --sanitizer "$SANITIZER" --quiet
+          done
+        env:
+          SANITIZER: ${{ matrix.sanitizer }}
+
+  compare:
+    name: Every unsafe block was reached
+    needs: [fuzz, tests, processors]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.11
+          install_args: uv
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: reached
+      - run: |
+          runs=()
+          for file in reached/*/*.json; do
+            folder="$(basename "$(dirname "$file")")"
+            runs+=("${folder%%+*}=$file")
+          done
+          uv run --no-project python ci/unsafe_blocks.py compare "${runs[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash # with pipefail

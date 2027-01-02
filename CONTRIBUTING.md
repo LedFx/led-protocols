@@ -255,7 +255,7 @@ of the build computer.
 | Levels to bytes | AVX-512 (F, DQ, BW, VL), AVX2 or SSE2 | the compiler's loop | portable |
 | Changed LEDs of `float64` (`change_mask.rs`) | AVX2, or the compiler's loop | the compiler's loop | portable |
 | Order and white of bytes (`color.rs`), also for OpenRGB | SSSE3 | NEON for white on Linux | portable |
-| Check bytes of AWA (`awa.rs`) | AVX2 | portable | portable |
+| Check bytes of AWA (`check_bytes.rs`) | AVX2 | portable | portable |
 | White of Art-Net floats (`color.rs`) | the compiler's loop | NEON on Linux | portable |
 
 "The compiler's loop" means plain Rust that was measured at least as fast there. ARMv7 uses the
@@ -267,7 +267,75 @@ platforms where that was measured (x86-64 without Intel macOS, and ARM64). Adali
 `color.rs`, and one copy for RGB. Everything else uses the plain version.
 
 A new kernel needs a portable version, a test that compares the two over many lengths and
-alignments, and a benchmark. Keep it only where it is measured faster.
+alignments, a place among the kernels in `native/fuzz/kernels`, and a benchmark. Keep it only
+where it is measured faster.
+
+## Memory safety
+
+`python ci/unsafe_blocks.py list` names every `unsafe` block and function. Write above each one what
+it needs and who sees to that. `native/fuzz` has the programs that check it. It is a crate of its
+own, for [cargo-fuzz](https://rust-fuzz.github.io/book/cargo-fuzz.html), which no build of the
+library uses and the source distribution leaves out.
+
+| Targets | What runs | Compared with |
+| --- | --- | --- |
+| `kernels_*` | each SIMD kernel of the processor, next to memory that nobody may touch | a plain loop |
+| `transport_*` | batches of datagrams, and the recorder | what was given, and what the system was told |
+| `python_answers`, `python_dtls` | what a LIFX, Yeelight or WiZ light or a Hue bridge sends, or anybody else | a model of the protocol |
+| `python_calls` | calls of every sender and encoder from Python: frames in all forms, buffers whose fields don't fit, calls within calls | the same levels as bytes, and simple encoders |
+
+They need Linux, a nightly Rust, a C++ compiler and cargo-fuzz:
+
+```sh
+rustup toolchain install nightly --component llvm-tools --component rust-src
+cargo install cargo-fuzz --locked
+mise run fuzz --seconds 60               # every target, for 60 seconds each
+mise run fuzz kernels --seconds 600      # those of one area, or one target
+```
+
+This builds the library as a release has it. `--checked` also turns on the checks for overflows
+and those of the standard library. They find some faults earlier and hide others, so CI does both.
+The transport's targets send to loopback and to multicast groups: run them in a network namespace
+(`unshare -rn`, with `lo` up) if others are on your network.
+
+`native/fuzz/run.py` has more: threads, also on a Python without a GIL, with AddressSanitizer or
+ThreadSanitizer, the library's tests with AddressSanitizer or on an emulated processor, and the
+coverage of each. The targets of the kernels and of the transport run without cargo-fuzz too, over
+made-up inputs: `run.py tests targets` does that on any processor, and `run.py miri` under Miri.
+
+The sanitizers see the library and its crates, but not what Python and NumPy do themselves. They
+find a read past a frame, as the sanitizer knows where NumPy's memory ends, but not a race with
+NumPy's own writes.
+
+### When a target finds something
+
+cargo-fuzz keeps the input in `native/fuzz/artifacts/TARGET/`. In `native/`
+
+```sh
+cargo +nightly fuzz run -O TARGET fuzz/artifacts/TARGET/crash-...   # does it again
+cargo +nightly fuzz tmin -O TARGET fuzz/artifacts/TARGET/crash-...  # makes it smaller
+```
+
+Leave `-O` out for what `--checked` found.
+
+If somebody else's frame, packet or call could do harm with it, tell the maintainers in private, and
+open no issue and no pull request before they answer. Then make a test of it that fails without the
+repair, where the other tests of that code are: `native/tests/` for a kernel, a parser or the
+transport, and `tests/` for a call from Python. Add the small input to
+`native/fuzz/seeds/TARGET.txt` too, as a line of hex digits (`xxd -p -c 0 FILE`). All runs start
+from these.
+
+### In CI
+
+Each pull request tries the kernels and the transport with made-up inputs. `memory-safety.yml` does
+the rest, every week and by hand. It fuzzes on x86-64 and ARM64, runs the tests with
+AddressSanitizer on Linux, Windows and macOS, and the kernels on emulated processors with and
+without AVX2 and AVX-512. Its last job compares all that ran with the list of the unsafe code. A
+block that nothing reached fails it, so a new one needs a test or a target. What can't be reached
+stands in `ci/unsafe_exceptions.toml` with the reason.
+
+Everybody can read its log, so a run that finds something only says which one, and how to do it again
+at home.
 
 ## Benchmarks
 

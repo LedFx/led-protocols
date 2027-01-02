@@ -63,7 +63,7 @@ pub fn to_bytes<L: Level>(levels: &[L], bytes: &mut [u8]) -> Result<(), &'static
 
 macro_rules! scalar {
     ($name:ident, $level:ty) => {
-        fn $name(input: &[$level], output: &mut [u8]) -> bool {
+        pub(crate) fn $name(input: &[$level], output: &mut [u8]) -> bool {
             let mut nan = false;
             for (&value, target) in input.iter().zip(output) {
                 nan |= value.is_nan();
@@ -81,11 +81,11 @@ scalar!(scalar_f64, f64);
 /// end make 0 of it, as of anything negative. `max` and `min` give their second operand if one
 /// is NaN.
 #[cfg(target_arch = "x86_64")]
-mod x86 {
+pub(crate) mod x86 {
     use std::arch::x86_64::*;
 
     #[inline]
-    pub(super) fn avx512_available() -> bool {
+    pub(crate) fn avx512_available() -> bool {
         // Standard runtime detection includes the OS extended-state support.
         std::arch::is_x86_feature_detected!("avx512f")
             && std::arch::is_x86_feature_detected!("avx512dq")
@@ -93,7 +93,7 @@ mod x86 {
             && std::arch::is_x86_feature_detected!("avx512vl")
     }
     #[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
-    pub(super) unsafe fn f64_avx512(input: &[f64], output: &mut [u8]) -> bool {
+    pub(crate) unsafe fn f64_avx512(input: &[f64], output: &mut [u8]) -> bool {
         let (inputs, inputs_tail) = input.as_chunks::<8>();
         let (outputs, outputs_tail) = output.as_chunks_mut::<8>();
         let mut nan = 0;
@@ -109,7 +109,7 @@ mod x86 {
         super::scalar_f64(inputs_tail, outputs_tail) | (nan != 0)
     }
     #[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
-    pub(super) unsafe fn f32_avx512(input: &[f32], output: &mut [u8]) -> bool {
+    pub(crate) unsafe fn f32_avx512(input: &[f32], output: &mut [u8]) -> bool {
         let (inputs, inputs_tail) = input.as_chunks::<16>();
         let (outputs, outputs_tail) = output.as_chunks_mut::<16>();
         let mut nan = 0;
@@ -128,7 +128,7 @@ mod x86 {
     }
 
     #[target_feature(enable = "sse2")]
-    pub(super) unsafe fn f64_sse2(input: &[f64], output: &mut [u8]) -> bool {
+    pub(crate) unsafe fn f64_sse2(input: &[f64], output: &mut [u8]) -> bool {
         let (inputs, inputs_tail) = input.as_chunks::<2>();
         let (outputs, outputs_tail) = output.as_chunks_mut::<2>();
         let most = _mm_set1_pd(255.0);
@@ -145,7 +145,7 @@ mod x86 {
         super::scalar_f64(inputs_tail, outputs_tail) | (nan != 0)
     }
     #[target_feature(enable = "sse2")]
-    pub(super) unsafe fn f32_sse2(input: &[f32], output: &mut [u8]) -> bool {
+    pub(crate) unsafe fn f32_sse2(input: &[f32], output: &mut [u8]) -> bool {
         let (inputs, inputs_tail) = input.as_chunks::<4>();
         let (outputs, outputs_tail) = output.as_chunks_mut::<4>();
         let most = _mm_set1_ps(255.0);
@@ -163,7 +163,7 @@ mod x86 {
     }
 
     #[target_feature(enable = "avx2")]
-    pub(super) unsafe fn f64_avx2(input: &[f64], output: &mut [u8]) -> bool {
+    pub(crate) unsafe fn f64_avx2(input: &[f64], output: &mut [u8]) -> bool {
         let (inputs, inputs_tail) = input.as_chunks::<4>();
         let (outputs, outputs_tail) = output.as_chunks_mut::<4>();
         let most = _mm256_set1_pd(255.0);
@@ -182,7 +182,7 @@ mod x86 {
     }
 
     #[target_feature(enable = "avx2")]
-    pub(super) unsafe fn f32_avx2(input: &[f32], output: &mut [u8]) -> bool {
+    pub(crate) unsafe fn f32_avx2(input: &[f32], output: &mut [u8]) -> bool {
         let (inputs, inputs_tail) = input.as_chunks::<8>();
         let (outputs, outputs_tail) = output.as_chunks_mut::<8>();
         let most = _mm256_set1_ps(255.0);
