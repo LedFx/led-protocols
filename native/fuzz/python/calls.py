@@ -998,6 +998,8 @@ def shared_senders(stop: threading.Event) -> list[Callable[[], None]]:
         ]
     )
     closed = iter(range(len(short) - 1))
+    # Without a GIL two threads can take a range beyond its end.
+    one_by_one = threading.Lock()
     current = [0]
 
     def add(sender: SharedArtNetSender | SharedE131Sender) -> Part:
@@ -1037,8 +1039,10 @@ def shared_senders(stop: threading.Event) -> list[Callable[[], None]]:
         return work
 
     def closing() -> None:
-        for number in closed:
-            if stop.wait(0.05):
+        while not stop.wait(0.05):
+            with one_by_one:
+                number = next(closed, None)
+            if number is None:
                 return
             current[0] = number + 1
             for sender in short[number]:
