@@ -22,6 +22,7 @@ mod osc;
 pub mod output;
 mod pace;
 mod realtime;
+mod refused;
 pub mod sender;
 mod test_gate;
 pub mod transport;

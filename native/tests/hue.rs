@@ -13,6 +13,8 @@ struct Observed {
 }
 
 struct FakeIo {
+    /// Reports a closed port, before what is incoming.
+    refused: bool,
     incoming: VecDeque<Vec<u8>>,
     blocked: bool,
     short: bool,
@@ -28,6 +30,9 @@ impl DatagramIo for FakeIo {
         self.observed.lock().unwrap().receives += 1;
         if let Some(receiving) = self.receiving.take() {
             receiving.send(()).unwrap();
+        }
+        if std::mem::take(&mut self.refused) {
+            return Err(ErrorKind::ConnectionRefused.into());
         }
         if let Some(data) = self.incoming.pop_front() {
             thread::sleep(self.delay);
@@ -67,6 +72,7 @@ fn fake() -> (FakeIo, Arc<Mutex<Observed>>) {
     let observed = Arc::new(Mutex::new(Observed::default()));
     (
         FakeIo {
+            refused: false,
             incoming: VecDeque::new(),
             blocked: false,
             short: false,
@@ -493,6 +499,30 @@ fn fatal_alert_disposes_session() {
         Err(HueError::Alert(40))
     ));
     assert_disposed(&client, &observed);
+}
+
+// Linux reports a closed port before the datagrams that came first.
+#[test]
+fn a_closed_port_does_not_hide_why_the_bridge_ended_the_session() {
+    for says_why in [true, false] {
+        let (mut io, observed) = fake();
+        io.refused = true;
+        if says_why {
+            io.incoming
+                .push_back(vec![21, 254, 253, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 115]);
+        }
+        let mut client = candidate(io);
+        let result = client.service(Instant::now(), &Cancellation::new());
+        match result {
+            Err(HueError::Alert(115)) => assert!(says_why),
+            Err(HueError::Io(error)) => {
+                assert!(!says_why, "{error}");
+                assert_eq!(error.kind(), ErrorKind::ConnectionRefused);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_disposed(&client, &observed);
+    }
 }
 
 #[test]

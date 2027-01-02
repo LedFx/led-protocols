@@ -11,6 +11,8 @@ mod deadline;
 mod output;
 #[path = "../../../bench/receiver/recording.rs"]
 mod recording;
+#[path = "../../../src/refused.rs"]
+mod refused;
 #[path = "../../../bench/receiver/socket.rs"]
 mod socket;
 #[cfg(not(miri))]
