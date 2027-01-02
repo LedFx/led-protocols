@@ -158,10 +158,15 @@ def encode_hue(
 ) -> bytes:
     """A HueStream message of version 2, for a DTLS session of your own.
 
-    The arguments are HueSender's.
+    It takes at most 20 channels. An area can have more: HueSender sends several messages
+    for it, each with a part of the channels. The other arguments are HueSender's.
     """
     identifier = _hue_layout(entertainment_id, channel_ids, sequence)
-    data, kind, count = _rgb(frame, 256)
+    if len(channel_ids) > 20:
+        raise ValueError(
+            f"a Hue message has at most 20 channels, not {len(channel_ids)}"
+        )
+    data, kind, count = _rgb(frame, 20)
     if len(channel_ids) != count:
         raise ValueError("channel IDs must match RGB pixels")
     return _native.encode_hue(data, kind, count, identifier, channel_ids, sequence)

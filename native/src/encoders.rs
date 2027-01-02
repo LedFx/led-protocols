@@ -501,10 +501,14 @@ mod tests {
                 } else {
                     [4, 3, 2, 1, 0]
                 } {
-                    if (operation == 3 && pixels > 255) || (operation == 4 && pixels > 256) {
+                    if (operation == 3 && pixels > 255)
+                        || (operation == 4 && pixels > hue::MOST_CHANNELS)
+                    {
                         continue;
                     }
-                    let ids: Vec<u8> = (0..pixels.min(256)).map(|i| i as u8).collect();
+                    let ids: Vec<u8> = (0..pixels.min(hue::MOST_CHANNELS))
+                        .map(|i| i as u8)
+                        .collect();
                     let id = b"12345678-1234-1234-1234-123456789abc";
                     let layout = HueLayout::new(id, &ids, 0).unwrap();
                     let started = Instant::now();

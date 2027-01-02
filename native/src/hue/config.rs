@@ -8,6 +8,8 @@ use std::{fmt, io};
 pub enum HueError {
     Configuration(&'static str),
     Protocol(&'static str),
+    /// The bridge ended the session, or refused one, with this TLS alert.
+    Alert(u8),
     Io(io::Error),
     Timeout,
     /// `close` was called.
@@ -23,6 +25,7 @@ impl fmt::Display for HueError {
         formatter.write_str(match self {
             Self::Configuration(_) => "configuration",
             Self::Protocol(_) => "dtls",
+            Self::Alert(_) => "alert",
             Self::Io(_) => "io",
             Self::Timeout => "timeout",
             Self::Closed => "closed",

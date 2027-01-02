@@ -126,7 +126,7 @@ def test_the_hue_example_reaches_a_bridge(
     code: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     key = bytes.fromhex("00112233445566778899aabbccddeeff")
-    with StrictOracle(oracle_executable(), b"application-identity", key) as bridge:
+    with StrictOracle(oracle_executable(), b"hue-application-id", key) as bridge:
         _run(code, bridge.port, tmp_path, monkeypatch)
         message = bridge.receive(52 + 2 * 7, 2)
     red, blue = bytes([7, 255, 255, 0, 0, 0, 0]), bytes([12, 0, 0, 128, 128, 255, 255])

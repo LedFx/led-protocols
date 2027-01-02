@@ -130,7 +130,7 @@ from led_protocols import HueSender
 area = HueSender(
     "192.0.2.10",
     (7, 12),
-    psk_identity=b"application-identity",
+    psk_identity=b"hue-application-id",  # as before
     client_key=bytes.fromhex("00112233445566778899aabbccddeeff"),
     entertainment_id="12345678-1234-1234-1234-123456789abc",
 )
@@ -147,7 +147,9 @@ area.close()
 | after an error the sender was of no use | call `connect()` again |
 | `send` before `connect()` raised `ConnectionError` | `RuntimeError` |
 | any call but `close` after `close()` raised `ConnectionError` | `RuntimeError`, and `service()` does nothing |
-| `service()` only read | it also sends the last frame again, after a second |
+| `service()` only read | it also sends the last frame again, 25 times a second |
+| an area of more than 20 channels went out in one message | several messages of at most 20, as the bridge asks |
+| every `ConnectionError` of the bridge had the same text | the text says why, if the bridge did |
 | `close()` raised `TimeoutError` if it took too long | it gives up without an error |
 | `send` gave nothing | it gives `True` |
 | errors had no `errno` | they have the system's |
@@ -176,7 +178,7 @@ encode_hue(frame, (7,), entertainment_id="12345678-1234-1234-1234-123456789abc")
 | --- | --- |
 | `encode_adalight(frame, "RGB")` | `encode_adalight(frame)`, or `color_order=` |
 | `encode_govee(frame, stretch)` | `encode_govee(frame)`, or `stretch=False`. The default is `True`. |
-| `encode_hue(frame, entertainment_id, channel_ids, sequence)` | `encode_hue(frame, channel_ids, entertainment_id=...)`. `sequence` is 0 by default. |
+| `encode_hue(frame, entertainment_id, channel_ids, sequence)` | `encode_hue(frame, channel_ids, entertainment_id=...)`. `sequence` is 0 by default. More than 20 channels raise `ValueError`. |
 | `encode_nanoleaf_anim_data(frame, version, panel_ids)` | `encode_nanoleaf_anim_data(frame, panel_ids)`, or `version=1`. The default is 2. |
 
 `RGBGather` can also put the colors of each LED in another order, with `color_order`.

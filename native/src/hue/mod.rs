@@ -18,6 +18,7 @@ use pyo3::{
     exceptions::{PyConnectionError, PyRuntimeError, PyTimeoutError, PyValueError},
     prelude::*,
 };
+use session::CLOSE_NOTIFY;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{
     Mutex, MutexGuard, TryLockError,
@@ -33,13 +34,23 @@ const LOST: u8 = 2;
 /// By `close`, for good.
 const CLOSED: u8 = 3;
 const POLL: Duration = Duration::from_millis(20);
-/// How long after a message `service` sends it again.
-const SERVICE_INTERVAL: Duration = Duration::from_secs(1);
+/// How long after a frame `service` sends it again. A bridge passes on 25 a second.
+const SERVICE_INTERVAL: Duration = Duration::from_millis(40);
+/// How many channels a message may have.
+pub const MOST_CHANNELS: usize = 20;
 
 pub fn error(error: HueError) -> PyErr {
     match error {
         HueError::Configuration(_) => PyValueError::new_err("invalid Hue configuration"),
         HueError::Protocol(_) => PyConnectionError::new_err("Hue DTLS operation failed"),
+        HueError::Alert(code) => PyConnectionError::new_err(match code {
+            CLOSE_NOTIFY => "the bridge has ended the session: was the area stopped?".into(),
+            // Bad record, decryption failed and decrypt error.
+            20 | 21 | 51 => "the bridge could not decrypt: is the client_key wrong?".into(),
+            90 => "the bridge has as many sessions as it can".into(),
+            115 => "the bridge doesn't know this psk_identity".into(),
+            _ => format!("the bridge refused the session (TLS alert {code})"),
+        }),
         HueError::Io(error) => os_error(error),
         HueError::Timeout => PyTimeoutError::new_err("Hue operation timed out"),
         HueError::Closed => PyRuntimeError::new_err("sender closed"),
@@ -69,7 +80,7 @@ pub struct HueLayout {
 impl HueLayout {
     pub fn new(identifier: &[u8], ids: &[u8], sequence: u8) -> Result<Self, HueError> {
         if identifier.len() != 36
-            || !(1..=256).contains(&ids.len())
+            || !(1..=MOST_CHANNELS).contains(&ids.len())
             || ids.iter().enumerate().any(|(i, id)| ids[..i].contains(id))
             || identifier.iter().enumerate().any(|(i, b)| {
                 if [8, 13, 18, 23].contains(&i) {
@@ -116,8 +127,8 @@ struct Inner {
     /// For every session until `close`, which drops it.
     config: Option<HueConfig>,
     client: Option<Client>,
-    /// The newest frame, also if it did not go out, or nothing.
-    newest: Vec<u8>,
+    /// The messages of the newest frame, also if it did not go out, or nothing.
+    newest: Vec<Vec<u8>>,
     /// When it or one before last went out in this session.
     sent_at: Option<Instant>,
     clock: Clock,
@@ -131,7 +142,9 @@ impl Inner {
 
     fn transmit(&mut self, deadline: Instant, cancel: &Cancellation) -> Result<(), HueError> {
         let client = self.client.as_mut().ok_or(HueError::Lost)?;
-        client.send(&self.newest, deadline, cancel)?;
+        for message in &self.newest {
+            client.send(message, deadline, cancel)?;
+        }
         self.sent_at = Some(self.clock.at(Instant::now()));
         Ok(())
     }
@@ -147,7 +160,9 @@ impl Inner {
 
 #[pyclass]
 pub struct HueEngine {
-    layout: HueLayout,
+    /// One for each message of a frame.
+    layouts: Vec<HueLayout>,
+    channels: usize,
     inner: Mutex<Inner>,
     /// Interrupts every call that waits. Only for `close`.
     cancel: Cancellation,
@@ -190,8 +205,15 @@ impl HueEngine {
             identity.to_vec(),
             key.to_vec(),
         )?;
+        if (1..ids.len()).any(|i| ids[..i].contains(&ids[i])) || ids.is_empty() {
+            return Err(HueError::Configuration("invalid Hue layout"));
+        }
+        let layouts = ids
+            .chunks(MOST_CHANNELS)
+            .map(|ids| HueLayout::new(identifier, ids, sequence));
         Ok(Self {
-            layout: HueLayout::new(identifier, ids, sequence)?,
+            layouts: layouts.collect::<Result<_, _>>()?,
+            channels: ids.len() * 3,
             inner: Mutex::new(Inner {
                 config: Some(config),
                 client: None,
@@ -309,13 +331,13 @@ impl HueEngine {
         })
     }
 
-    fn send_before(&self, message: Vec<u8>, deadline: Instant) -> Result<(), HueError> {
+    fn send_before(&self, messages: Vec<Vec<u8>>, deadline: Instant) -> Result<(), HueError> {
         self.with_cleanup(|| {
             let inner = &mut *self.lock(deadline, false)?;
             if self.state() == NEW {
                 return Err(HueError::Unconnected);
             }
-            inner.newest = message;
+            inner.newest = messages;
             let result = inner.transmit(deadline, &self.cancel);
             self.finish(inner, result)
         })
@@ -358,8 +380,9 @@ impl HueEngine {
             };
             if let Some(client) = &mut inner.client {
                 if blackout {
-                    let dark = &self.layout.template;
-                    let _ = client.send(dark, deadline, &Cancellation::new());
+                    for dark in &self.layouts {
+                        let _ = client.send(&dark.template, deadline, &Cancellation::new());
+                    }
                 }
                 let _ = client.close(deadline);
             }
@@ -367,19 +390,23 @@ impl HueEngine {
         });
     }
 
-    fn message(&self, py: Python<'_>, input: Input, kind: u8) -> PyResult<Vec<u8>> {
+    fn messages(&self, py: Python<'_>, input: Input, kind: u8) -> PyResult<Vec<Vec<u8>>> {
         let mut channels = encoders::Channels::default();
-        channels.snapshot(py, &input, kind, self.layout.count * 3)?;
-        let message = py.detach(|| channels.convert().map(|rgb| self.layout.pack(rgb)));
+        channels.snapshot(py, &input, kind, self.channels)?;
+        let messages = py.detach(|| -> Result<_, &'static str> {
+            let parts = channels.convert()?.chunks(MOST_CHANNELS * 3);
+            let messages = self.layouts.iter().zip(parts);
+            Ok(messages.map(|(layout, rgb)| layout.pack(rgb)).collect())
+        });
         // Release exporter while attached, before any engine/session mutex.
         drop(input);
-        message.map_err(PyValueError::new_err)
+        messages.map_err(PyValueError::new_err)
     }
 
     fn send_input(&self, py: Python<'_>, input: Input, kind: u8) -> PyResult<()> {
         let deadline = Self::deadline(self.send_timeout).map_err(error)?;
-        let message = self.message(py, input, kind)?;
-        py.detach(|| self.send_before(message, deadline))
+        let messages = self.messages(py, input, kind)?;
+        py.detach(|| self.send_before(messages, deadline))
             .map_err(error)
     }
 }
@@ -426,12 +453,19 @@ impl HueEngine {
             return Ok(());
         }
         let deadline = duration(timeout).and_then(Self::deadline).map_err(error)?;
-        py.detach(|| self.connect_before(deadline)).map_err(error)
+        py.detach(|| self.connect_before(deadline))
+            .map_err(|failed| match failed {
+                // A bridge may also leave out the alert for a wrong key.
+                HueError::Timeout => PyTimeoutError::new_err(
+                    "no answer from the bridge: is the area started, and the client_key right?",
+                ),
+                failed => error(failed),
+            })
     }
 
     /// Send a frame as `Input::common` takes it. False for another: nothing was done.
     fn send_common(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<bool> {
-        let Some((input, kind)) = Input::common(frame, self.layout.count * 3, Some(3)) else {
+        let Some((input, kind)) = Input::common(frame, self.channels, Some(3)) else {
             return Ok(false);
         };
         self.send_input(py, input, kind).and(Ok(true))
@@ -491,10 +525,10 @@ impl HueEngine {
         let deadline = Self::deadline(self.send_timeout).map_err(error)?;
         let input = Input::new(frame)?;
         let kind = input.kind().unwrap_or(2);
-        let message = self.message(py, input, kind)?;
+        let messages = self.messages(py, input, kind)?;
         py.detach(|| gate.shared.hold())
             .map_err(PyRuntimeError::new_err)?;
-        py.detach(|| self.send_before(message, deadline))
+        py.detach(|| self.send_before(messages, deadline))
             .map_err(error)
     }
 }
@@ -541,6 +575,9 @@ mod binding_tests {
         assert_eq!(layout.pack(&[1, 2, 255]), expected);
         assert!(HueLayout::new(&identifier, &[], 0).is_err());
         assert!(HueLayout::new(&identifier, &[7, 7], 0).is_err());
+        let ids: Vec<u8> = (0..21).collect();
+        assert!(HueLayout::new(&identifier, &ids[..20], 0).is_ok());
+        assert!(HueLayout::new(&identifier, &ids, 0).is_err());
     }
 
     #[test]
@@ -625,16 +662,15 @@ mod binding_tests {
             .unwrap();
         assert!(events.into_iter().any(|event| matches!(event,
             EndpointEvent::ApplicationData(data) if data.as_ref() == b"owned opaque identity")));
-        // Larger UDP datagrams can be filtered by local test sandboxes. The
-        // Rust-only peer also proves the full encoder bound without a wire cap.
+        // The longest message fits in one datagram of any network.
         let layout = HueLayout::new(
             b"12345678-1234-1234-1234-123456789abc",
-            &(0..=255).collect::<Vec<u8>>(),
+            &(236..=255).collect::<Vec<u8>>(),
             0,
         )
         .unwrap();
-        let payload = layout.pack(&[1, 2, 3].repeat(256));
-        assert_eq!(payload.len(), 1844);
+        let payload = layout.pack(&[1, 2, 3].repeat(20));
+        assert_eq!(payload.len(), 192);
         assert_eq!(
             &payload[..52],
             b"HueStream\x02\0\0\0\0\0\0"
@@ -643,11 +679,11 @@ mod binding_tests {
                 .copied()
                 .collect::<Vec<_>>()
         );
-        assert_eq!(&payload[52..59], &[0, 1, 1, 2, 2, 3, 3]);
-        assert_eq!(&payload[1837..], &[255, 1, 1, 2, 2, 3, 3]);
+        assert_eq!(&payload[52..59], &[236, 1, 1, 2, 2, 3, 3]);
+        assert_eq!(&payload[185..], &[255, 1, 1, 2, 2, 3, 3]);
         client.write(Instant::now(), &payload).unwrap();
         let packet = client.poll_transmit().unwrap();
-        assert_eq!(packet.len(), 1881);
+        assert_eq!(packet.len(), 229);
         let events = peer
             .read(
                 Instant::now(),
@@ -715,7 +751,7 @@ mod binding_tests {
     #[test]
     fn a_wait_that_was_too_long_ends_nothing() {
         let engine = engine(b"id");
-        let result = engine.send_before(vec![0; 59], Instant::now());
+        let result = engine.send_before(vec![vec![0; 59]], Instant::now());
         assert!(matches!(result, Err(HueError::Timeout)));
         assert_eq!(holds_key(&engine), (true, NEW));
         assert!(!engine.cancel.cancelled());
@@ -727,7 +763,7 @@ mod binding_tests {
         engine.state.store(CONNECTED, Ordering::Release);
         let deadline = Instant::now() + Duration::from_secs(1);
         for message in [vec![1; 59], vec![2; 59]] {
-            let result = engine.send_before(message, deadline);
+            let result = engine.send_before(vec![message], deadline);
             assert!(matches!(result, Err(HueError::Lost)));
             assert_eq!(holds_key(&engine), (true, LOST));
         }
@@ -735,7 +771,7 @@ mod binding_tests {
             engine.service_before(deadline),
             Err(HueError::Lost)
         ));
-        assert_eq!(engine.inner.lock().unwrap().newest, [2; 59]);
+        assert_eq!(engine.inner.lock().unwrap().newest, [[2; 59]]);
     }
 
     #[test]

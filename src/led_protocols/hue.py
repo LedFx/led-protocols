@@ -13,10 +13,15 @@ class HueSender(Sender):
 
     host is the bridge's numeric address: no name is looked up. channel_ids is a tuple with
     the number of each channel of the area, and a frame has one LED for each, in this order.
+    More than 20 go out in several messages.
 
-    psk_identity and client_key are what the bridge gave your program, as bytes, and
+    psk_identity is the bridge's "hue-application-id" for your program, which is not its
+    application key. client_key are the 16 bytes that the bridge gave with that key, and
     entertainment_id is the UUID of the area. Your program starts the area over HTTPS
     before it calls connect(), and stops it afterwards. sequence stands in every message.
+
+    Call service() every service_interval seconds while the picture stands still: a bridge
+    ends the session after 10 seconds without a message.
 
     send_timeout and close_timeout are in seconds. Call connect() again after a send() or
     service() that raised an OSError: the sender keeps the key in memory until close(),
@@ -24,7 +29,7 @@ class HueSender(Sender):
     """
 
     _engine: _native.HueEngine
-    service_interval: float | None = 1.0
+    service_interval: float | None = 0.04
 
     def __init__(
         self,

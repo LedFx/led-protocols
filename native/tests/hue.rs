@@ -1,4 +1,5 @@
 use super::*;
+use crate::hue::session::alert_in_clear;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -451,9 +452,33 @@ fn fatal_alert_disposes_session() {
     let mut client = candidate(io);
     assert!(matches!(
         client.service(Instant::now(), &Cancellation::new()),
-        Err(HueError::Protocol(_))
+        Err(HueError::Alert(40))
     ));
     assert_disposed(&client, &observed);
+}
+
+#[test]
+fn only_an_alert_in_clear_is_read_from_a_datagram() {
+    let record = |kind: u8, epoch: u8, body: &[u8]| {
+        let mut bytes = vec![kind, 254, 253, 0, epoch, 0, 0, 0, 0, 0, 0, 0];
+        bytes.push(body.len() as u8);
+        bytes.extend_from_slice(body);
+        bytes
+    };
+    let handshake = record(22, 0, &[9; 30]);
+    for code in [0, 51, 90, 115] {
+        let alert = record(21, 0, &[2, code]);
+        assert_eq!(alert_in_clear(&alert), Some(code));
+        let after = [handshake.clone(), alert.clone()].concat();
+        assert_eq!(alert_in_clear(&after), Some(code));
+        for cut in 0..alert.len() {
+            assert_eq!(alert_in_clear(&alert[..cut]), None);
+        }
+    }
+    // An encrypted one is longer, and its epoch is 1.
+    for other in [record(21, 1, &[2, 51]), record(21, 0, &[7; 26]), handshake] {
+        assert_eq!(alert_in_clear(&other), None);
+    }
 }
 
 #[test]

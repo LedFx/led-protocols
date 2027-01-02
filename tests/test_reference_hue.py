@@ -13,7 +13,7 @@ AREA = "12345678-1234-1234-1234-123456789abc"
 
 
 @pytest.mark.parametrize("dtype", DTYPES)
-@pytest.mark.parametrize("pixels", [1, 2, 10, 20, 255])
+@pytest.mark.parametrize("pixels", [1, 2, 10, 20])
 def test_every_channel_gets_its_color(pixels: int, dtype: str) -> None:
     channels = tuple(range(pixels))[::-1]
     area = HueArea(channels)
@@ -27,6 +27,17 @@ def test_every_channel_gets_its_color(pixels: int, dtype: str) -> None:
         (number, AREA.encode()) for number in range(3)
     ]
     assert not area.refused
+
+
+def test_a_message_has_at_most_twenty_channels() -> None:
+    for count in (21, 40, 256):
+        with pytest.raises(ValueError, match=f"at most 20 channels, not {count}"):
+            encode_hue(bytes(count * 3), tuple(range(count)), entertainment_id=AREA)
+    area = HueArea(range(21))
+    twenty = encode_hue(bytes([9] * 60), tuple(range(20)), entertainment_id=AREA)
+    area.receive(twenty + bytes([20] + [9] * 6))
+    assert area.refused == ["more than 20 channels"]
+    assert area.leds == [(0, 0, 0)] * 21
 
 
 def test_the_levels_fill_sixteen_bits() -> None:

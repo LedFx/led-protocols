@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
-from colors import captured
+from colors import captured, frame_of, shown
 from hue_support import (
     BridgeRelay,
     StrictOracle,
@@ -24,6 +24,7 @@ from hue_support import (
     oracle_executable,
     socket_handles,
 )
+from reference.hue.simulator import HueArea
 
 from led_protocols import _native
 from led_protocols._sender import Wire
@@ -465,52 +466,45 @@ def test_simultaneous_send_service_close_releases_connected_owner(
 
 
 @pytest.mark.hue_oracle
-def test_all_256_unique_channels_are_representable(oracle: StrictOracle) -> None:
+@pytest.mark.parametrize("channels", [20, 21, 40, 256])
+def test_an_area_goes_out_in_messages_of_twenty_channels(
+    oracle: StrictOracle, channels: int
+) -> None:
     from led_protocols.encoders import encode_hue
     from led_protocols.hue import HueSender
 
-    # The complete Hue packet encrypts to an 1881-byte UDP datagram. Some
-    # test sandboxes drop fragmented loopback IP packets above 1500 bytes.
-    # Preserve this network boundary on capable hosts; native Rust-only DTLS
-    # exchange covers all 1844 plaintext bytes independently of host filtering.
-    with (
-        socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer,
-        socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client,
-    ):
-        peer.bind(("127.0.0.1", 0))
-        client.bind(("0.0.0.0", 0))
-        client.connect(peer.getsockname())
-        peer.connect(client.getsockname())
-        peer.settimeout(0.2)
-        assert client.send(bytes(1881)) == 1881
-        try:
-            assert len(peer.recv(16721)) == 1881
-        except TimeoutError:
-            pytest.skip(
-                "host drops 1881-byte loopback UDP; native encrypted boundary remains covered"
-            )
-    ids = tuple(range(256))
-    frame = bytes([1, 2, 3]) * 256
-    sender = HueSender(
-        "127.0.0.1",
-        ids,
-        port=oracle.port,
-        psk_identity=IDENTITY,
-        client_key=KEY,
-        entertainment_id=UUID,
+    ids = tuple(range(channels))[::-1]
+    now = 0.0
+    sender = captured(
+        lambda: HueSender(
+            "127.0.0.1",
+            ids,
+            port=oracle.port,
+            psk_identity=IDENTITY,
+            client_key=KEY,
+            entertainment_id=UUID,
+        ),
+        Wire(clock=lambda: now),
     )
-    try:
-        sender.connect()
-        sender.send(frame)
-        packet = oracle.receive(1844, 2)
-        # Every channel record must stay in configured order; a permutation or
-        # offset would still satisfy the length and suffix checks below.
-        assert packet == encode_hue(frame, ids, entertainment_id=UUID, sequence=0)
-        assert packet[16:52] == UUID.encode()
-        assert packet[52] == 0 and packet[52 + 7 * 255] == 255
-        assert packet[-7:] == b"\xff\1\1\2\2\3\3"
-    finally:
-        sender.close()
+    frame = frame_of(channels, "float32")
+    sender.connect()
+    sender.send(frame)
+    now = 0.04
+    sender.service()
+    sender.close(blackout=True)
+    picture, dark = (
+        b"".join(
+            encode_hue(part[at : at + 20], ids[at : at + 20], entertainment_id=UUID)
+            for at in range(0, channels, 20)
+        )
+        for part in (frame, np.zeros_like(frame))
+    )
+    received = oracle.receive(len(picture) * 3, 5)
+    assert received == picture * 2 + dark
+    area = HueArea(ids)
+    area.receive(received[: len(picture)])
+    assert area.leds == [led[:3] for led in shown(frame)]
+    assert not area.refused
 
 
 @pytest.mark.hue_oracle
@@ -613,7 +607,7 @@ def test_a_close_without_time_ends_the_session_and_drops_the_key(
 
 
 @pytest.mark.hue_oracle
-def test_service_sends_the_newest_frame_again_after_a_second(
+def test_service_sends_the_newest_frame_again_as_fast_as_the_bridge_passes_it_on(
     oracle: StrictOracle,
 ) -> None:
     now = 0.0
@@ -624,13 +618,13 @@ def test_service_sends_the_newest_frame_again_after_a_second(
     oracle.expect_no_plaintext(0.03)
     sender.send(bytes([1, 2, 3]))
     sender.send(bytes([4, 5, 6]))
-    now = 0.99
+    now = 0.039
     sender.service()
-    assert sender.service_interval == 1.0
-    now = 1.0
+    assert sender.service_interval == 0.04
+    now = 0.04
     sender.service()
     sender.service()
-    now = 2.1
+    now = 0.09
     sender.service()
     sender.close()
     colors = [message[53::2] for message in messages(oracle.receive(59 * 4, 2))]
@@ -804,7 +798,8 @@ def test_idle_peer_close_notify_service_disposes_and_send_fails() -> None:
             while sender.connected:
                 try:
                     sender.service()
-                except ConnectionError:
+                except ConnectionError as error:
+                    assert "the bridge has ended the session" in str(error)
                     break
                 assert time.monotonic() < deadline, "idle peer alert was not detected"
                 time.sleep(0.005)
@@ -886,8 +881,16 @@ def test_oracle_enforces_identity(
 
 
 @pytest.mark.hue_oracle
-@pytest.mark.parametrize("rejection", ["identity", "key", "suite"])
-def test_public_sender_rejects_independent_peer(rejection: str) -> None:
+@pytest.mark.parametrize(
+    ("rejection", "reason"),
+    [
+        ("identity", "doesn't know this psk_identity"),
+        # OpenSSL drops what it can't decrypt, without a word.
+        ("key", "the client_key right"),
+        ("suite", r"refused the session \(TLS alert 40\)"),
+    ],
+)
+def test_a_refusal_says_why(rejection: str, reason: str) -> None:
     from led_protocols import HueSender
 
     with StrictOracle(
@@ -905,8 +908,9 @@ def test_public_sender_rejects_independent_peer(rejection: str) -> None:
             entertainment_id=UUID,
         )
         try:
-            with pytest.raises((ConnectionError, TimeoutError)):
-                sender.connect(0.3)
+            error = TimeoutError if rejection == "key" else ConnectionError
+            with pytest.raises(error, match=reason):
+                sender.connect(0.5 if rejection == "key" else 5)
             assert not sender.connected
             peer.expect_no_plaintext(0.03)
             assert not peer.authenticated
