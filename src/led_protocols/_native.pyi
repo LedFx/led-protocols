@@ -21,8 +21,10 @@ class _TestLockGate:
 class EnginePart:
     def fill(self, frame: object) -> None:
         """Put a frame into the next picture. Sends nothing."""
-    def send(self, frame: object) -> None:
+    def send(self, frame: object) -> bool:
         """Fill, and send the picture with no other call in between.
+
+        False if it was left out as unchanged.
 
         Raises ConnectionRefusedError when a unicast receiver's port is closed,
         and OSError with errno EHOSTUNREACH or ENETUNREACH when its host or
@@ -31,7 +33,7 @@ class EnginePart:
         """
 
     def fill_common(self, frame: object) -> bool: ...
-    def send_common(self, frame: object) -> bool: ...
+    def send_common(self, frame: object) -> bool | None: ...
     def remove(self, discovery: Sequence[bytes]) -> str | None:
         """Take the part out. Gives the error if its channels can't go dark yet."""
 
@@ -66,7 +68,9 @@ class Engine:
     def _test_hold_lock(self, gate: _TestLockGate) -> None: ...
     def _test_loopback_multicast(self) -> None: ...
     def send(self) -> bool:
-        """Send one picture of all parts and a sync packet. False if there is none yet.
+        """Send one picture of all parts and a sync packet.
+
+        False if there is none yet, or nothing new.
 
         Raises ConnectionRefusedError when a unicast receiver's port is closed,
         and OSError with errno EHOSTUNREACH or ENETUNREACH when its host or

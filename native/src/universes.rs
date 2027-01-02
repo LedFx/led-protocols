@@ -355,6 +355,16 @@ impl Universes {
             .then_some(first..first + part.placement.universes)
     }
 
+    /// Whether the next picture has the levels of the last one, in the same universes.
+    pub fn unchanged(&self) -> bool {
+        let (next, last) = (&self.banks[self.staging], &self.banks[self.staging ^ 1]);
+        let mut packets = self.all.iter().zip(next.iter().zip(last));
+        packets.all(|(universe, (next, last))| {
+            let same = || universe.used && next[self.header..] == last[self.header..];
+            !universe.left() && (!universe.live() || same())
+        })
+    }
+
     /// Clear every channel of the last picture and the next.
     pub fn clear(&mut self) {
         for packet in self.banks.iter_mut().flatten() {

@@ -111,6 +111,8 @@ def test_an_absent_host_is_reported_until_it_is_back() -> None:
     result = run_in_network_namespace(
         _LAN
         + """
+import itertools
+
 senders = {
     "ddp": DDPSender("10.9.0.2", 10),
     "ddp, seven datagrams": DDPSender("10.9.0.2", 3000),
@@ -118,10 +120,13 @@ senders = {
     "realtime": UDPRealtimeSender("10.9.0.2", 10, port=4048, skip_unchanged=False),
 }
 
-def send(name, value):
+values = itertools.cycle(range(1, 250))
+
+def send(name):
     sender = senders[name]
     leds = {"ddp": 10, "ddp, seven datagrams": 3000, "e131": 341, "realtime": 10}
-    frame = bytes([value]) * 3 * leds[name]
+    # It changes each time: sACN leaves out a picture that stays the same.
+    frame = bytes([next(values)]) * 3 * leds[name]
     sender.send(frame)
 
 def tell_host():
@@ -134,7 +139,7 @@ def send_for(seconds):
     while time.monotonic() - start < seconds:
         for name in senders:
             try:
-                send(name, 1)
+                send(name)
             except OSError as error:
                 errors[name].append(error.errno)
         time.sleep(0.02)

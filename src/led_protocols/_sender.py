@@ -115,10 +115,9 @@ class _Output(ABC):
     def service(self) -> None:
         """Keep the light awake: send the newest frame again if that is due.
 
-        It is due service_interval after a frame went out, and at once if send() could
-        not send it.
-
-        Or the newest one that send had to drop, as soon as the light can take it.
+        Call it once in service_interval, or more often. It is due after four fifths of
+        that since a frame went out. One that send() could not send goes out at once, and
+        one that it had to drop as soon as the light can take it.
 
         Does nothing before the first frame and after close(). Raises what send raises.
         """

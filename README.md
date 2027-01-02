@@ -47,7 +47,7 @@ program sends them. So does `DmxUsbProEncoder`, which is in `led_protocols`.
 | --- | --- | --- | --- |
 | [Adalight](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/adalight.md) | `encode_adalight` | Arduino and others on a serial port | 65,536 |
 | [Art-Net](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/artnet.md) | `ArtNetSender`, `SharedArtNetSender` | WLED, Art-Net nodes, stage lights | 5,592,405 |
-| [AWA](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/awa.md) | `encode_awa` | HyperSerial on an ESP32, ESP8266 or Pico. Not yet tested on a real one. | 4,096 |
+| [AWA](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/awa.md) | `encode_awa` | HyperSerial on an ESP32, ESP8266 or Pico. Not tried on a real one yet. | 4,096 |
 | [DDP](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/ddp.md) | `DDPSender` | WLED and other LED controllers | 1,431,655,765 |
 | [DMX USB Pro](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/dmx-usb-pro.md) | `DmxUsbProEncoder` | DMX lights, through a box on a serial port. Not tried on a real one yet. | 170 on a port |
 | [E1.31 (sACN)](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/e131.md) | `E131Sender`, `SharedE131Sender` | WLED, sACN nodes, stage lights | 10,922,496 |
@@ -60,7 +60,7 @@ program sends them. So does `DmxUsbProEncoder`, which is in `led_protocols`.
 | [OSC](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/osc.md) | `OSCSender` | Programs that take OSC | 1,000,000 |
 | [Twinkly](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/twinkly.md) | `TwinklySender` | Twinkly | 76,800 RGB, 57,600 RGBW |
 | [UDP realtime](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/udp_realtime.md) | `UDPRealtimeSender` | WLED, HyperHDR | 65,536 |
-| [WiZ](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/wiz.md) | `WizSender` | WiZ lamps and strips with color, not yet tested on a real one | 1 color, or 12 runs of segments |
+| [WiZ](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/wiz.md) | `WizSender` | WiZ lamps and strips with color. Not tried on a real one yet. | 1 color, or 12 runs of segments |
 | [Yeelight](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/yeelight.md) | `YeelightSender`, `encode_yeelight` | Yeelight lamps and back lights, no Cubes. Not tried on a real one yet: [tell us](https://github.com/LedFx/led-protocols/issues) how it goes. | 1 color |
 | [The SDK of a maker](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/rgb_gather.md) | `RGBGather` | Lights with a library of their own | 1,000,000 |
 
@@ -117,8 +117,8 @@ to get the GIL back from a thread that computes in Python takes 5 ms. In an `asy
 call it in a worker thread if 200 ms are too long for your event loop, and
 `connect()` of Hue and Yeelight always.
 
-The library starts no threads. Art-Net, DDP, E1.31, Hue, LIFX, Twinkly, WiZ and Yeelight need a call
-of `service()` from time to time if your program sends no frames.
+The library starts no threads. If your program has no new frame, it has to call `service()` from
+time to time, but not for Nanoleaf and Open Pixel Control. For E1.31 call it while frames go out too.
 On free-threaded Python the GIL stays off.
 
 `close()` can be called twice.

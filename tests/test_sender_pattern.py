@@ -235,17 +235,16 @@ def test_service_sends_the_newest_frame_that_was_dropped(
     assert pictures(light) == [*shown, frames[-1]]
 
 
-@pytest.mark.parametrize("name", ["TwinklySender", "WizSender"])
 def test_a_call_once_in_an_interval_never_comes_too_early(
-    light: Sender, clock: Clock
+    name: str, light: Sender, clock: Clock
 ) -> None:
     light.send(FRAME)
-    assert light.service_interval is not None
     for calls in range(1, 6):
         # A timer is never exact.
-        clock.now += light.service_interval * (0.97 if calls % 2 else 1.03)
+        clock.now += (light.service_interval or 1) * (0.97 if calls % 2 else 1.03)
         light.service()
-        assert len(pictures(light)) == 1 + calls
+        repeats = 0 if name in KEEPERS else calls
+        assert len(pictures(light)) == 1 + repeats
 
 
 def test_a_frame_puts_the_service_off(light: Sender, clock: Clock) -> None:

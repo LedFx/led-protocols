@@ -517,3 +517,34 @@ fn a_new_part_is_never_black_after_a_first_picture_that_failed() {
         assert_eq!(shown(&s, start), [Some([8, 0]), Some([5, 0]), None]);
     }
 }
+#[test]
+fn an_unchanged_picture_is_never_left_out_after_an_error() {
+    let mut s = sender();
+    for went_out in [true, true, true, false] {
+        assert!(s.universes.fill(0, &[1, 2, 3]));
+        assert_eq!(send_all(&mut s, 0.0).unwrap(), went_out);
+    }
+    // The receiver may have any part of the picture that failed.
+    s.transport.steps = VecDeque::from([Ok(1), Err(io::Error::other("failed"))]);
+    assert!(send(&mut s, &[9, 2, 3], 0.1).is_err());
+    for went_out in [true, true, true, false] {
+        assert!(s.universes.fill(0, &[1, 2, 3]));
+        assert_eq!(send_all(&mut s, 0.1).unwrap(), went_out);
+    }
+}
+#[test]
+fn an_unchanged_picture_goes_out_after_a_removal_that_failed() {
+    let mut s = sender();
+    // In a universe of the first part.
+    let part = add(&mut s, 1, placement(1, 5, 512), Some(RECEIVER));
+    assert!(s.universes.fill(part, &[7]));
+    for went_out in [true, true, true, false] {
+        assert!(s.universes.fill(0, &[1, 2, 3]));
+        assert_eq!(send_all(&mut s, 0.0).unwrap(), went_out);
+    }
+    s.transport.steps = VecDeque::from([Err(io::Error::other("failed"))]);
+    assert!(s.remove(part).is_some());
+    assert!(send_all(&mut s, 0.0).unwrap());
+    let first = &s.transport.packets[s.transport.packets.len() - 4];
+    assert_eq!(first[126..132], [1, 0, 0, 0, 0, 0]);
+}

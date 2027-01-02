@@ -136,27 +136,26 @@ impl EnginePart {
         self.put(py, Input::new(frame)?, |_| Ok(()))
     }
     /// Put a frame into the next picture and send that, with no other call in between.
-    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<()> {
+    /// False if it was left out as unchanged.
+    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<bool> {
         self.put(py, Input::new(frame)?, |sender| {
-            sender.send().and(Ok(())).map_err(send_error)
+            sender.send().map_err(send_error)
         })
     }
-    /// Like fill and send, for a frame as `Input::common` takes it. False for another:
-    /// nothing was done.
+    /// Like fill and send, for a frame as `Input::common` takes it. False and None for
+    /// another: nothing was done.
     fn fill_common(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<bool> {
         let Some((input, _)) = Input::common(frame, self.count, None) else {
             return Ok(false);
         };
         self.put(py, input, |_| Ok(())).and(Ok(true))
     }
-    fn send_common(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<bool> {
+    fn send_common(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<Option<bool>> {
         let Some((input, _)) = Input::common(frame, self.count, None) else {
-            return Ok(false);
+            return Ok(None);
         };
-        self.put(py, input, |sender| {
-            sender.send().and(Ok(())).map_err(send_error)
-        })
-        .and(Ok(true))
+        self.put(py, input, |sender| sender.send().map_err(send_error))
+            .map(Some)
     }
     /// Take the part out: its channels go dark at once. `discovery` names the
     /// universes that are left. Gives the error if the dark packets can't go out.
@@ -170,12 +169,12 @@ impl EnginePart {
     }
 }
 impl EnginePart {
-    fn put(
+    fn put<R: Send>(
         &self,
         py: Python<'_>,
         input: Input,
-        then: impl FnOnce(&mut Sender<Transport>) -> PyResult<()> + Send,
-    ) -> PyResult<()> {
+        then: impl FnOnce(&mut Sender<Transport>) -> PyResult<R> + Send,
+    ) -> PyResult<R> {
         let result = {
             let mut levels = lock(py, &self.levels)?;
             let kind = levels.snapshot(py, &input)?;

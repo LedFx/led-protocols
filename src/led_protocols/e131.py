@@ -98,7 +98,7 @@ class SharedE131Sender(_SharedSender):
     settings are those of E131Sender.
     """
 
-    service_interval: float | None = 0.8
+    service_interval: float | None = 1.0
     _engine: _e131.Engine
     # The layout and the priority of each light.
     _lights: dict[_e131.EnginePart, tuple[UniverseLayout, int]]
@@ -243,9 +243,11 @@ class SharedE131Sender(_SharedSender):
         return Part(place, native, normalized, self._remove)
 
     def _discovery(self, *added: UniverseLayout) -> list[bytes]:
-        """The packets that announce the universes of all lights."""
+        """The packets that announce the universes of all lights, and of the sync."""
         layouts = [*(layout for layout, _ in self._lights.values()), *added]
         universes = {u for layout in layouts for u in layout.universes}
+        if self._sync_universe:
+            universes.add(self._sync_universe)
         return list(
             e131_packet.discovery_packets(
                 tuple(universes), cid=self._cid, source_name=self._source_name
@@ -284,7 +286,7 @@ class E131Sender(Sender):
     For several lights in the same universes there is SharedE131Sender.
     """
 
-    service_interval: float | None = 0.8
+    service_interval: float | None = 1.0
     layout: E131Layout
     _engine: _e131.Engine
 
@@ -378,11 +380,16 @@ class E131Sender(Sender):
         self._normalized = _normalizer(layout)
 
     def send(self, frame: Frame) -> bool:
-        """Send one frame. Always True: each frame goes out. See Sender.send().
+        """Send one frame. False if it was left out as unchanged. See Sender.send().
+
+        As the standard asks, the same picture goes out three times, and then again 0.8
+        seconds after the last packet. What counts are the bytes that would go out.
+        After an error every frame counts as new.
 
         With broadcast or multicast nobody tells that a receiver is gone. A multicast
         sync packet that can't go out is skipped.
         """
-        if not self._part.send_common(frame):
-            self._part.send(self._normalized(frame))
-        return True
+        sent = self._part.send_common(frame)
+        if sent is None:
+            sent = self._part.send(self._normalized(frame))
+        return sent

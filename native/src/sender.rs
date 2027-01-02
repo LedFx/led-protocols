@@ -1,4 +1,4 @@
-//! One synchronous state machine for recording, discard and real UDP backends.
+//! E1.31 (sACN), after ANSI E1.31-2025: the streams of one sender and their end.
 use crate::clock::Clock;
 use crate::output::{Counters, with_descriptors};
 use crate::transport::{Datagram, DatagramTransport, FRAME_TIMEOUT};
@@ -14,14 +14,16 @@ const SYNC_ADDRESS: usize = 45;
 const E131_PORT: u16 = 5568;
 /// Where the levels begin in a data packet.
 const LEVELS: usize = 126;
-/// Receivers drop a source that is silent for 2.5 s. Until then the last picture is
-/// repeated this often, and the universes are announced every ten seconds.
+/// A picture goes out this often before the same one is left out (ANSI E1.31-2025, 6.6.2).
+const REPEATS: u8 = 3;
+/// It is then repeated after 0.8 to 1.0 s, and the universes are announced every ten
+/// seconds. A source that is silent for 2.5 s is dropped.
 const REFRESH: Duration = Duration::from_millis(800);
 const DISCOVERY: Duration = Duration::from_secs(10);
 
 /// Where a frame's sync packet goes. A unicast sender sends it to its receiver,
 /// after the data and on the same connected socket, so a host with no route to
-/// the multicast groups still synchronizes it. ANSI E1.31-2018 §6.3.3.1 lets a
+/// the multicast groups still synchronizes it. ANSI E1.31-2025 §6.3.3.1 lets a
 /// receiver ignore a sync packet sent to a multicast address that is not its
 /// Synchronization Address's group; one sent to the receiver itself is not
 /// such a packet. A multicast sender sends it to the group of the universe the
@@ -57,6 +59,8 @@ pub struct Sender<T: DatagramTransport> {
     clock: Clock,
     /// Whether staging has a picture that has not gone out.
     unsent: bool,
+    /// How many pictures with the levels of the last one went out, one after the other.
+    repeats: u8,
     last_data: Option<Instant>,
     last_discovery: Option<Instant>,
     pub counters: Counters,
@@ -90,6 +94,7 @@ impl<T: DatagramTransport> Sender<T> {
             sync_sequence: 0,
             clock,
             unsent: false,
+            repeats: 0,
             last_data: None,
             last_discovery: None,
             counters: Counters::default(),
@@ -296,11 +301,23 @@ impl<T: DatagramTransport> Sender<T> {
         Ok(())
     }
     /// Send one picture of all parts. One without a new frame shows its last. False if
-    /// there is nothing to show yet.
+    /// there is nothing to show yet, or nothing new.
     pub fn send(&mut self) -> io::Result<bool> {
+        let now = (self.native_clock)();
         self.universes.stage();
+        // After an error the receivers may have any part of the picture.
+        if self.unsent || !self.universes.unchanged() {
+            self.repeats = 0;
+        } else if self.repeats >= REPEATS && !self.due(self.clock.at(now)) {
+            self.universes.commit();
+            return Ok(false);
+        }
         self.unsent = true;
-        self.transmit_staging((self.native_clock)())
+        self.transmit_staging(now)
+    }
+    /// Whether the last picture has to go out again by now.
+    fn due(&self, time: Instant) -> bool {
+        self.last_data.is_none_or(|last| time - last >= REFRESH)
     }
     fn transmit_staging(&mut self, now: Instant) -> io::Result<bool> {
         // Also what a remove() that failed could not turn dark.
@@ -311,6 +328,7 @@ impl<T: DatagramTransport> Sender<T> {
             self.transmit(Bank::Staging, false, deadline, sending)?;
             self.universes.commit();
             self.last_data = Some(self.clock.at(now));
+            self.repeats = self.repeats.saturating_add(1);
             self.end_left(deadline);
         }
         self.unsent = false;
@@ -333,12 +351,12 @@ impl<T: DatagramTransport> Sender<T> {
             return self.transmit_staging(now);
         }
         let sending = |u: &Universe| u.used && u.whole();
-        let due = self.last_data.is_none_or(|last| time - last >= REFRESH);
-        if !due || !self.universes.all().iter().any(sending) {
+        if !self.due(time) || !self.universes.all().iter().any(sending) {
             return Ok(false);
         }
         self.transmit(Bank::Committed, false, deadline, sending)?;
         self.last_data = Some(time);
+        self.repeats = self.repeats.saturating_add(1);
         self.end_left(deadline);
         Ok(true)
     }
@@ -347,6 +365,8 @@ impl<T: DatagramTransport> Sender<T> {
     /// gives the error, and the next send or refresh does it.
     pub fn remove(&mut self, part: usize) -> Option<String> {
         let numbers = self.universes.remove(part)?;
+        // If it can't go dark now, the next send has to do it.
+        self.repeats = 0;
         let dark = |u: &Universe| u.left() || u.used && numbers.contains(&usize::from(u.number));
         if self.closed || !self.universes.all().iter().any(dark) {
             return None;

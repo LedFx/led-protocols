@@ -9,6 +9,9 @@ change the two imports to that name, and run the file with that environment's Py
 adaptive_smallest". The third frame there changes a few LEDs after the keepalive interval
 is over. 0.9.1 sends only these LEDs, and the senders now send every LED.
 
+The announcements of E1.31 name the sync universe now, which 0.9.1 left out. Here it is
+taken out of them again, so that all other bytes can be compared.
+
 "ddp 1444 channels" has nothing to compare any more: DDPSender sends whole LEDs.
 """
 
@@ -37,6 +40,7 @@ from led_protocols.udp_realtime import PacketType
 RECEIVER = "192.0.2.10"
 DTYPES = ("uint8", "float32", "float64", "int16", "float16")
 ART_NET_SEQUENCE = 12
+SYNC_UNIVERSE = 63999
 
 
 def frames(pixels: int, dtype: str) -> list[NDArray[np.generic]]:
@@ -149,6 +153,17 @@ def udp_realtime() -> Iterator[tuple[str, str]]:
         )
 
 
+def announced_as_then(packet: bytes) -> bytes:
+    """A packet of E1.31, without the sync universe in the list of an announcement."""
+    if packet[18:22] != bytes([0, 0, 0, 8]) or packet[40:44] != bytes([0, 0, 0, 2]):
+        return packet
+    assert packet[-2:] == SYNC_UNIVERSE.to_bytes(2, "big")
+    shorter = bytearray(packet[:-2])
+    for length in (16, 38, 112):  # of the three layers, each with the flags 0x7
+        shorter[length + 1] -= 2
+    return bytes(shorter)
+
+
 def e131() -> Iterator[tuple[str, str]]:
     ways: dict[str, Callable[..., E131Sender]] = {
         "unicast": partial(E131Sender, RECEIVER),
@@ -173,7 +188,7 @@ def e131() -> Iterator[tuple[str, str]]:
                 universe_size=size,
                 start_channel=offset + 1,
                 source_name="LedFx",
-                sync_universe=63999,
+                sync_universe=SYNC_UNIVERSE,
                 priority=101,
                 cid=UUID(int=0x1234),
             )
@@ -183,13 +198,14 @@ def e131() -> Iterator[tuple[str, str]]:
         service_at(sender, 0.5)
         service_at(sender, 1.5)
         sender.close(blackout=True)
-        yield f"e1.31 {name} {layout} {dtype}", digest(sender._engine.captures())
+        packets = [(announced_as_then(p), d) for p, d in sender._engine.captures()]
+        yield f"e1.31 {name} {layout} {dtype}", digest(packets)
     # Channels need not be whole LEDs.
     source = captured(
         lambda: SharedE131Sender(
             RECEIVER,
             source_name="LedFx",
-            sync_universe=63999,
+            sync_universe=SYNC_UNIVERSE,
             cid=UUID(int=0x1234),
         )
     )

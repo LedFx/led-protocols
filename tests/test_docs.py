@@ -144,3 +144,17 @@ def test_links_lead_to_files_that_exist() -> None:
                     re.sub(r"[^\w\- ]", "", t.lower()).replace(" ", "-") for t in titles
                 }
                 assert heading in slugs, f"{page.name}: {link}"
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        pytest.param(page, id=page.stem)
+        for page in sorted((ROOT / "docs/protocols").glob("*.md"))
+        if page.stem != "rgb_gather"  # our own, for programs that gather the bytes
+    ],
+)
+def test_a_protocol_names_its_sources(page: Path) -> None:
+    last = page.read_text("utf-8").rpartition("\n## ")[2]
+    assert last.startswith("Sources\n")
+    assert "](http" in last

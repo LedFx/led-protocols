@@ -261,11 +261,11 @@ fn service_sends_every_led_of_the_newest_picture() {
         assert_eq!(s.committed[0].len(), whole[0].len(), "{mode}");
         assert!(s.committed[0].ends_with(&[43; 3]), "{mode}");
         assert_eq!((s.last, s.last_whole), (Some(at(10.3)), Some(at(10.3))));
-        assert!(!s.service(at(10.79)).unwrap());
+        assert!(!s.service(at(10.69)).unwrap());
         // A still picture is left out after it, as after a frame.
         s.current.bytes = vec![43; 12];
-        assert!(!s.send(at(10.79)).unwrap());
-        assert!(s.service(at(10.8)).unwrap());
+        assert!(!s.send(at(10.69)).unwrap());
+        assert!(s.service(at(10.71)).unwrap());
         s.close(false);
         assert!(!s.service(at(20.0)).unwrap());
     }

@@ -97,7 +97,7 @@ class SharedArtNetSender(_SharedSender):
     port, broadcast and sync are those of ArtNetSender.
     """
 
-    service_interval: float | None = 0.8
+    service_interval: float | None = 1.0
     _engine: _native.ArtNetEngine
     _lights: dict[_native.ArtNetEnginePart, UniverseLayout]
 
@@ -207,7 +207,7 @@ class ArtNetSender(Sender):
     For several lights in the same universes there is SharedArtNetSender.
     """
 
-    service_interval: float | None = 0.8
+    service_interval: float | None = 1.0
     layout: ArtNetLayout
     _engine: _native.ArtNetEngine
 

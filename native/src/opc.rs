@@ -1,4 +1,5 @@
 //! OPC is one UDP datagram with an exact RGB payload length.
+//! After the description at openpixelcontrol.org, which has TCP in place of UDP.
 use crate::buffer::Banks;
 pub fn banks(pixels: usize, channel: u8) -> Result<Banks, &'static str> {
     if pixels == 0 || pixels > (65507 - 4) / 3 {

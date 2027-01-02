@@ -3,14 +3,15 @@ from library_e131_oracle import decode_packet
 
 from led_protocols import E131Sender, SharedE131Sender
 from led_protocols._sender import Host, Wire
+from led_protocols.e131 import E131Layout
 
 
 def test_capture_sequence_and_close() -> None:
     sender = captured(
         lambda: E131Sender("127.0.0.1", 171, universe_size=512, sync_universe=63999)
     )
-    for _ in range(257):
-        sender.send(bytes(513))
+    for first in range(257):
+        sender.send(bytes([first % 256]) + bytes(512))
     packets = sender._engine.captures()
     data = [p for p, _ in packets if len(p) == 638]
     assert [p[111] for p in data[::2]] == list(range(256)) + [0]
@@ -31,6 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from ipaddress import IPv4Address, IPv6Address
 
+import numpy as np
 import pytest
 from busy_engine import assert_waits_without_the_gil
 
@@ -67,9 +69,81 @@ def test_discovery_pagination() -> None:
     start = len(sender._engine.captures())
     service_at(sender, 0)
     captures = sender._engine.captures()[start:]
-    assert [len(p) for p, _ in captures] == [1144, 122]
+    assert [len(p) for p, _ in captures] == [1144, 124]
     assert [p[118:120] for p, _ in captures] == [bytes([0, 1]), bytes([1, 1])]
     assert all(d == "239.255.250.214:5568" for _, d in captures)
+
+
+def announced(sender: SharedE131Sender) -> list[int]:
+    """The universes that its last announcement names."""
+    packets = [p for p, d in sender._engine.captures() if d == "239.255.250.214:5568"]
+    universes = packets[-1][120:]
+    return [
+        int.from_bytes(universes[i : i + 2], "big") for i in range(0, len(universes), 2)
+    ]
+
+
+@pytest.mark.parametrize(
+    "sync,named", [(None, [5, 7]), (6, [5, 6, 7]), (7, [5, 7]), (63999, [5, 7, 63999])]
+)
+def test_the_announcement_names_every_universe_that_gets_packets(
+    sync: int | None, named: list[int]
+) -> None:
+    sender = captured(lambda: SharedE131Sender("127.0.0.1", sync_universe=sync))
+    lights = [sender.add(E131Layout(1, universe=u)) for u in (7, 5)]
+    for light in lights:
+        light.fill(bytes(3))
+    sender.send()
+    service_at(sender, 0)
+    assert announced(sender) == named
+    lights[0].remove()
+    service_at(sender, 100)
+    assert announced(sender) == [u for u in named if u != 7 or sync == 7]
+
+
+def test_an_unchanged_picture_goes_out_three_times_and_then_when_it_is_due() -> None:
+    sender = make_sender()
+    for start, frame in ((0.0, bytes([1, 2, 3])), (0.1, bytes([1, 2, 4]))):
+        went = [send_at(sender, frame, start + n / 100) for n in range(5)]
+        assert went == [True, True, True, False, False]
+    # A level that becomes the same byte is no change.
+    assert not send_at(sender, np.array([1.2, 2.9, 4.1]), 0.2)
+    # The last packet went out at 0.12.
+    assert not send_at(sender, frame, 0.91)
+    assert send_at(sender, frame, 0.93)
+    assert not send_at(sender, frame, 1.72)
+    service_at(sender, 1.74)
+    assert not send_at(sender, frame, 1.75)
+    data = [p for p, _ in sender._engine.captures() if len(p) == 638]
+    assert [p[111] for p in data[::3]] == list(range(8))
+    syncs = [p for p, _ in sender._engine.captures() if len(p) == 49]
+    assert len(syncs) == 8
+
+
+def test_a_change_in_one_light_sends_the_picture_of_all() -> None:
+    sender = captured(lambda: SharedE131Sender("127.0.0.1"))
+    CLOCK.now = 0.0
+    lights = [sender.add(E131Layout(1, universe=u)) for u in (1, 2)]
+    for light in lights:
+        light.fill(b"abc")
+    assert [sender.send() for _ in range(4)] == [True, True, True, False]
+    lights[1].fill(b"abd")
+    assert [sender.send() for _ in range(4)] == [True, True, True, False]
+    data = [p for p, _ in sender._engine.captures()]
+    assert [p[114] for p in data] == [1, 2] * 6
+
+
+def test_a_new_light_that_is_dark_changes_nothing_but_is_repeated() -> None:
+    sender = captured(lambda: SharedE131Sender("127.0.0.1"))
+    CLOCK.now = 0.0
+    sender.add(E131Layout(1)).fill(b"abc")
+    assert [sender.send() for _ in range(4)] == [True, True, True, False]
+    sender.add(E131Layout(1, start_channel=4)).fill(bytes(3))
+    assert not sender.send()
+    before = len(sender._engine.captures())
+    service_at(sender, 0.8)
+    packets = [p for p, _ in sender._engine.captures()[before:] if len(p) == 638]
+    assert [p[126:132] for p in packets] == [b"abc" + bytes(3)]
 
 
 def test_close_blackout_and_termination_and_unused() -> None:
@@ -107,7 +181,7 @@ def test_real_loopback_all_packets_use_same_state_machine(backend: str) -> None:
         assert sender._engine.counters()[0] == 4
         service_at(sender, 0)
         packets.append(receiver.recv(2048))
-        assert len(packets[-1]) == 126
+        assert len(packets[-1]) == 128
         assert sender._engine.counters()[:2] == (5, sum(map(len, packets)))
         actual_backend = (
             "batched"
@@ -189,7 +263,7 @@ def test_real_multicast_production_sender() -> None:
         assert [len(p) for p in packets] == [638, 49]
         assert packets[0][126:129] == bytes([12, 13, 14])
         sender.service()
-        assert len(receiver.recv(2048)) == 122
+        assert len(receiver.recv(2048)) == 124
         sender.close()
         assert all(receiver.recv(2048)[112] == 64 for _ in range(3))
 

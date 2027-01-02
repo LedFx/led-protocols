@@ -146,10 +146,17 @@ streams.
 | `close(False)` | `close()` |
 | `close()` | `close(blackout=True)` |
 | `channel_count` | `pixel_count`, LEDs, and `layout` |
-| a service for Art-Net of your own | `service()`, every 0.8 seconds |
+| a service for Art-Net of your own | `service()`, once a second |
+| `send` gave nothing | it gives `True`, and with sACN [sometimes `False`](protocols/e131.md#how-often) |
 
 In 0.12 `service()` of sACN repeated the last frame that went out. Now it sends the newest, also if
 that one failed.
+
+sACN follows ANSI E1.31-2025 in two more points:
+
+- [The same picture goes out three times](protocols/e131.md#how-often), and then about once a second.
+  `send` gives `False` for a frame that it left out. In 0.12 every frame went out.
+- The announcement of the universes names the `sync_universe` too.
 
 ## LIFX, Nanoleaf and Twinkly
 
@@ -183,6 +190,9 @@ for light, channels in ((panels, 3), (string, 4), (strip, 3)):
 | `tile_size=None` | leave it out |
 | `source=` a number chosen at random | leave it out |
 | `send` of `NanoleafSender` and `TwinklySender` gave nothing | it gives `True` |
+
+`service()` is new for LIFX and Twinkly. Call it once a second
+[if your program has no new frame](senders.md#a-picture-that-stands-still).
 
 New defaults: Nanoleaf's `port` 60222 and `version` 2, Twinkly's `version` 3. They are
 [not right for older Light Panels](protocols/nanoleaf.md) and

@@ -57,11 +57,16 @@ with DDPSender("192.0.2.10", 100) as light:
         light.service()
 ```
 
-It sends the newest frame that you gave to `send`, and only if none went out for that long. If that
-frame could not go out, `service` tries again at once: because `send` raised an `OSError`, or because
-it gave `False` for a frame that came too soon, as LIFX, WiZ and Yeelight lights don't take every
-one. A frame that `send` refused with a `ValueError` doesn't count. Before the first frame and after
-`close()` `service` does nothing. It raises [the errors of `send`](errors.md).
+It sends the newest frame that you gave to `send`, and only if none went out for four fifths of
+`service_interval`: so a call that comes a little early is not in vain. If that frame could not go
+out, `service` tries again at once: because `send` raised an `OSError`, or because it gave `False`
+for a frame that came too soon, as LIFX, WiZ and Yeelight lights don't take every one. A frame that
+`send` refused with a `ValueError` doesn't count. Before the first frame and after `close()`
+`service` does nothing. It raises [the errors of `send`](errors.md).
+
+Two protocols differ. LIFX lights keep their picture, so `service` only sends them a frame that they
+have not had yet. And sACN needs the calls also while frames go out, to
+[announce its universes](protocols/e131.md#synchronization-discovery-and-the-end).
 
 ## Lights with a session
 
