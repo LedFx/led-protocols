@@ -332,6 +332,18 @@ fn receiver_output(receiver: SocketAddrV4) -> Output<SocketTransport> {
     )
 }
 
+#[test]
+fn a_wait_ends_when_the_socket_has_room_and_never_after_the_deadline() {
+    let transport = SocketTransport::new(Destinations::Groups, true, 1).unwrap();
+    let socket = transport.groups.as_ref().unwrap();
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(5);
+    transport.wait(socket, deadline).unwrap();
+    assert!(Instant::now() < deadline);
+    let error = transport.wait(socket, start).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+}
+
 /// Reads until there are `count` datagrams, or a report.
 fn answers(transport: &mut SocketTransport, count: usize) -> io::Result<Vec<Vec<u8>>> {
     let mut read = Vec::new();
@@ -525,6 +537,93 @@ fn a_send_joins_datagrams_of_one_size_and_address() {
     let mut packets = to(here, &payloads);
     packets[2].destination = there;
     assert_eq!(joined(&packets), 2);
+}
+
+#[cfg(all(target_os = "linux", miri))]
+thread_local! {
+    /// What the kernel would have been given: where to, and the datagrams of each message.
+    static GIVEN: std::cell::RefCell<Vec<(Option<SocketAddrV4>, Vec<Vec<u8>>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Follows every pointer that the kernel follows, for Miri, and takes all.
+#[cfg(all(target_os = "linux", miri))]
+pub(super) unsafe fn sendmmsg(
+    _: libc::c_int,
+    headers: *mut libc::mmsghdr,
+    count: libc::c_uint,
+    _: libc::c_int,
+) -> libc::c_int {
+    // SAFETY: the caller says that so many headers are there.
+    for header in unsafe { std::slice::from_raw_parts_mut(headers, count as usize) } {
+        let message = &header.msg_hdr;
+        // SAFETY: the caller says so of what a header points to.
+        let (to, parts, size) = unsafe {
+            let address = message.msg_name.cast::<libc::sockaddr_in>().as_ref();
+            let parts = std::slice::from_raw_parts(message.msg_iov, message.msg_iovlen as usize);
+            let bytes = |part: &libc::iovec| {
+                std::slice::from_raw_parts(part.iov_base.cast::<u8>(), part.iov_len).to_vec()
+            };
+            let control = libc::CMSG_FIRSTHDR(message);
+            let size = (!control.is_null()).then(|| *libc::CMSG_DATA(control).cast::<u16>());
+            (address, parts.iter().map(bytes).collect::<Vec<_>>(), size)
+        };
+        assert_eq!(size.is_some(), parts.len() > 1);
+        assert!(size.is_none_or(|size| usize::from(size) == parts[0].len()));
+        header.msg_len = parts.iter().map(Vec::len).sum::<usize>() as _;
+        let to = to.map(|to| {
+            let address = Ipv4Addr::from(to.sin_addr.s_addr.to_ne_bytes());
+            SocketAddrV4::new(address, u16::from_be(to.sin_port))
+        });
+        GIVEN.with_borrow_mut(|given| given.push((to, parts)));
+    }
+    count as _
+}
+
+/// For Miri: `cargo +nightly miri test --lib the_kernel_can_follow`, with
+/// MIRIFLAGS=-Zmiri-disable-isolation for the sockets. They send nothing.
+#[cfg(all(target_os = "linux", miri))]
+#[test]
+fn the_kernel_can_follow_every_pointer_of_a_batch() {
+    let here: SocketAddrV4 = "127.0.0.1:1".parse().unwrap();
+    let there: SocketAddrV4 = "127.0.0.2:2".parse().unwrap();
+    let socket = || UdpSocket::bind("127.0.0.1:0").unwrap();
+    // Miri doesn't know all options that the constructors set.
+    let receiver = ReceiverSocket {
+        socket: socket(),
+        address: here,
+        connected: Cell::new(true),
+        segmentation: Cell::new(true),
+        spares_this_computer: Cell::new(false),
+        reported: Cell::new(None),
+        unexplained: Cell::new(0),
+    };
+    let transport = SocketTransport {
+        receiver: Some(receiver),
+        groups: Some(socket()),
+        batched: true,
+        batch_size: 9,
+        syscalls: Cell::new(0),
+        readiness_waits: Cell::new(0),
+        let_go: None,
+        storage: std::cell::RefCell::new(BatchStorage::new(9)),
+    };
+    let payloads = datagrams(&[5, 6, 6, 2, 0, 7, 7, 7, 9]);
+    let mut packets = to(there, &payloads);
+    packets[3].destination = here;
+    // Each alone, with its address, and then those of one size together.
+    let groups = Route::Groups(transport.groups.as_ref().unwrap());
+    assert_eq!(transport.linux_batch(groups, &packets).unwrap(), 9);
+    let alone = packets
+        .iter()
+        .map(|p| (Some(p.destination), vec![p.bytes.to_vec()]));
+    assert_eq!(GIVEN.take(), alone.collect::<Vec<_>>());
+
+    let packets = to(here, &payloads);
+    let receiver = Route::Receiver(transport.receiver.as_ref().unwrap());
+    assert_eq!(transport.linux_batch(receiver, &packets).unwrap(), 9);
+    let joined = [0..1, 1..4, 4..5, 5..8, 8..9].map(|range| (None, payloads[range].to_vec()));
+    assert_eq!(GIVEN.take(), joined);
 }
 
 /// Linux refuses segmentation without checksums. So a send of several datagrams fails as
