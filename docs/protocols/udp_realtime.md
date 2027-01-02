@@ -9,7 +9,8 @@ with UDPRealtimeSender("192.0.2.10", 100) as light:
     light.send(bytes(300))  # red, green and blue for each of the 100 LEDs
 ```
 
-It is used [like every sender](../senders.md).
+It is used [like every sender](../senders.md). `DRGB`, `WARLS` and `DNRGB` were
+[shown on a real WLED](../senders.md#on-a-real-light).
 
 | Argument | Default | |
 | --- | --- | --- |

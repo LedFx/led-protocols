@@ -43,6 +43,8 @@ If the wrong LEDs light up, look at "Start universe". WLED drops the universes b
 one with this number from the first LED on. It is still 1 if the port was set in another way, as a
 "Custom port" or in WLED's configuration. Then change it to 0, or pass `universe=1`.
 
+Art-Net was [shown on a real WLED](../senders.md#on-a-real-light).
+
 ## Packets
 
 Universes are always `universe_size` channels apart. What is sent has at least two channels,
