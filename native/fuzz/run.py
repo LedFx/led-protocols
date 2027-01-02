@@ -6,8 +6,8 @@
     python native/fuzz/run.py miri
     python native/fuzz/run.py tests {library,targets} [--output DIRECTORY] [--under EMULATOR]
 
-With --quiet a run that finds something says only which one it was and how to repeat it:
-the input and the trace could show a fault to everybody before it is mended.
+The last line says how it went, and so does the exit code: 0 if nothing was found, 1 if
+something was, and 2 if something did not run, as it could not be built or started.
 """
 
 import argparse
@@ -20,6 +20,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
@@ -44,6 +45,15 @@ def host() -> str:
     )
 
 
+def symbolizer() -> str:
+    """What gives a sanitizer's report its functions and lines. Rust's tools don't have it."""
+    versions = sorted(
+        Path("/usr/lib").glob("llvm-*/bin/llvm-symbolizer"),
+        key=lambda path: float(path.parts[3].removeprefix("llvm-")),
+    )
+    return shutil.which("llvm-symbolizer") or str(versions[-1] if versions else "")
+
+
 def environment() -> dict[str, str]:
     """This Python for the targets that have one in them, with its NumPy."""
     env = dict(os.environ)
@@ -51,6 +61,7 @@ def environment() -> dict[str, str]:
     library = os.pathsep.join(
         [str(sysconfig.get_config_var("LIBDIR") or ""), f"{sys.base_prefix}/lib"]
     )
+    symbols = f"external_symbolizer_path={path}:" if (path := symbolizer()) else ""
     env |= {
         "PYO3_PYTHON": sys.executable,
         "PYTHONHOME": sys.base_prefix,
@@ -59,10 +70,10 @@ def environment() -> dict[str, str]:
         "LIBRARY_PATH": f"{library}:{env.get('LIBRARY_PATH', '')}",
         "PATH": f"{sys.base_prefix}{os.pathsep}{env['PATH']}",
         # Python keeps some memory until the end, which is no leak of ours.
-        "ASAN_OPTIONS": "detect_leaks=0:" + env.get("ASAN_OPTIONS", ""),
+        "ASAN_OPTIONS": f"detect_leaks=0:{symbols}" + env.get("ASAN_OPTIONS", ""),
         # What Python and NumPy do among themselves would be told as races, since they are
         # built without the sanitizer.
-        "TSAN_OPTIONS": "halt_on_error=1:ignore_noninstrumented_modules=1:"
+        "TSAN_OPTIONS": f"halt_on_error=1:ignore_noninstrumented_modules=1:{symbols}"
         + env.get("TSAN_OPTIONS", ""),
     }
     if not sysconfig.get_config_var("Py_GIL_DISABLED"):
@@ -82,28 +93,45 @@ def targets(chosen: list[str]) -> list[str]:
     return found or everything
 
 
-def run(command: list[str], *, quiet: bool, name: str, repeat: str, cwd: Path) -> bool:
-    """Runs a command. With quiet its output stays here, and is gone afterwards."""
-    print(f"{name}: {shlex.join(command)}", flush=True)
-    if not quiet:
-        return (
-            subprocess.run(command, check=False, cwd=cwd, env=environment()).returncode
-            == 0
-        )
-    with tempfile.TemporaryFile() as output:
-        ended = subprocess.run(
-            command,
-            check=False,
-            cwd=cwd,
-            env=environment(),
-            stdout=output,
-            stderr=output,
-        )
-    if ended.returncode:
-        print(
-            f"::error::{name} found something, or did not run. To repeat it: {repeat}"
-        )
-    return ended.returncode == 0
+@dataclass
+class Report:
+    """What did not go well, by name."""
+
+    found: list[str] = field(default_factory=list)
+    did_not_run: list[str] = field(default_factory=list)
+
+    def run(
+        self, *steps: list[str], name: str, repeat: str, looks: bool = True
+    ) -> bool:
+        """Runs the steps until one fails. Those before the last one build the program and
+        start it without its work. Only the last one looks for something, if any does."""
+        for number, step in enumerate(steps, 1):
+            print(f"{name}: {shlex.join(step)}", flush=True)
+            code = subprocess.run(
+                step, check=False, cwd=NATIVE, env=environment()
+            ).returncode
+            if code and not (looks and number == len(steps)):
+                self.did_not_run.append(name)
+                print(f"::error::{name} did not run (exit code {code}), see above.")
+                return False
+            if code:
+                self.found.append(name)
+                print(
+                    f"::error::{name} found something (exit code {code}), see above."
+                    f" To repeat it: {repeat}"
+                )
+                return False
+        return True
+
+    def end(self) -> int:
+        """Says it in one line, and gives the exit code."""
+        parts = []
+        if self.found:
+            parts.append(f"FOUND SOMETHING: {', '.join(self.found)}.")
+        if self.did_not_run:
+            parts.append(f"DID NOT RUN: {', '.join(self.did_not_run)}.")
+        print(" ".join(parts) or "All of it ran and found nothing.", flush=True)
+        return 1 if self.found else 2 if self.did_not_run else 0
 
 
 def corpus(target: str) -> str:
@@ -118,13 +146,13 @@ def corpus(target: str) -> str:
     return str(grown)
 
 
-def fuzz(chosen: list[str], seconds: int, checked: bool, quiet: bool) -> bool:
-    good = True
+def fuzz(report: Report, chosen: list[str], seconds: int, checked: bool) -> None:
     for target in targets(chosen):
         command = [*CARGO, "fuzz", "run", "--fuzz-dir", str(FUZZ)]
         # As users have it. With the checks of a debug build, an overflow or a broken rule of
         # the standard library ends the program, before it can do what it does in a release.
         command += [target] if checked else ["--release", target]
+        start = [*command, "--", "-help=1"]
         command += [corpus(target), "--", f"-max_total_time={seconds}", "-timeout=60"]
         # Long inputs from the start, not only once the short ones give nothing new.
         longest = 4096 if target.startswith("kernels") else 512
@@ -135,8 +163,8 @@ def fuzz(chosen: list[str], seconds: int, checked: bool, quiet: bool) -> bool:
             f"python native/fuzz/run.py fuzz {target} --seconds {max(seconds, 600)}"
             + " --checked" * checked
         )
-        good &= run(command, quiet=quiet, name=target, repeat=repeat, cwd=NATIVE)
-    return good
+        name = f"{target} (checked)" if checked else target
+        report.run(start, command, name=name, repeat=repeat)
 
 
 def tool(name: str) -> str:
@@ -176,25 +204,24 @@ def export(profile: Path, programs: list[Path], output: Path) -> None:
         )
 
 
-def coverage(chosen: list[str], output: Path, quiet: bool) -> bool:
+def coverage(report: Report, chosen: list[str], output: Path) -> None:
     """What the inputs that fuzz() collected reach, for ci/unsafe_blocks.py."""
     output.mkdir(parents=True, exist_ok=True)
-    good = True
     for target in targets(chosen):
         command = [*CARGO, "fuzz", "coverage", "--fuzz-dir", str(FUZZ)]
         command += ["--target-dir", str(TARGET / "coverage"), target]
         command.append(corpus(target))
         repeat = f"python native/fuzz/run.py coverage {target} --output DIRECTORY"
-        if not run(command, quiet=quiet, name=target, repeat=repeat, cwd=NATIVE):
-            good = False
+        # It runs only inputs that found nothing. So a failure is one of the tools.
+        name = f"the coverage of {target}"
+        if not report.run(command, name=name, repeat=repeat, looks=False):
             continue
         built = TARGET / "coverage" / host() / "release" / target
         profile = FUZZ / "coverage" / target / "coverage.profdata"
         export(profile, [built], output / f"{target}.json")
-    return good
 
 
-def calls(what: str, seconds: int, sanitizer: str, quiet: bool) -> bool:
+def calls(report: Report, what: str, seconds: int, sanitizer: str) -> None:
     """python/calls.py in a Python with the sanitizer, without libFuzzer."""
     manifest = FUZZ / "python" / "Cargo.toml"
     command = [*CARGO, "run", "--release", "--manifest-path", str(manifest)]
@@ -203,24 +230,23 @@ def calls(what: str, seconds: int, sanitizer: str, quiet: bool) -> bool:
         command.append("-Zbuild-std")
     os.environ["RUSTFLAGS"] = f"-Zsanitizer={sanitizer} --cfg fuzzing"
     repeat = f"python native/fuzz/run.py calls {what} --sanitizer {sanitizer}"
-    return run(
+    report.run(
+        [*command, "--", "random", "0"],
         [*command, "--", what, str(seconds)],
-        quiet=quiet,
         name=f"calls {what} ({sanitizer})",
-        repeat=repeat,
-        cwd=NATIVE,
+        repeat=f"{repeat} --seconds {seconds}",
     )
 
 
 def tests(
+    report: Report,
     of: str,
     only: list[str],
     output: Path | None,
     target: str,
     sanitizer: str,
     under: str,
-    quiet: bool,
-) -> bool:
+) -> None:
     """The library's own tests, or those of the fuzz crate, which run its targets over made-up
     inputs without Python and libFuzzer. And what they reach."""
     command = [*CARGO, "test", "--locked", "--target", target]
@@ -243,15 +269,14 @@ def tests(
             repeat += f" --under {shlex.quote(under)}"
         if only:
             repeat += f" --only {' '.join(only)}"
-        good = run(
+        good = report.run(
+            [*command, "--", "--list"],
             [*command, "--", "--test-threads=1", *only],
-            quiet=quiet,
             name=f"tests of the {of}",
             repeat=repeat,
-            cwd=NATIVE,
         )
         if not good or output is None:
-            return good
+            return
         output.mkdir(parents=True, exist_ok=True)
         told = subprocess.run(
             [*command, "--no-run", "--message-format=json"],
@@ -272,18 +297,21 @@ def tests(
         merge = [tool("llvm-profdata"), "merge", "-sparse", *raw, "-o", str(profile)]
         subprocess.run(merge, check=True)
         export(profile, programs, output / f"tests-{of}.json")
-    return True
 
 
-def miri(quiet: bool) -> bool:
+def miri(report: Report) -> None:
     """The targets that need no Python, over made-up inputs, by the rules of Rust itself. Not
     the library's tests, but for one: they try every length, which takes Miri hours."""
     test = [*CARGO, "miri", "test", "--locked"]
-    kernels = [*test, *WITHOUT_PYTHON[:3], "--bins", "--", "made_up_inputs"]
+    kernels = [*test, *WITHOUT_PYTHON[:3], "--bins"]
     # Miri's processor has only what the program is built for.
     runs = {
-        "kernels": ("", kernels),
-        "kernels with AVX2": ("-Ctarget-feature=+ssse3,+avx2", kernels),
+        "kernels": ("", kernels, "made_up_inputs"),
+        "kernels with AVX2": (
+            "-Ctarget-feature=+ssse3,+avx2",
+            kernels,
+            "made_up_inputs",
+        ),
         "transport": (
             "",
             [
@@ -294,21 +322,19 @@ def miri(quiet: bool) -> bool:
                 "--test",
                 "programs",
             ],
+            "",
         ),
-        "a batch": ("", [*test, "--lib", "the_kernel_can_follow"]),
+        "a batch": ("", [*test, "--lib"], "the_kernel_can_follow"),
     }
     os.environ["MIRIFLAGS"] = "-Zmiri-disable-isolation"
-    good = True
-    for name, (flags, command) in runs.items():
+    for name, (flags, command, only) in runs.items():
         os.environ["RUSTFLAGS"] = flags
-        good &= run(
-            command,
-            quiet=quiet,
+        report.run(
+            [*command, "--", "--list"],
+            [*command, "--", *only.split()],
             name=f"Miri, {name}",
             repeat="python native/fuzz/run.py miri",
-            cwd=NATIVE,
         )
-    return good
 
 
 def main() -> int:
@@ -321,7 +347,6 @@ def main() -> int:
         for name in ("fuzz", "coverage", "calls", "tests", "miri")
     }
     for name, command in of.items():
-        command.add_argument("--quiet", action="store_true")
         if name in ("fuzz", "calls"):
             command.add_argument("--seconds", type=int, default=60)
         elif name != "miri":
@@ -342,33 +367,33 @@ def main() -> int:
     given = parser.parse_args()
     if shutil.which("cargo") is None:
         raise SystemExit("cargo is missing")
-    quiet = cast(bool, given.quiet)
+    report = Report()
     if given.command == "fuzz":
-        good = fuzz(
+        fuzz(
+            report,
             cast(list[str], given.targets),
             cast(int, given.seconds),
             cast(bool, given.checked),
-            quiet,
         )
     elif given.command == "coverage":
         output = cast(Path, given.output).resolve()
-        good = coverage(cast(list[str], given.targets), output, quiet)
+        coverage(report, cast(list[str], given.targets), output)
     elif given.command == "calls":
         what, sanitizer = cast(str, given.what), cast(str, given.sanitizer)
-        good = calls(what, cast(int, given.seconds), sanitizer, quiet)
+        calls(report, what, cast(int, given.seconds), sanitizer)
     elif given.command == "miri":
-        good = miri(quiet)
+        miri(report)
     else:
-        good = tests(
+        tests(
+            report,
             cast(str, given.of),
             cast(list[str], given.only),
             given.output and cast(Path, given.output).resolve(),
             cast(str, given.target) or host(),
             cast(str, given.sanitizer),
             cast(str, given.under),
-            quiet,
         )
-    return 0 if good else 1
+    return report.end()
 
 
 if __name__ == "__main__":
