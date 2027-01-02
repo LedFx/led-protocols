@@ -339,7 +339,7 @@ impl ArtNetEnginePart {
                 },
             )
         };
-        drop(input);
+        input.release(py);
         result
     }
 }

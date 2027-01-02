@@ -365,7 +365,7 @@ impl YeelightEngine {
             let state = &mut *state;
             pace::work(py, state, 3, |state| state.send(now))
         };
-        drop(input);
+        input.release(py);
         Ok(result?)
     }
 }
