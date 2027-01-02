@@ -1,0 +1,11 @@
+# Unsafe code that no run of memory-safety.yml reaches, and why. See ci/unsafe_blocks.py.
+
+[[exception]]
+file = "native/src/transport.rs"
+item = "Send for BatchStorage"
+reason = "A promise to the compiler, without code to run. The threads of python/calls.py use it."
+
+[[exception]]
+file = "native/tests/transport.rs"
+item = "sendmmsg"
+reason = "What Miri has for the system's call. The job \"Miri\" runs it, which has no coverage."
