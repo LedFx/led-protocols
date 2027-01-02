@@ -39,6 +39,6 @@ datagram that needs fragmenting, fails nothing.
 
 **Windows.** The system reports a closed port as `WSAECONNRESET`, and on a receive, not on
 a send. The senders receive what is waiting before they send, and raise it as
-`ConnectionRefusedError` too.
+`ConnectionRefusedError` too. So does `connect()` of Hue.
 
 How macOS and Windows report an absent host has not been measured.

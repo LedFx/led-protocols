@@ -472,3 +472,7 @@ impl LifxEngine {
 #[cfg(test)]
 #[path = "../tests/lifx.rs"]
 mod tests;
+
+#[cfg(fuzzing)]
+#[path = "../fuzz/python/lifx.rs"]
+pub mod fuzz;

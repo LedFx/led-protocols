@@ -33,6 +33,10 @@ run = "uv run --isolated --frozen --only-group docs sphinx-build -W --keep-going
 description = "Write LICENSE-THIRD-PARTY.txt anew"
 run = "uv run --no-project --python 3.12 python ci/third_party_licenses.py"
 
+[tasks.fuzz]
+description = "Run the fuzz targets (see CONTRIBUTING.md)"
+run = "uv run --frozen --only-group dev --python 3.12 python native/fuzz/run.py fuzz"
+
 [tasks.test]
 description = "Run the tests that need nothing but setup"
 run = 'uv run --locked --group dev python -m pytest tests -m "not native_probe and not hue_oracle" --deselect tests/test_distribution.py::test_installed_hue_api_and_typing_probe'

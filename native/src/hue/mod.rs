@@ -901,3 +901,7 @@ mod binding_tests {
         assert_eq!(holds_key(&engine), (false, CLOSED));
     }
 }
+
+#[cfg(fuzzing)]
+#[path = "../../fuzz/python/hue.rs"]
+pub mod fuzz;

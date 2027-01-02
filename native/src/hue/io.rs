@@ -1,6 +1,7 @@
 use super::config::{Cancellation, HueConfig, HueError};
 use super::session::Session;
 use crate::deadline::Deadline;
+use crate::refused::refused_not_reset;
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
@@ -24,10 +25,12 @@ pub struct SocketIo(Option<UdpSocket>);
 
 impl DatagramIo for SocketIo {
     fn receive(&mut self, target: &mut [u8]) -> io::Result<usize> {
-        self.0.as_ref().ok_or(ErrorKind::NotConnected)?.recv(target)
+        let socket = self.0.as_ref().ok_or(ErrorKind::NotConnected)?;
+        socket.recv(target).map_err(refused_not_reset)
     }
     fn send(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.0.as_ref().ok_or(ErrorKind::NotConnected)?.send(data)
+        let socket = self.0.as_ref().ok_or(ErrorKind::NotConnected)?;
+        socket.send(data).map_err(refused_not_reset)
     }
     fn close(&mut self) {
         self.0.take();
@@ -240,6 +243,7 @@ impl<I: DatagramIo> Client<I> {
         }
         self.collect_output()?;
         let mut buffer = [0u8; 65_535];
+        let mut refused = None;
         for _ in 0..MAX_SERVICE_INPUTS {
             if cancel.cancelled() {
                 return Err(HueError::Closed);
@@ -265,8 +269,16 @@ impl<I: DatagramIo> Client<I> {
                 }
                 Err(error) if error.kind() == ErrorKind::WouldBlock => break,
                 Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                // Linux reports this before the datagrams that came first, and one of them
+                // may say why the bridge has ended the session.
+                Err(error) if error.kind() == ErrorKind::ConnectionRefused => {
+                    refused.get_or_insert(error);
+                }
                 Err(error) => return Err(HueError::Io(error)),
             }
+        }
+        if let Some(error) = refused {
+            return Err(HueError::Io(error));
         }
         self.flush_ready(cancel)
     }

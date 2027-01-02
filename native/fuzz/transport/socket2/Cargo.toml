@@ -1,0 +1,8 @@
+[package]
+name = "transport-socket2"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[target.'cfg(not(miri))'.dependencies]
+socket2 = "0.6"

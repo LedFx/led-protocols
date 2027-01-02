@@ -1,5 +1,6 @@
 //! Protocol-independent, deadline-bounded UDP transport.
 pub use crate::deadline::{Deadline, FRAME_TIMEOUT};
+use crate::refused::refused_not_reset;
 use pyo3::{
     PyErr, PyResult,
     exceptions::{PyOSError, PyValueError},
@@ -753,21 +754,6 @@ fn unreachable(error: &io::Error) -> bool {
             | io::ErrorKind::HostUnreachable
             | io::ErrorKind::NetworkUnreachable
     )
-}
-
-/// Windows reports a receiver's ICMP port-unreachable on a connected UDP socket
-/// as WSAECONNRESET, where Linux and macOS report ECONNREFUSED. Report both as
-/// refused: on UDP a reset can mean nothing else.
-fn refused_not_reset(error: io::Error) -> io::Error {
-    #[cfg(windows)]
-    {
-        const WSAECONNRESET: i32 = 10054;
-        const WSAECONNREFUSED: i32 = 10061;
-        if error.raw_os_error() == Some(WSAECONNRESET) {
-            return io::Error::from_raw_os_error(WSAECONNREFUSED);
-        }
-    }
-    error
 }
 
 /// A transport error as Python's `OSError`. An error from the OS keeps its

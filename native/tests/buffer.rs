@@ -8,9 +8,13 @@ thread_local! {
     static SECRET: Cell<Option<[u8; 16]>> = const { Cell::new(None) };
     static FREED: Cell<usize> = const { Cell::new(0) };
 }
+// SAFETY: the system's allocator keeps the rules, and gets every call as it came. To count and
+// to compare allocates nothing, so it can't come back here: these cells are there from the
+// thread's start.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         ALLOCATIONS.with(|n| n.set(n.get() + 1));
+        // SAFETY: the caller keeps the rules, which are the same.
         unsafe { System.alloc(layout) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
@@ -21,10 +25,12 @@ unsafe impl GlobalAlloc for Counting {
         {
             FREED.set(FREED.get() + 1);
         }
+        // SAFETY: the caller keeps the rules, and what it frees came from System.
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         ALLOCATIONS.with(|n| n.set(n.get() + 1));
+        // SAFETY: as for dealloc.
         unsafe { System.realloc(ptr, layout, size) }
     }
 }
