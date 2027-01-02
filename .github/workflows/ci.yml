@@ -318,10 +318,13 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
           ARCH: ${{ matrix.arch }}
         run: |
-          # The queue publishes nothing, and Alpine's wheels would take it longer than glibc's.
-          if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
-            export CIBW_SKIP='*-musllinux_*'
-          fi
+          # Compiling on Alpine takes twice as long as on glibc. Only what a release is made of
+          # needs every wheel: a pull request builds the one that is tested on Alpine.
+          # CIBW_SKIP replaces the list in pyproject.toml.
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) export CIBW_SKIP='cp3{11,12,13,15}-musllinux_* cp3{14,15}t-musllinux_* *-musllinux_armv7l' ;;
+            merge_group) export CIBW_SKIP='*-musllinux_*' ;;
+          esac
           uv run --frozen --only-group wheel-build python -m cibuildwheel . \
             --config-file pyproject.toml --platform "$PLATFORM" --archs "$ARCH" \
             --output-dir wheelhouse

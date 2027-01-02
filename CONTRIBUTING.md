@@ -126,12 +126,12 @@ when:
 
 | | |
 | --- | --- |
-| Pull request | Everything, but Intel macOS only if native or packaging code changes. |
+| Pull request | Everything, but Intel macOS only if native or packaging code changes, and for Alpine only the wheels for Python 3.14. |
 | Merge queue | Lint, the Rust tests, and the Linux x86-64 (glibc) and Windows wheels on Python 3.11 and 3.15. |
 | `main`, tags, weekly, started by hand | Everything. |
 | A release's version bump, or the changelog alone | Lint. Its tag runs everything before publishing. |
 
-So a fault on Intel macOS alone, or one that the [merge queue](https://github.com/LedFx/.github/blob/main/docs/merge-queue.md)
+So a fault on Intel macOS or with another Python on Alpine alone, or one that the [merge queue](https://github.com/LedFx/.github/blob/main/docs/merge-queue.md)
 doesn't look for, can show after a merge, but not after a release. If you change how the Intel
 jobs run, start CI by hand on your branch.
 
@@ -141,9 +141,9 @@ threads send at the same time. cibuildwheel itself runs only the two smoke scrip
 `ci/native_wheel_smoke.py` and `ci/hue_wheel_smoke.py`, and the runtime jobs run the test suite
 on each wheel. That makes 35 cells of Python and platform, all with the Hue oracle.
 
-The 14 wheels for Alpine (musl) come from the same jobs as the others for x86-64 and ARM64, but
-the merge queue leaves them out. The suite runs on one of them, in `python:3.14-alpine`. They link
-GCC's unwinder statically, since that image has no `libgcc_s`.
+The 14 wheels for Alpine (musl) come from the same jobs as the others for x86-64 and ARM64. The
+suite runs on one of them, for Python 3.14 on x86-64, in `python:3.14-alpine`. They link GCC's
+unwinder statically, since that image has no `libgcc_s`.
 
 ARMv7 wheels are built and tested in 32-bit containers on ARM64 runners, under QEMU where the
 runner can't run 32-bit code. PyPI has no NumPy wheels for ARMv7. So each of the seven is
