@@ -16,7 +16,14 @@ import numpy as np
 from numpy.typing import NDArray
 
 from led_protocols import _native
-from led_protocols._validation import _color, _hue_layout, _integer, _wrapped
+from led_protocols._validation import (
+    YeelightMethod,
+    _color,
+    _hue_layout,
+    _integer,
+    _wrapped,
+    _yeelight_method,
+)
 from led_protocols.frames import Frame
 
 Policy = Literal["wrap", "strict", "clip"]
@@ -30,6 +37,9 @@ def _pixels(
     frame: Frame, channels: int, limit: int, policy: Policy
 ) -> tuple[Frame, int, int]:
     """The frame as the engines take it, its numeric kind and its pixel count."""
+    common = _native.common_pixels(frame, channels, limit)
+    if common is not None:
+        return frame, *common
     if isinstance(frame, (bytes, bytearray, memoryview)):
         view = memoryview(frame)
         if not view.c_contiguous or view.format != "B" or view.itemsize != 1:
@@ -189,6 +199,31 @@ def encode_nanoleaf_anim_data(
     _nanoleaf_layout(version, panel_ids)
     data, kind, count = _nanoleaf_frame(frame, len(panel_ids))
     return _native.encode_nanoleaf_anim_data(data, kind, count, version, panel_ids)
+
+
+def encode_yeelight(
+    frame: Frame,
+    method: YeelightMethod,
+    message_id: int = 1,
+    *,
+    off_for_black: bool = False,
+) -> bytes:
+    """The command lines that show one pixel, for a Yeelight lamp in music mode.
+
+    The levels and ``method`` are YeelightSender's. The lines do not depend on what the
+    lamp showed before. All have the same ``message_id``. The caller leaves out colors
+    that have not changed.
+
+    Black is the dimmest light, at 1 percent. With ``off_for_black`` it switches the
+    light off, and by what others report a lamp then ends its music mode.
+    """
+    _integer(message_id, "message_id", 1, 2**31 - 1)
+    if type(off_for_black) is not bool:
+        raise TypeError("off_for_black must be bool")
+    data, kind, _ = _rgb(frame, 1, "clip")
+    return _native.encode_yeelight(
+        data, kind, _yeelight_method(method), message_id, off_for_black
+    )
 
 
 class RGBGather:

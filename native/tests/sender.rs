@@ -161,6 +161,34 @@ fn deadline_stops_shutdown_and_releases_transport() {
     assert!(s.transport.closed);
 }
 #[test]
+fn no_deadline_ends_what_goes_into_memory() {
+    let memory = Transport::Memory(MemoryTransport {
+        capture: true,
+        packets: Vec::new(),
+    });
+    let receiver = RECEIVER.parse().unwrap();
+    let mut s = Sender::new(memory, Some(receiver), sync_packet(63999), None).unwrap();
+    add(&mut s, 1, placement(3, 0, 1), Some(RECEIVER));
+    // A computer that stands still for a second whenever it looks at the clock.
+    let time = Mutex::new(Instant::now());
+    s.native_clock = Box::new(move || {
+        let mut now = time.lock().unwrap();
+        *now += Duration::from_secs(1);
+        *now
+    });
+    assert!(s.universes.fill(0, &[1, 2, 3]));
+    s.send(0.0).unwrap();
+    // Three universes and a sync; then discovery, and all of them again.
+    assert_eq!(s.transport.captures().len(), 4);
+    s.service(1.0).unwrap();
+    assert_eq!(s.transport.captures().len(), 9);
+    // Dark with a sync, and the end of each stream three times.
+    s.close(true, 1.0);
+    assert_eq!(s.cleanup_error, None);
+    assert_eq!(s.transport.captures().len(), 22);
+    assert_eq!(s.counters.errors, 0);
+}
+#[test]
 fn zero_progress_and_expired_deadline_are_errors() {
     let mut s = sender();
     s.transport.steps = VecDeque::from([Ok(0)]);

@@ -56,6 +56,8 @@ _FORGED = """
 from led_protocols import DDPSender
 
 receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+# Some systems have a default that holds less than the largest frame here.
+receiver.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
 receiver.bind(("127.0.0.1", 0))
 receiver.settimeout(2)
 port = receiver.getsockname()[1]
@@ -93,14 +95,17 @@ def outcome(sender, value):
 
 def arrived(at=receiver, headers=0):
     # Loopback delivers before send returns, so whatever was sent is waiting.
+    # A raw socket gets the datagrams of one send with segmentation in one piece.
     frames = []
     at.setblocking(False)
     while True:
         try:
-            packet = at.recv(2048)[headers:]
+            sent = at.recv(65535)[headers:]
         except BlockingIOError:
             return frames
-        frames.append((int.from_bytes(packet[4:8], "big") // 1440, packet[10]))
+        for start in range(0, len(sent), 1450):
+            packet = sent[start:start + 1450]
+            frames.append((int.from_bytes(packet[4:8], "big") // 1440, packet[10]))
 """
 
 
@@ -175,7 +180,33 @@ print(json.dumps({"errors": errors, "received": received}))
     assert result["received"] == "received\n"
 
 
-@pytest.mark.parametrize("backend", ["portable", "batched"])
+@pytest.mark.parametrize("leds", [170, 3000, 50000])
+def test_an_absent_host_makes_no_send_wait(leds: int) -> None:
+    """Its packets wait for ARP in the send buffer, which must not become full of them."""
+    result = run_in_network_namespace(
+        _LAN
+        + f"""
+sender = DDPSender({leds} * 3, destination="10.9.0.2")
+errors, longest = [], 0.0
+for _ in range(120):
+    start = time.monotonic()
+    try:
+        sender.send(bytes(sender.channel_count))
+    except OSError as error:
+        errors.append(error.errno)
+    longest = max(longest, time.monotonic() - start)
+    time.sleep(0.01)
+host.kill()
+print(json.dumps({{"errors": errors, "longest": longest}}))
+"""
+    )
+    assert result["errors"] == []
+    # A send that finds no room waits for 200 ms.
+    longest = result["longest"]
+    assert isinstance(longest, float) and longest < 0.19
+
+
+@pytest.mark.parametrize("backend", ["portable", "batched", "segmented"])
 @pytest.mark.parametrize(
     "kind,code,expected",
     [
@@ -287,12 +318,14 @@ def answered(sender, datagrams, undisturbed, wire, headers):
 
 # The backend, its batch size, and the submissions that 40 datagrams take without
 # an error. In a batch of 64 Linux stops at the error and says only how many went
-# out. After a whole batch, here of one, the next submission fails with it.
+# out. After a whole batch, here of one, the next submission fails with it. With
+# segmentation a batch goes out whole or not at all.
 _BACKENDS = pytest.mark.parametrize(
     "backend,batch_size,undisturbed",
     [
         pytest.param("portable", 64, 40, id="portable"),
         pytest.param("batched", 64, 1, id="batched"),
+        pytest.param("segmented", 16, 3, id="segmented"),
         pytest.param("batched", 1, 40, id="batched-one-by-one"),
     ],
 )
@@ -315,6 +348,7 @@ source_port = receiver.recvfrom(2048)[1][1]
 # still sees them all.
 receiver.close()
 wire = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_UDP)
+wire.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
 stop = threading.Event()
 
 def flood():
@@ -440,7 +474,7 @@ print(json.dumps({"outcomes": outcomes, "frames": frames}))
     }
 
 
-@pytest.mark.parametrize("backend", ["portable", "batched"])
+@pytest.mark.parametrize("backend", ["portable", "batched", "segmented"])
 def test_a_full_device_queue_still_drops_silently(backend: str) -> None:
     result = run_in_network_namespace(
         _FORGED

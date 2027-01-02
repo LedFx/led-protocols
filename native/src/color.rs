@@ -355,10 +355,39 @@ pub(crate) fn u8(input: &[u8], output: &mut [u8], order: [usize; 3], white: Whit
 }
 
 #[cfg(target_arch = "x86_64")]
+const NONE: u8 = White::None as u8;
+#[cfg(target_arch = "x86_64")]
+const ZERO: u8 = White::Zero as u8;
+#[cfg(target_arch = "x86_64")]
+const BRIGHTER: u8 = White::Brighter as u8;
+#[cfg(target_arch = "x86_64")]
+const ACCURATE: u8 = White::Accurate as u8;
+
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "ssse3")]
 pub(crate) unsafe fn ssse3_u8(input: &[u8], output: &mut [u8], order: [usize; 3], white: White) {
+    // A loop for each, without a look at the white for every block.
+    // SAFETY: the caller's guarantees are those of the loops.
+    unsafe {
+        match white {
+            White::None => ssse3_blocks::<NONE>(input, output, order, white),
+            White::Zero => ssse3_blocks::<ZERO>(input, output, order, white),
+            White::Brighter => ssse3_blocks::<BRIGHTER>(input, output, order, white),
+            White::Accurate => ssse3_blocks::<ACCURATE>(input, output, order, white),
+        }
+    }
+}
+/// `WHITE` is `white`, for the compiler.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "ssse3")]
+unsafe fn ssse3_blocks<const WHITE: u8>(
+    input: &[u8],
+    output: &mut [u8],
+    order: [usize; 3],
+    white: White,
+) {
     use std::arch::x86_64::*;
-    let width = if white == White::None { 3 } else { 4 };
+    let width = if WHITE == NONE { 3 } else { 4 };
     let pixels = input.len() / 3;
     // Each 16-byte load covers 12 consumed bytes and four safe lookahead bytes.
     // RGB-only stores similarly overlap four bytes overwritten by the next block/tail.
@@ -371,40 +400,25 @@ pub(crate) unsafe fn ssse3_u8(input: &[u8], output: &mut [u8], order: [usize; 3]
             }
         }
         let shuffle = _mm_loadu_si128(indices.as_ptr().cast());
-        let expand_min = _mm_setr_epi8(0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8, 12, 12, 12, 12);
-        let keep_rgb = _mm_set1_epi32(0x00ffffff);
+        let to_colors = _mm_setr_epi8(0, 0, 0, -1, 4, 4, 4, -1, 8, 8, 8, -1, 12, 12, 12, -1);
         let compact = _mm_setr_epi8(0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, -1, -1, -1, -1);
         for block in 0..blocks {
             let rgb = _mm_shuffle_epi8(
                 _mm_loadu_si128(input.as_ptr().add(block * 12).cast()),
                 shuffle,
             );
-            let w = _mm_shuffle_epi8(
-                _mm_min_epu8(
-                    _mm_min_epu8(rgb, _mm_srli_epi32::<8>(rgb)),
-                    _mm_srli_epi32::<16>(rgb),
-                ),
-                expand_min,
+            // The lowest of the three, in the first byte of its LED.
+            let lowest = _mm_min_epu8(
+                _mm_min_epu8(rgb, _mm_srli_epi32::<8>(rgb)),
+                _mm_srli_epi32::<16>(rgb),
             );
-            let v = if white == White::Accurate {
-                _mm_sub_epi8(rgb, w)
-            } else {
-                rgb
-            };
-            let v = if width == 3 {
-                _mm_shuffle_epi8(v, compact)
-            } else {
-                _mm_or_si128(
-                    _mm_and_si128(keep_rgb, v),
-                    _mm_andnot_si128(
-                        keep_rgb,
-                        if white == White::Zero {
-                            _mm_setzero_si128()
-                        } else {
-                            w
-                        },
-                    ),
-                )
+            let own = _mm_slli_epi32::<24>(lowest);
+            let v = match WHITE {
+                NONE => _mm_shuffle_epi8(rgb, compact),
+                // The shuffle left a zero after the colors.
+                ZERO => rgb,
+                BRIGHTER => _mm_or_si128(rgb, own),
+                _ => _mm_or_si128(_mm_sub_epi8(rgb, _mm_shuffle_epi8(lowest, to_colors)), own),
             };
             _mm_storeu_si128(output.as_mut_ptr().add(block * 4 * width).cast(), v);
         }

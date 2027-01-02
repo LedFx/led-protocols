@@ -1,5 +1,5 @@
 //! One synchronous state machine for recording, discard and real UDP backends.
-use crate::output::Counters;
+use crate::output::{Counters, with_descriptors};
 use crate::transport::{Datagram, DatagramTransport, FRAME_TIMEOUT};
 use crate::universes::{Bank, Universe, Universes};
 use std::{
@@ -27,6 +27,15 @@ fn sync_destination(receiver: Option<SocketAddrV4>, sync: &[u8]) -> SocketAddrV4
         let [high, low] = address.map_or([0, 0], |a| [a[0], a[1]]);
         SocketAddrV4::new(Ipv4Addr::new(239, 255, high, low), E131_PORT)
     })
+}
+/// Whether a deadline is over. Never in memory, where nothing waits: a test on a computer
+/// that stands still for a moment must not lose its frame.
+fn late(
+    transport: &impl DatagramTransport,
+    clock: impl Fn() -> Instant,
+    deadline: Instant,
+) -> bool {
+    transport.can_wait() && clock() >= deadline
 }
 pub struct Sender<T: DatagramTransport> {
     pub universes: Universes,
@@ -94,6 +103,17 @@ impl<T: DatagramTransport> Sender<T> {
         deadline: Instant,
         which: impl Fn(&Universe) -> bool,
     ) -> io::Result<()> {
+        with_descriptors!(self.universes.all().len(), |N| {
+            self.transmit_chunks::<N>(bank, termination, deadline, which)
+        })
+    }
+    fn transmit_chunks<const N: usize>(
+        &mut self,
+        bank: Bank,
+        termination: bool,
+        deadline: Instant,
+        which: impl Fn(&Universe) -> bool,
+    ) -> io::Result<()> {
         let (universes, packets) = self.universes.packets(bank);
         for (universe, p) in universes.iter().zip(packets.iter_mut()) {
             p[111] = universe.sequence;
@@ -110,13 +130,13 @@ impl<T: DatagramTransport> Sender<T> {
         // chunk remains borrowed from the bank until all accepted suffixes finish.
         let mut next = 0;
         while next < packets.len() {
-            let mut indices = [0usize; 1024];
-            let mut datagrams: [Datagram<'_>; 1024] = std::array::from_fn(|_| Datagram {
+            let mut indices = [0usize; N];
+            let mut datagrams: [Datagram<'_>; N] = std::array::from_fn(|_| Datagram {
                 bytes: &[],
                 destination: self.sync_destination,
             });
             let mut count = 0;
-            while next < packets.len() && count < 1024 {
+            while next < packets.len() && count < N {
                 let i = next;
                 next += 1;
                 if !which(&universes[i]) {
@@ -131,7 +151,7 @@ impl<T: DatagramTransport> Sender<T> {
             }
             let mut offset = 0;
             while offset < count {
-                if (self.native_clock)() >= deadline {
+                if late(&self.transport, &self.native_clock, deadline) {
                     self.counters.errors += 1;
                     return Err(io::Error::new(io::ErrorKind::TimedOut, "sender deadline"));
                 }
@@ -178,7 +198,7 @@ impl<T: DatagramTransport> Sender<T> {
         }
     }
     fn send_sync(&mut self, deadline: Instant) -> io::Result<()> {
-        if (self.native_clock)() >= deadline {
+        if late(&self.transport, &self.native_clock, deadline) {
             self.counters.errors += 1;
             return Err(io::Error::new(io::ErrorKind::TimedOut, "sync deadline"));
         }
@@ -232,7 +252,7 @@ impl<T: DatagramTransport> Sender<T> {
         let packets = &storage[..self.discovery.len()];
         let mut offset = 0;
         while offset < packets.len() {
-            if (self.native_clock)() >= deadline {
+            if late(&self.transport, &self.native_clock, deadline) {
                 self.counters.errors += 1;
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
@@ -337,7 +357,7 @@ impl<T: DatagramTransport> Sender<T> {
             return result;
         }
         for _ in 0..3 {
-            if (self.native_clock)() >= deadline {
+            if late(&self.transport, &self.native_clock, deadline) {
                 let late = io::Error::new(io::ErrorKind::TimedOut, "shutdown deadline");
                 result = result.and(Err(late));
                 break;

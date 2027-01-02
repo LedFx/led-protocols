@@ -1,5 +1,5 @@
 //! Original f64 pixel deltas: SIMD never compares quantized channel bytes.
-pub fn scalar(a: &[f64], b: &[f64], mask: &mut [bool]) -> usize {
+pub fn scalar<T: PartialEq>(a: &[T], b: &[T], mask: &mut [bool]) -> usize {
     let mut count = 0;
     for ((a, b), changed) in a
         .as_chunks::<3>()

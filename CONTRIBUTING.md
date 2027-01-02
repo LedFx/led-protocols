@@ -220,6 +220,17 @@ draft was given up.
 
 Releases from before this process have no attestations.
 
+## The way of a frame
+
+`native/src/input.rs` takes a common frame, which needs nothing from Python, and the `send` of each
+sender tries that first: `send_common`, or `common_pixels` for what only makes bytes. It does
+nothing for another frame and says so. Only then Python checks the frame, makes an array of it that
+the native code takes, and raises the errors. `tests/test_common_frames.py` sends every kind of
+frame both ways and compares the packets and the errors. Add a new sender to it.
+
+A release build is one unit with link time optimization (`[profile.release]` in
+`native/Cargo.toml`), so measure with `--release`.
+
 ## SIMD
 
 Levels become bytes in `native/src/convert.rs`, with one kernel for each rule (wrap, strict,
@@ -232,13 +243,13 @@ of the build computer.
 | Levels to bytes | AVX-512 (F, DQ, BW, VL), AVX2 or SSE2 | NEON for wrap and for strict `float64`. The compiler's loops for the rest. | portable |
 | OSC levels (`osc_numeric.rs`) | AVX-512, AVX, or the compiler's loop | NEON on Linux, the compiler's loop on macOS | portable |
 | Changed LEDs of `float64` (`change_mask.rs`) | AVX2, or the compiler's loop | the compiler's loop | portable |
-| Order and white of bytes (`color.rs`) | SSSE3 | NEON for white on Linux | portable |
+| Order and white of bytes (`color.rs`), also for OpenRGB | SSSE3 | NEON for white on Linux | portable |
 | Check bytes of AWA (`awa.rs`) | AVX2 | portable | portable |
 | White of Art-Net floats (`color.rs`) | the compiler's loop | NEON on Linux | portable |
 
 "The compiler's loop" means plain Rust that was measured at least as fast there. ARMv7 uses the
-portable code. Rare types (`float16`, `longdouble`, other integers) go through NumPy or exact
-portable code.
+portable code. `float32` levels for OSC become `float64` first. Rare types (`float16`,
+`longdouble`, other integers) go through NumPy or exact portable code.
 
 Packing has faster routes too, all plain Rust: Art-Net copies groups of up to 32 channels
 with a route of its own on x86-64. OpenRGB fills a buffer made in advance from 128 LEDs on, on the

@@ -2,12 +2,13 @@
 use crate::buffer::{Banks, Levels, NumericPolicy};
 use crate::color::{Color, White};
 use crate::destination::SocketDestination;
+use crate::input::Input;
 use crate::output::{Output, lock};
-use crate::transport::{DatagramTransport, Transport, TransportInfo, send_error};
+use crate::pace::{self, Sends};
+use crate::transport::{DatagramTransport, LetGo, Transport, TransportInfo, send_error};
 use pyo3::{
     exceptions::{PyOverflowError, PyValueError},
     prelude::*,
-    types::PyMemoryView,
 };
 use std::{io, sync::Mutex};
 
@@ -67,9 +68,37 @@ impl<T: DatagramTransport> State<T> {
     }
 }
 
+impl Sends for State<Transport> {
+    fn keep_gil(&mut self, let_go: Option<LetGo>) {
+        self.output.transport.keep_gil(let_go);
+    }
+}
+
 #[pyclass]
 pub struct PacketEngine {
     inner: Mutex<State<Transport>>,
+    /// Channels of a frame, and in a row of an array: DDP takes any shape.
+    channels: usize,
+    each: Option<usize>,
+}
+impl PacketEngine {
+    fn send_input(&self, py: Python<'_>, input: Input) -> PyResult<()> {
+        let result = {
+            let mut s = lock(py, &self.inner)?;
+            s.output.check_open()?;
+            let kind = s.banks.snapshot_input(py, &input)?;
+            let s = &mut *s;
+            pace::work(py, s, self.channels, |s| s.send(kind))
+        };
+        drop(input);
+        result.map_err(|e| {
+            if e.to_string() == "infinite channel level" {
+                PyOverflowError::new_err(e.to_string())
+            } else {
+                send_error(e)
+            }
+        })
+    }
 }
 #[pymethods]
 impl PacketEngine {
@@ -97,6 +126,10 @@ impl PacketEngine {
         white_mode: &str,
     ) -> PyResult<Self> {
         let color = Color::new(rgb_order, white_mode).map_err(PyValueError::new_err)?;
+        let (channels, each) = match protocol {
+            "opc" => (count.saturating_mul(3), Some(3)),
+            _ => (count, None),
+        };
         let banks = match protocol {
             "ddp" => banks(count, identifier, color),
             "opc" => crate::opc::banks(count, identifier),
@@ -112,25 +145,19 @@ impl PacketEngine {
                 ddp: protocol == "ddp",
                 sequence: 1,
             }),
+            channels,
+            each,
         })
     }
-    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<()> {
-        let view = PyMemoryView::from(frame)?;
-        let result = {
-            let mut s = lock(py, &self.inner)?;
-            s.output.check_open()?;
-            let kind = s.banks.snapshot_input(py, &view)?;
-            let s = &mut *s;
-            py.detach(|| s.send(kind))
+    /// Send a frame as `Input::common` takes it. False for another: nothing was done.
+    fn send_common(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let Some((input, _)) = Input::common(frame, self.channels, self.each) else {
+            return Ok(false);
         };
-        drop(view);
-        result.map_err(|e| {
-            if e.to_string() == "infinite channel level" {
-                PyOverflowError::new_err(e.to_string())
-            } else {
-                send_error(e)
-            }
-        })
+        self.send_input(py, input).and(Ok(true))
+    }
+    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.send_input(py, Input::new(frame)?)
     }
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         let output = &mut lock(py, &self.inner)?.output;

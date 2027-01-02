@@ -3,14 +3,16 @@
 use crate::{
     buffer::{Levels, NumericPolicy},
     color::Color,
-    output::{lock, poisoned},
+    input::Input,
+    output::lock,
+    pace::{self, Sends},
     test_gate::TestLockGate,
     universes::{Bank, Placement, Universes},
 };
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
-    types::{PyBytes, PyMemoryView},
+    types::PyBytes,
 };
 use std::{
     net::{Ipv4Addr, SocketAddrV4},
@@ -70,6 +72,8 @@ impl Ports {
     }
 }
 
+impl Sends for Ports {}
+
 /// The ports of one box, and the lights that share them.
 #[pyclass]
 pub struct DmxUsbProEngine {
@@ -81,30 +85,48 @@ pub struct DmxUsbProEnginePart {
     engine: Arc<Mutex<Ports>>,
     part: usize,
     levels: Mutex<Levels>,
+    channels: usize,
+}
+impl DmxUsbProEnginePart {
+    fn fill_input(&self, py: Python<'_>, input: Input) -> PyResult<()> {
+        let result = {
+            let mut levels = lock(py, &self.levels)?;
+            let kind = levels.snapshot(py, &input)?;
+            pace::part_work(
+                py,
+                &mut *levels,
+                self.channels,
+                &self.engine,
+                |levels, engine| {
+                    let bytes = levels.convert(kind).map_err(PyValueError::new_err)?;
+                    engine.with(|ports| {
+                        if !ports.universes.fill(self.part, bytes) {
+                            return Err(PyRuntimeError::new_err("part removed"));
+                        }
+                        Ok(())
+                    })
+                },
+            )
+        };
+        // The caller's buffer is let go of after the locks: that can run its code.
+        drop(input);
+        result
+    }
 }
 
 #[pymethods]
 impl DmxUsbProEnginePart {
+    /// Put a frame into the next picture, as `Input::common` takes it. False for another:
+    /// nothing was done.
+    fn fill_common(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let Some((input, _)) = Input::common(frame, self.channels, Some(3)) else {
+            return Ok(false);
+        };
+        self.fill_input(py, input).and(Ok(true))
+    }
     /// Put a frame into the next picture.
     fn fill(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<()> {
-        // The caller's buffer is let go of after the locks: that can run its code.
-        let view = PyMemoryView::from(frame)?;
-        let result = {
-            let mut levels = lock(py, &self.levels)?;
-            let kind = levels.snapshot(py, &view)?;
-            let levels = &mut *levels;
-            py.detach(|| {
-                // Only the part is locked for the conversion, so the others go on.
-                let bytes = levels.convert(kind).map_err(PyValueError::new_err)?;
-                let mut ports = self.engine.lock().map_err(poisoned)?;
-                if !ports.universes.fill(self.part, bytes) {
-                    return Err(PyRuntimeError::new_err("part removed"));
-                }
-                Ok(())
-            })
-        };
-        drop(view);
-        result
+        self.fill_input(py, Input::new(frame)?)
     }
     /// Take the part out. The next picture has its channels dark.
     fn remove(&self, py: Python<'_>) -> PyResult<()> {
@@ -165,6 +187,7 @@ impl DmxUsbProEngine {
             engine: Arc::clone(&self.inner),
             part,
             levels: Mutex::new(levels),
+            channels: pixels * 3,
         })
     }
     /// The messages with the next picture, one for each port that shows something.
@@ -188,7 +211,7 @@ impl DmxUsbProEngine {
         let bytes = {
             let mut ports = lock(py, &self.inner)?;
             let ports = &mut *ports;
-            py.detach(|| make(ports))
+            pace::encoding(py, ports.dark.len() * CHANNELS, || make(ports))
         };
         Ok(PyBytes::new(py, &bytes).unbind())
     }

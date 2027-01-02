@@ -2,11 +2,14 @@
 //! Wire padding never changes the logical stride.
 use crate::{
     color::{Color, White},
+    convert::{wrap_f32, wrap_f64},
     destination::SocketDestination,
+    input::Input,
     original::Original,
-    output::{Output, lock, poisoned},
+    output::{Output, lock, with_descriptors},
+    pace::{self, Sends},
     transport::{
-        Datagram, DatagramTransport, Destinations, FRAME_TIMEOUT, Transport, TransportInfo,
+        Datagram, DatagramTransport, Destinations, FRAME_TIMEOUT, LetGo, Transport, TransportInfo,
         os_error,
     },
     universes::{Bank, Placement, Universe, Universes},
@@ -14,7 +17,6 @@ use crate::{
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
-    types::PyMemoryView,
 };
 use std::{
     io,
@@ -57,16 +59,27 @@ impl Frame {
     }
     /// The bytes to send. `ready` says that the input is in color order, with white.
     fn convert(&mut self, ready: bool) -> Result<&[u8], &'static str> {
-        if ready || (self.input.kind == 0 && self.color == Color::RGB) {
+        let as_it_is = self.color == Color::RGB;
+        if ready || (self.input.kind == 0 && as_it_is) {
             return Ok(&self.input.bytes);
         }
-        numeric(
-            &self.input,
-            self.color,
-            &mut self.bytes,
-            &mut self.floats,
-            &mut self.doubles,
-        )?;
+        let invalid = match self.input.kind {
+            1 if as_it_is => wrap_f32(&self.input.floats, &mut self.bytes),
+            2 if as_it_is => wrap_f64(&self.input.doubles, &mut self.bytes),
+            _ => {
+                numeric(
+                    &self.input,
+                    self.color,
+                    &mut self.bytes,
+                    &mut self.floats,
+                    &mut self.doubles,
+                )?;
+                false
+            }
+        };
+        if invalid {
+            return Err("nonfinite channel level");
+        }
         Ok(&self.bytes)
     }
 }
@@ -105,7 +118,7 @@ fn numeric(
                 return Err("nonfinite channel level");
             }
             crate::color::$transform($values, $output, order, white);
-            if crate::convert::$wrap($output, bytes) {
+            if $wrap($output, bytes) {
                 return Err("nonfinite channel level after RGBW arithmetic");
             }
         }};
@@ -200,6 +213,14 @@ impl<T: DatagramTransport> State<T> {
     /// Send the packets of the universes that `which` picks, and then an ArtSync if it
     /// is on.
     fn transmit(&mut self, bank: Bank, which: impl Fn(&Universe) -> bool) -> io::Result<()> {
+        with_descriptors!(self.universes.all().len(), |N| self
+            .transmit_chunks::<N>(bank, which))
+    }
+    fn transmit_chunks<const N: usize>(
+        &mut self,
+        bank: Bank,
+        which: impl Fn(&Universe) -> bool,
+    ) -> io::Result<()> {
         let deadline = Instant::now() + FRAME_TIMEOUT;
         let output = &mut self.output;
         let (universes, packets) = self.universes.packets(bank);
@@ -209,13 +230,13 @@ impl<T: DatagramTransport> State<T> {
         let mut picked = false;
         let mut next = 0;
         while next < packets.len() {
-            let mut indices = [0usize; 1024];
-            let mut datagrams: [Datagram<'_>; 1024] = std::array::from_fn(|_| Datagram {
+            let mut indices = [0usize; N];
+            let mut datagrams: [Datagram<'_>; N] = std::array::from_fn(|_| Datagram {
                 bytes: &[],
                 destination: output.destination,
             });
             let mut count = 0;
-            while next < packets.len() && count < 1024 {
+            while next < packets.len() && count < N {
                 if which(&universes[next]) {
                     indices[count] = next;
                     datagrams[count].bytes = &packets[next];
@@ -276,6 +297,12 @@ impl<T: DatagramTransport> State<T> {
         self.output.close();
     }
 }
+impl Sends for State<Transport> {
+    fn keep_gil(&mut self, let_go: Option<LetGo>) {
+        self.output.transport.keep_gil(let_go);
+    }
+}
+
 /// One Art-Net output: a socket, and the universes that its parts share.
 #[pyclass]
 pub struct ArtNetEngine {
@@ -295,11 +322,28 @@ pub struct ArtNetEnginePart {
 impl ArtNetEnginePart {
     /// Put a frame into the next picture. Sends nothing.
     fn fill(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<()> {
-        self.put(py, frame, kind, |_| Ok(()))
+        self.put(py, Input::new(frame)?, kind, |_| Ok(()))
     }
     /// Put a frame into the next picture and send that, with no other call in between.
     fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<()> {
-        self.put(py, frame, kind, |state| state.send().map_err(os_error))
+        self.put(py, Input::new(frame)?, kind, |state| {
+            state.send().map_err(os_error)
+        })
+    }
+    /// Like fill and send, for a frame as `Input::common` takes it. False for another:
+    /// nothing was done.
+    fn fill_common(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let Some((input, kind)) = Input::common(frame, self.count, Some(3)) else {
+            return Ok(false);
+        };
+        self.put(py, input, kind, |_| Ok(())).and(Ok(true))
+    }
+    fn send_common(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let Some((input, kind)) = Input::common(frame, self.count, Some(3)) else {
+            return Ok(false);
+        };
+        self.put(py, input, kind, |state| state.send().map_err(os_error))
+            .and(Ok(true))
     }
     /// Take the part out: its channels go dark at once. Gives the error if that failed.
     fn remove(&self, py: Python<'_>) -> PyResult<Option<String>> {
@@ -312,7 +356,7 @@ impl ArtNetEnginePart {
     fn put(
         &self,
         py: Python<'_>,
-        frame: &Bound<'_, PyAny>,
+        input: Input,
         kind: u8,
         then: impl FnOnce(&mut State<Transport>) -> PyResult<()> + Send,
     ) -> PyResult<()> {
@@ -321,7 +365,6 @@ impl ArtNetEnginePart {
             return Err(PyValueError::new_err("invalid Art-Net numeric kind"));
         }
         let ready = kind == 6;
-        let view = PyMemoryView::from(frame)?;
         let result = {
             let mut frame = lock(py, &self.frame)?;
             let (kind, count) = if ready {
@@ -329,20 +372,25 @@ impl ArtNetEnginePart {
             } else {
                 (kind, self.count)
             };
-            frame.input.snapshot(py, &view, kind, count)?;
-            let frame = &mut *frame;
-            py.detach(|| {
-                // Only the part is locked for the conversion, so the others go on.
-                let bytes = frame.convert(ready).map_err(PyValueError::new_err)?;
-                let mut state = self.engine.lock().map_err(poisoned)?;
-                state.output.check_open()?;
-                if !state.universes.fill(self.part, bytes) {
-                    return Err(PyRuntimeError::new_err("part removed"));
-                }
-                then(&mut state)
-            })
+            frame.input.snapshot(py, &input, kind, count)?;
+            pace::part_work(
+                py,
+                &mut *frame,
+                self.count,
+                &self.engine,
+                |frame, engine| {
+                    let bytes = frame.convert(ready).map_err(PyValueError::new_err)?;
+                    engine.with(|state| {
+                        state.output.check_open()?;
+                        if !state.universes.fill(self.part, bytes) {
+                            return Err(PyRuntimeError::new_err("part removed"));
+                        }
+                        then(state)
+                    })
+                },
+            )
         };
-        drop(view);
+        drop(input);
         result
     }
 }
@@ -427,7 +475,7 @@ impl ArtNetEngine {
             let mut state = lock(py, &self.inner)?;
             state.output.check_open()?;
             let state = &mut *state;
-            py.detach(|| state.send())
+            pace::work(py, state, 0, |state| state.send())
         };
         result.map_err(os_error)
     }

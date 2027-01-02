@@ -5,6 +5,12 @@ from led_protocols._destination import SocketDestination
 
 def engine_info() -> dict[str, str]: ...
 
+# What ends in _common takes a frame that needs nothing from Python: a contiguous array of
+# NumPy's own class with uint8, float32 or float64, or a bytes, bytearray or memoryview, of
+# the right size. For another it does nothing, and says so with False or None.
+def common_pixels(frame: object, channels: int, limit: int) -> tuple[int, int] | None:
+    """The numeric kind and the number of LEDs of such a frame, of at most limit LEDs."""
+
 class _TestLockGate:
     def __init__(self) -> None: ...
     def wait_entered(self) -> None: ...
@@ -24,6 +30,8 @@ class EnginePart:
         that cannot go out is counted in counters(), not raised.
         """
 
+    def fill_common(self, frame: object) -> bool: ...
+    def send_common(self, frame: object, now: float) -> bool: ...
     def remove(self, discovery: Sequence[bytes]) -> str | None:
         """Take the part out. Gives the error if its channels can't go dark yet."""
 
@@ -107,6 +115,7 @@ class PacketEngine:
         OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
         cannot be reached.
         """
+    def send_common(self, frame: object) -> bool: ...
     def close(self) -> None: ...
     @property
     def closed(self) -> bool: ...
@@ -133,13 +142,16 @@ class StatefulEngine:
         rgb_order: str = "RGB",
         white_mode: str = "None",
     ) -> None: ...
-    def send(self, frame: object, kind: int, now: float) -> bool:
+    def send(self, frame: object, kind: int, now: float | None) -> bool:
         """Send one frame. Returns False when it is suppressed as unchanged.
+
+        now is None for the time of time.monotonic().
 
         Raises ConnectionRefusedError when the receiver's port is closed, and
         OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
         cannot be reached.
         """
+    def send_common(self, frame: object, now: float | None) -> bool | None: ...
     def close(self) -> None: ...
     @property
     def closed(self) -> bool: ...
@@ -160,6 +172,8 @@ class ArtNetEnginePart:
         OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
         cannot be reached. A broadcast reports neither.
         """
+    def fill_common(self, frame: object) -> bool: ...
+    def send_common(self, frame: object) -> bool: ...
     def remove(self) -> str | None:
         """Take the part out. Gives the error if its channels can't go dark yet."""
 
@@ -224,6 +238,9 @@ def encode_hue(
     sequence: int,
 ) -> bytes: ...
 def encode_govee(frame: object, kind: int, count: int, stretch: bool) -> bytes: ...
+def encode_yeelight(
+    frame: object, kind: int, method: str, message_id: int, off_for_black: bool
+) -> bytes: ...
 def encode_nanoleaf_anim_data(
     frame: object, kind: int, count: int, version: int, ids: tuple[int, ...]
 ) -> str: ...
@@ -244,6 +261,7 @@ class NanoleafEngine:
         OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
         cannot be reached.
         """
+    def send_common(self, frame: object) -> bool: ...
     def close(self) -> None: ...
     @property
     def closed(self) -> bool: ...
@@ -270,6 +288,7 @@ class TwinklyEngine:
         OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
         cannot be reached.
         """
+    def send_common(self, frame: object) -> bool: ...
     def set_token(self, token: bytes) -> None: ...
     def close(self) -> None: ...
     @property
@@ -295,6 +314,61 @@ class LifxEngine:
         OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
         cannot be reached.
         """
+    def send_common(self, frame: object) -> bool | None: ...
+    def close(self) -> None: ...
+    @property
+    def closed(self) -> bool: ...
+    def captures(self) -> list[tuple[bytes, str]]: ...
+    def _test_hold_lock(self, gate: _TestLockGate) -> None: ...
+
+class WizEngine:
+    def __init__(
+        self,
+        destination: SocketDestination,
+        run_widths: tuple[int, ...] | None,
+        scene: int,
+        min_dimming: int,
+        off_for_black: bool,
+        key: bytes | None,
+        frames_per_second: int,
+        mode: str = "socket",
+    ) -> None: ...
+    def send(self, frame: object, kind: int) -> bool:
+        """Send one frame, or return False if it is too soon or nothing changed.
+
+        Raises ConnectionRefusedError when the receiver's port is closed, and
+        OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
+        cannot be reached.
+        """
+    def send_common(self, frame: object) -> bool | None: ...
+    def close(self) -> None: ...
+    @property
+    def closed(self) -> bool: ...
+    @property
+    def refusal(self) -> int | None: ...
+    def captures(self) -> list[tuple[bytes, str]]: ...
+    def _test_hold_lock(self, gate: _TestLockGate) -> None: ...
+
+class YeelightEngine:
+    def __init__(
+        self,
+        destination: SocketDestination,
+        method: str,
+        mode: str = "socket",
+    ) -> None: ...
+    def send(self, frame: object, kind: int, now: float) -> bool:
+        """Send one frame, or return False if the lamp shows it or just had another.
+
+        Raises ConnectionRefusedError when the receiver's port is closed, and
+        OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
+        cannot be reached.
+        """
+    def send_common(self, frame: object, now: float) -> bool | None: ...
+    def open_session(self) -> None: ...
+    def has_session(self) -> bool: ...
+    def _test_answer(self, answer: bytes) -> None: ...
+    @property
+    def unanswered(self) -> int: ...
     def close(self) -> None: ...
     @property
     def closed(self) -> bool: ...
@@ -304,6 +378,8 @@ class LifxEngine:
 class DmxUsbProEnginePart:
     def fill(self, frame: object) -> None:
         """Put a frame into the next picture."""
+
+    def fill_common(self, frame: object) -> bool: ...
     def remove(self) -> None:
         """Take the part out. The next picture has its channels dark."""
 

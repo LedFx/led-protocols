@@ -1,13 +1,13 @@
 [project]
 name = "led-protocols"
 version = "0.12.0"
-description = "Send LED frames over E1.31 (sACN), Art-Net, DDP, OPC, OSC, Hue, LIFX, Nanoleaf and Twinkly, with a Rust engine"
+description = "Send LED frames over E1.31 (sACN), Art-Net, DDP, OPC, OSC, Hue, LIFX, Nanoleaf, Twinkly and WiZ, with a Rust engine"
 requires-python = ">=3.11,<3.16"
 dependencies = ["numpy>=2.0.0,<3.0.0"]
 license = "MIT OR Apache-2.0"
 license-files = ["LICENSE-*"]
 readme = "README.md"
-keywords = ["led", "e131", "sacn", "artnet", "ddp", "opc", "osc", "wled", "hue", "lifx", "nanoleaf", "twinkly"]
+keywords = ["led", "e131", "sacn", "artnet", "ddp", "opc", "osc", "wled", "hue", "lifx", "nanoleaf", "twinkly", "wiz"]
 authors = [{ name = "LedFx Developers" }]
 
 [project.urls]

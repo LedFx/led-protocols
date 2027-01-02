@@ -2,10 +2,12 @@
 use crate::{
     buffer::{Banks, NumericPolicy},
     destination::SocketDestination,
+    input::Input,
     output::{Output, lock},
-    transport::{DatagramTransport, Transport, TransportInfo, send_error},
+    pace::{self, Sends},
+    transport::{DatagramTransport, LetGo, Transport, TransportInfo, send_error},
 };
-use pyo3::{exceptions::PyValueError, prelude::*, types::PyMemoryView};
+use pyo3::{exceptions::PyValueError, prelude::*};
 use std::{io, sync::Mutex};
 
 /// The panel layouts the sender accepts: 1..=255 u8 IDs for version 1,
@@ -62,9 +64,29 @@ impl<T: DatagramTransport> State<T> {
     }
 }
 
+impl Sends for State<Transport> {
+    fn keep_gil(&mut self, let_go: Option<LetGo>) {
+        self.output.transport.keep_gil(let_go);
+    }
+}
+
 #[pyclass]
 pub struct NanoleafEngine {
     inner: Mutex<State<Transport>>,
+    channels: usize,
+}
+impl NanoleafEngine {
+    fn send_input(&self, py: Python<'_>, input: Input) -> PyResult<()> {
+        let result = {
+            let mut state = lock(py, &self.inner)?;
+            state.output.check_open()?;
+            let kind = state.banks.snapshot_input(py, &input)?;
+            let state = &mut *state;
+            pace::work(py, state, self.channels, |state| state.send(kind))
+        };
+        drop(input);
+        result.map_err(send_error)
+    }
 }
 #[pymethods]
 impl NanoleafEngine {
@@ -80,19 +102,18 @@ impl NanoleafEngine {
         let output = Output::open(destination.receiver(None)?, mode, "portable", 1)?;
         Ok(Self {
             inner: Mutex::new(State { banks, output }),
+            channels: ids.len() * 3,
         })
     }
-    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<()> {
-        let view = PyMemoryView::from(frame)?;
-        let result = {
-            let mut state = lock(py, &self.inner)?;
-            state.output.check_open()?;
-            let kind = state.banks.snapshot_input(py, &view)?;
-            let state = &mut *state;
-            py.detach(|| state.send(kind))
+    /// Send a frame as `Input::common` takes it. False for another: nothing was done.
+    fn send_common(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let Some((input, _)) = Input::common(frame, self.channels, Some(3)) else {
+            return Ok(false);
         };
-        drop(view);
-        result.map_err(send_error)
+        self.send_input(py, input).and(Ok(true))
+    }
+    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.send_input(py, Input::new(frame)?)
     }
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         let output = &mut lock(py, &self.inner)?.output;

@@ -1,17 +1,20 @@
 //! Vendor byte encoding only. The caller retains its serial/SDK/DTLS transport.
 use crate::{
     buffer::NumericPolicy,
-    color::Color,
+    color::{Color, White},
     convert::to_bytes,
     hue::{self, HueLayout},
+    input::Input,
     original::Original,
+    pace,
     transport::os_error,
+    yeelight,
 };
 use pyo3::{
     exceptions::{PyOverflowError, PyValueError},
     prelude::*,
     sync::MutexExt,
-    types::{PyBytes, PyMemoryView},
+    types::PyBytes,
 };
 use std::{io, sync::Mutex};
 
@@ -24,14 +27,14 @@ impl Channels {
     pub(crate) fn snapshot(
         &mut self,
         py: Python<'_>,
-        view: &Bound<'_, PyMemoryView>,
+        input: &Input,
         kind: u8,
         count: usize,
     ) -> PyResult<()> {
         if kind > 2 {
             return Err(PyValueError::new_err("unsupported normalized format"));
         }
-        self.original.snapshot(py, view, kind, count)
+        self.original.snapshot(py, input, kind, count)
     }
     #[cfg(test)]
     pub(crate) fn test_bytes(&mut self, bytes: Vec<u8>) {
@@ -107,15 +110,15 @@ impl RGBGather {
         })
     }
     fn encode(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<Py<PyBytes>> {
-        let view = PyMemoryView::from(frame)?;
+        let input = Input::new(frame)?;
         let result = {
             let mut state = self
                 .inner
                 .lock_py_attached(py)
                 .map_err(|_| PyValueError::new_err("encoder lock poisoned"))?;
-            state.snapshot(py, &view, kind, self.indices.len() * 3)?;
+            state.snapshot(py, &input, kind, self.indices.len() * 3)?;
             let state = &mut *state;
-            py.detach(|| {
+            pace::encoding(py, self.indices.len() * 3, || {
                 let rgb = state.convert(NumericPolicy::Wrap)?;
                 let mut output = Vec::with_capacity(rgb.len());
                 for &index in &self.indices {
@@ -124,7 +127,7 @@ impl RGBGather {
                 Ok::<_, &'static str>(output)
             })
         };
-        drop(view);
+        drop(input);
         Ok(PyBytes::new(py, &result.map_err(error)?).unbind())
     }
 }
@@ -144,7 +147,7 @@ where
     Ok(PyBytes::new(py, &packet).unbind())
 }
 
-/// Snapshot and convert the frame, then pack its RGB bytes detached.
+/// Snapshot and convert the frame, then pack its RGB bytes.
 fn convert<F, T>(
     py: Python<'_>,
     frame: &Bound<'_, PyAny>,
@@ -157,11 +160,11 @@ where
     F: FnOnce(&[u8]) -> T + Send,
     T: Send,
 {
-    let view = PyMemoryView::from(frame)?;
+    let input = Input::new(frame)?;
     let mut channels = Channels::default();
-    channels.snapshot(py, &view, kind, count * 3)?;
-    let result = py.detach(|| channels.convert(policy).map(pack));
-    drop(view);
+    channels.snapshot(py, &input, kind, count * 3)?;
+    let result = pace::encoding(py, count * 3, || channels.convert(policy).map(pack));
+    drop(input);
     result.map_err(error)
 }
 
@@ -252,6 +255,21 @@ pub fn encode_nanoleaf_anim_data(
     })
 }
 
+#[pyfunction]
+pub fn encode_yeelight(
+    py: Python<'_>,
+    frame: &Bound<'_, PyAny>,
+    kind: u8,
+    method: &str,
+    message_id: u32,
+    off_for_black: bool,
+) -> PyResult<Py<PyBytes>> {
+    let method = yeelight::Method::new(method).map_err(PyValueError::new_err)?;
+    encode(py, frame, kind, 1, NumericPolicy::Clip, |rgb| {
+        yeelight::music_lines(method, [rgb[0], rgb[1], rgb[2]], message_id, off_for_black)
+    })
+}
+
 // Portable compiler loops: conservative provisional cutoffs under paired review.
 const MEASURED_PACKING: bool = cfg!(any(
     all(
@@ -318,8 +336,15 @@ fn pack_govee(rgb: &[u8], count: usize, stretch: bool) -> Vec<u8> {
     raw.push(raw.iter().fold(0, |sum, b| sum ^ b));
     let mut out = Vec::with_capacity(64 + raw.len().div_ceil(3) * 4);
     out.extend_from_slice(b"{\"msg\": {\"cmd\": \"razer\", \"data\": {\"pt\": \"");
+    push_base64(&mut out, &raw);
+    out.extend_from_slice(b"\"}}}");
+    out
+}
+
+/// Append the bytes as Base64 text, filled up with `=`.
+pub(crate) fn push_base64(out: &mut Vec<u8>, bytes: &[u8]) {
     const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    for chunk in raw.chunks(3) {
+    for chunk in bytes.chunks(3) {
         let a = chunk[0];
         let b = chunk.get(1).copied().unwrap_or(0);
         let c = chunk.get(2).copied().unwrap_or(0);
@@ -338,8 +363,6 @@ fn pack_govee(rgb: &[u8], count: usize, stretch: bool) -> Vec<u8> {
             },
         ]);
     }
-    out.extend_from_slice(b"\"}}}");
-    out
 }
 
 /// Text animData: panel count, then per panel its ID, one frame, RGB, white 0
@@ -362,16 +385,11 @@ fn pack_openrgb_bulk(rgb: &[u8], count: usize, device_id: u32) -> Vec<u8> {
     output[12..16].copy_from_slice(&((count * 4 + 6) as u32).to_le_bytes());
     output[16..20].copy_from_slice(&((count * 4 + 6) as u32).to_le_bytes());
     output[20..22].copy_from_slice(&(count as u16).to_le_bytes());
-    for (out, pixel) in output[22..]
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(rgb.as_chunks::<3>().0)
-    {
-        out[0] = pixel[0];
-        out[1] = pixel[1];
-        out[2] = pixel[2];
-    }
+    let color = Color {
+        white: White::Zero,
+        ..Color::RGB
+    };
+    color.apply(rgb, &mut output[22..]);
     output
 }
 
@@ -407,6 +425,23 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn base64_is_that_of_rfc_4648() {
+        for (bytes, text) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            let mut out = Vec::new();
+            push_base64(&mut out, bytes.as_bytes());
+            assert_eq!(out, text.as_bytes());
         }
     }
 

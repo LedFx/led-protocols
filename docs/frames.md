@@ -13,6 +13,13 @@ number of them. `TwinklySender` also takes frames of four channels for RGBW ligh
 
 A frame of the wrong size raises `ValueError`, and nothing is sent.
 
+## The fastest frames
+
+A frame goes straight to the native code if it is `bytes`, a `bytearray`, a `memoryview`, or a
+contiguous NumPy array of `uint8`, `float32` or `float64` in the computer's byte order. All
+others, also those of a subclass of `numpy.ndarray`, go through NumPy first. They give the same
+result. For a few hundred LEDs that takes longer than sending.
+
 ## What becomes of a level
 
 Floats are cut off, not rounded: 254.9 becomes 254. What happens outside 0 to 255 depends
@@ -21,7 +28,7 @@ on the protocol:
 | Rule | -1 | 300 | 1e300 | NaN | Infinity | Used by |
 | --- | --- | --- | --- | --- | --- | --- |
 | wrap | 255 | 44 | 0 | `ValueError` | `ValueError` | DDP, Art-Net, UDP realtime, Adalight, AWA, Govee, OpenRGB, `RGBGather` |
-| clamp | 0 | 255 | 255 | `ValueError` | `ValueError`, for OPC `OverflowError` | OPC, LIFX, Nanoleaf, Twinkly, DMX USB Pro |
+| clamp | 0 | 255 | 255 | `ValueError` | `ValueError`, for OPC `OverflowError` | OPC, LIFX, Nanoleaf, Twinkly, DMX USB Pro, WiZ, Yeelight |
 | strict | `ValueError` | `ValueError` | `ValueError` | `ValueError` | `ValueError`, for Hue `OverflowError` | E1.31, Hue |
 
 - **wrap** is the value modulo 256. A float counts from -2³¹ up to, but not including, 2³¹;

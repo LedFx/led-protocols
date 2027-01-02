@@ -1,6 +1,7 @@
 """What senders and encoders check and convert alike."""
 
 import re
+from typing import Literal, get_args
 
 import numpy as np
 from numpy.typing import NDArray
@@ -62,6 +63,16 @@ def _hue_layout(
     if len(set(channel_ids)) != len(channel_ids):
         raise ValueError("channel IDs must be unique")
     return entertainment_id.encode("ascii")
+
+
+YeelightMethod = Literal["set_scene", "bg_set_scene", "bg_set_rgb"]
+
+
+def _yeelight_method(method: str) -> str:
+    methods = get_args(YeelightMethod)
+    if method not in methods:
+        raise ValueError(f"method must be one of {', '.join(methods)}")
+    return method
 
 
 def _wrapped(levels: NDArray[np.number | np.bool_]) -> NDArray[np.uint8]:

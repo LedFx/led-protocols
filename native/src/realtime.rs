@@ -2,13 +2,15 @@
 use crate::{
     color::{Color, White},
     destination::SocketDestination,
+    input::Input,
     original::Original,
     osc,
     output::{Output, lock},
-    transport::{DatagramTransport, Transport, TransportInfo, send_error},
+    pace::{self, Sends},
+    transport::{DatagramTransport, LetGo, Transport, TransportInfo, send_error},
 };
-use pyo3::{exceptions::PyValueError, prelude::*, types::PyMemoryView};
-use std::{io, sync::Mutex};
+use pyo3::{exceptions::PyValueError, prelude::*};
+use std::{io, sync::Mutex, time::Instant};
 
 /// WLED on an ESP32 reads at most this much of a realtime datagram and drops the rest.
 const WLED_READS: usize = 1460;
@@ -84,9 +86,22 @@ impl Layout {
     fn is_osc(&self) -> bool {
         matches!(self, Self::Osc(_))
     }
+    /// Whether a packet can have only the LEDs that changed.
+    fn sends_changes(&self) -> bool {
+        matches!(
+            self,
+            Self::Realtime { kind: 1, .. } | Self::Realtime { adaptive: true, .. }
+        )
+    }
     fn packets(&self) -> &[Vec<u8>] {
         match self {
             Self::Osc(l) => &l.packets,
+            Self::Realtime { packets, .. } => packets,
+        }
+    }
+    fn packets_mut(&mut self) -> &mut Vec<Vec<u8>> {
+        match self {
+            Self::Osc(l) => &mut l.packets,
             Self::Realtime { packets, .. } => packets,
         }
     }
@@ -192,6 +207,7 @@ impl<T: DatagramTransport> State<T> {
         // OSC domain validity. Snapshot shape/export validation already ran under
         // the GIL. Rare/cross-dtype and realtime routes retain validation first.
         let typed_osc_change = if self.layout.is_osc()
+            && suppress
             && self.initialized
             && self.current.kind <= 4
             && self.current.kind == self.previous.kind
@@ -200,7 +216,7 @@ impl<T: DatagramTransport> State<T> {
         } else {
             None
         };
-        if typed_osc_change == Some(0) && suppress {
+        if typed_osc_change == Some(0) {
             self.attempts += 1;
             self.suppressed += 1;
             return Ok(false);
@@ -208,10 +224,14 @@ impl<T: DatagramTransport> State<T> {
         self.current
             .encode(self.layout.is_osc(), &mut self.bytes, &mut self.floats)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-        let mut changed = typed_osc_change.unwrap_or_else(|| {
-            self.current
-                .changed(&self.previous, self.initialized, &mut self.mask)
-        });
+        let mut changed = match typed_osc_change {
+            Some(changed) => changed,
+            // Nobody asks what changed.
+            None if !suppress && !self.layout.sends_changes() => self.mask.len(),
+            None => self
+                .current
+                .changed(&self.previous, self.initialized, &mut self.mask),
+        };
         self.attempts += 1;
         if changed == 0 && suppress {
             self.suppressed += 1;
@@ -227,9 +247,8 @@ impl<T: DatagramTransport> State<T> {
             .layout
             .pack(&self.bytes, &self.floats, &self.mask, changed);
         self.output.send_frame(self.layout.packets())?;
-        for (out, packet) in self.committed.iter_mut().zip(self.layout.packets()) {
-            out.clone_from(packet)
-        }
+        // pack() writes all that changes, whatever the packets had before.
+        std::mem::swap(&mut self.committed, self.layout.packets_mut());
         std::mem::swap(&mut self.current, &mut self.previous);
         self.initialized = true;
         self.last = Some(now);
@@ -240,10 +259,54 @@ impl<T: DatagramTransport> State<T> {
         Ok(true)
     }
 }
+impl Sends for State<Transport> {
+    fn keep_gil(&mut self, let_go: Option<LetGo>) {
+        self.output.transport.keep_gil(let_go);
+    }
+}
+
+/// What Python's time.monotonic() says, without a call of it for each frame.
+struct Clock {
+    start: Instant,
+    /// In seconds, at the start.
+    then: f64,
+}
+impl Clock {
+    fn new(py: Python<'_>) -> PyResult<Self> {
+        let then = py.import("time")?.call_method0("monotonic")?.extract()?;
+        let start = Instant::now();
+        Ok(Self { start, then })
+    }
+    fn seconds(&self) -> f64 {
+        self.then + self.start.elapsed().as_secs_f64()
+    }
+}
+
 #[pyclass]
 pub struct StatefulEngine {
     inner: Mutex<State<Transport>>,
     count: usize,
+    clock: Clock,
+}
+impl StatefulEngine {
+    fn send_input(
+        &self,
+        py: Python<'_>,
+        input: Input,
+        kind: u8,
+        now: Option<f64>,
+    ) -> PyResult<bool> {
+        let now = now.unwrap_or_else(|| self.clock.seconds());
+        let result = {
+            let mut state = lock(py, &self.inner)?;
+            state.output.check_open()?;
+            state.current.snapshot(py, &input, kind, self.count)?;
+            let state = &mut *state;
+            pace::work(py, state, self.count, |state| state.send(now))
+        };
+        drop(input);
+        result.map_err(send_error)
+    }
 }
 #[pymethods]
 impl StatefulEngine {
@@ -251,6 +314,7 @@ impl StatefulEngine {
     #[pyo3(signature=(protocol,pixels,destination,mode_name,paths,timeout,minimise,interval,mode="socket",backend="batched",batch_size=64,override_destination=None,rgb_order="RGB",white_mode="None"))]
     #[allow(clippy::too_many_arguments)]
     fn new(
+        py: Python<'_>,
         protocol: &str,
         pixels: usize,
         destination: SocketDestination,
@@ -284,6 +348,7 @@ impl StatefulEngine {
         let output = Output::open(receiver, mode, backend, batch_size)?;
         Ok(Self {
             count,
+            clock: Clock::new(py)?,
             inner: Mutex::new(State {
                 current: Original::default(),
                 previous: Original::default(),
@@ -304,17 +369,27 @@ impl StatefulEngine {
             }),
         })
     }
-    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8, now: f64) -> PyResult<bool> {
-        let view = PyMemoryView::from(frame)?;
-        let result = {
-            let mut state = lock(py, &self.inner)?;
-            state.output.check_open()?;
-            state.current.snapshot(py, &view, kind, self.count)?;
-            let state = &mut *state;
-            py.detach(|| state.send(now))
+    /// Send a frame as `Input::common` takes it. None for another: nothing was done.
+    /// Without `now` the time is that of Python's time.monotonic().
+    fn send_common(
+        &self,
+        py: Python<'_>,
+        frame: &Bound<'_, PyAny>,
+        now: Option<f64>,
+    ) -> PyResult<Option<bool>> {
+        let Some((input, kind)) = Input::common(frame, self.count, Some(3)) else {
+            return Ok(None);
         };
-        drop(view);
-        result.map_err(send_error)
+        self.send_input(py, input, kind, now).map(Some)
+    }
+    fn send(
+        &self,
+        py: Python<'_>,
+        frame: &Bound<'_, PyAny>,
+        kind: u8,
+        now: Option<f64>,
+    ) -> PyResult<bool> {
+        self.send_input(py, Input::new(frame)?, kind, now)
     }
     fn frame_counters(&self, py: Python<'_>) -> PyResult<(u64, u64, u64)> {
         let s = lock(py, &self.inner)?;

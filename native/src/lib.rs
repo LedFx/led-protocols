@@ -10,6 +10,7 @@ mod destination;
 mod dmx_usb_pro;
 mod encoders;
 mod hue;
+mod input;
 mod lifx;
 mod nanoleaf;
 pub mod opc;
@@ -17,20 +18,27 @@ mod original;
 mod osc;
 mod osc_numeric;
 pub mod output;
+mod pace;
 mod realtime;
 pub mod sender;
 mod test_gate;
 pub mod transport;
 mod twinkly;
 pub mod universes;
+mod wiz;
+mod yeelight;
 use crate::buffer::{Levels, NumericPolicy};
 use crate::color::Color;
 use crate::destination::SocketDestination;
-use crate::output::{lock, poisoned};
+use crate::input::Input;
+use crate::output::lock;
+use crate::pace::Sends;
 use crate::sender::Sender;
-use crate::transport::{Destinations, Transport, TransportInfo, os_error, send_error};
+use crate::transport::{
+    DatagramTransport, Destinations, LetGo, Transport, TransportInfo, os_error, send_error,
+};
 use crate::universes::{Bank, Placement};
-use pyo3::types::{PyDict, PyMemoryView};
+use pyo3::types::PyDict;
 use std::net::SocketAddrV4;
 
 #[pyfunction]
@@ -57,17 +65,21 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<test_gate::TestLockGate>()?;
     module.add_class::<nanoleaf::NanoleafEngine>()?;
     module.add_class::<twinkly::TwinklyEngine>()?;
+    module.add_class::<wiz::WizEngine>()?;
     module.add_class::<lifx::LifxEngine>()?;
     module.add_class::<dmx_usb_pro::DmxUsbProEngine>()?;
     module.add_class::<dmx_usb_pro::DmxUsbProEnginePart>()?;
+    module.add_class::<yeelight::YeelightEngine>()?;
     module.add_class::<encoders::RGBGather>()?;
     module.add_class::<hue::HueEngine>()?;
     module.add_function(wrap_pyfunction!(engine_info, module)?)?;
+    module.add_function(wrap_pyfunction!(input::common_pixels, module)?)?;
     module.add_function(wrap_pyfunction!(encoders::encode_adalight, module)?)?;
     module.add_function(wrap_pyfunction!(awa::encode_awa, module)?)?;
     module.add_function(wrap_pyfunction!(encoders::encode_openrgb, module)?)?;
     module.add_function(wrap_pyfunction!(encoders::encode_hue, module)?)?;
     module.add_function(wrap_pyfunction!(encoders::encode_govee, module)?)?;
+    module.add_function(wrap_pyfunction!(encoders::encode_yeelight, module)?)?;
     module.add_function(wrap_pyfunction!(
         encoders::encode_nanoleaf_anim_data,
         module
@@ -93,6 +105,12 @@ pub struct EnginePart {
     engine: Arc<Mutex<Sender<Transport>>>,
     part: usize,
     levels: Mutex<Levels>,
+    count: usize,
+}
+impl Sends for Sender<Transport> {
+    fn keep_gil(&mut self, let_go: Option<LetGo>) {
+        self.transport.keep_gil(let_go);
+    }
 }
 /// The sockets an E1.31 engine needs. Unicast sends every universe and its
 /// sync to one receiver, which its socket connects to; only discovery, which
@@ -135,11 +153,28 @@ fn construct(
 impl EnginePart {
     /// Put a frame into the next picture. Sends nothing.
     fn fill(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<()> {
-        self.put(py, frame, |_| Ok(()))
+        self.put(py, Input::new(frame)?, |_| Ok(()))
     }
     /// Put a frame into the next picture and send that, with no other call in between.
     fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, now: f64) -> PyResult<()> {
-        self.put(py, frame, |sender| sender.send(now).map_err(send_error))
+        self.put(py, Input::new(frame)?, |sender| {
+            sender.send(now).map_err(send_error)
+        })
+    }
+    /// Like fill and send, for a frame as `Input::common` takes it. False for another:
+    /// nothing was done.
+    fn fill_common(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let Some((input, _)) = Input::common(frame, self.count, None) else {
+            return Ok(false);
+        };
+        self.put(py, input, |_| Ok(())).and(Ok(true))
+    }
+    fn send_common(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, now: f64) -> PyResult<bool> {
+        let Some((input, _)) = Input::common(frame, self.count, None) else {
+            return Ok(false);
+        };
+        self.put(py, input, |sender| sender.send(now).map_err(send_error))
+            .and(Ok(true))
     }
     /// Take the part out: its channels go dark at once. `discovery` names the
     /// universes that are left. Gives the error if the dark packets can't go out.
@@ -156,31 +191,32 @@ impl EnginePart {
     fn put(
         &self,
         py: Python<'_>,
-        frame: &Bound<'_, PyAny>,
+        input: Input,
         then: impl FnOnce(&mut Sender<Transport>) -> PyResult<()> + Send,
     ) -> PyResult<()> {
-        // Exporter callbacks run here, before any engine lock. Keep this owning
-        // built-in view alive until after the guard drops, so typed PyBuffer
-        // release during snapshot cannot release the original caller export.
-        let view = PyMemoryView::from(frame)?;
         let result = {
             let mut levels = lock(py, &self.levels)?;
-            let kind = levels.snapshot(py, &view)?;
-            let levels = &mut *levels;
-            py.detach(|| {
-                // Only the part is locked for the conversion, so the others go on.
-                let bytes = levels.convert(kind).map_err(PyValueError::new_err)?;
-                let mut sender = self.engine.lock().map_err(poisoned)?;
-                if sender.closed {
-                    return Err(PyRuntimeError::new_err("sender closed"));
-                }
-                if !sender.universes.fill(self.part, bytes) {
-                    return Err(PyRuntimeError::new_err("part removed"));
-                }
-                then(&mut sender)
-            })
+            let kind = levels.snapshot(py, &input)?;
+            pace::part_work(
+                py,
+                &mut *levels,
+                self.count,
+                &self.engine,
+                |levels, engine| {
+                    let bytes = levels.convert(kind).map_err(PyValueError::new_err)?;
+                    engine.with(|sender| {
+                        if sender.closed {
+                            return Err(PyRuntimeError::new_err("sender closed"));
+                        }
+                        if !sender.universes.fill(self.part, bytes) {
+                            return Err(PyRuntimeError::new_err("part removed"));
+                        }
+                        then(sender)
+                    })
+                },
+            )
         };
-        drop(view); // Attached exporter release may re-enter; mutex is free.
+        drop(input); // The exporter's release may send again; the locks are free.
         result
     }
 }
@@ -289,6 +325,7 @@ impl Engine {
             engine: Arc::clone(&self.inner),
             part,
             levels: Mutex::new(levels),
+            count,
         })
     }
     /// Send one picture of all parts.
@@ -299,7 +336,7 @@ impl Engine {
                 return Err(PyRuntimeError::new_err("sender closed"));
             }
             let sender = &mut *guard;
-            py.detach(|| sender.send(now))
+            pace::work(py, sender, 0, |sender| sender.send(now))
         };
         result.map_err(send_error)
     }

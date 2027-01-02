@@ -1,12 +1,13 @@
 # led-protocols
 
 Sends LED frames from Python to lights on the network: to WLED, sACN and Art-Net
-controllers, Hue, LIFX, Nanoleaf and Twinkly, and as OSC or Open Pixel Control. It also makes
-the bytes for Adalight, AWA, DMX USB Pro, Govee and OpenRGB. You give it the red, green and
-blue of every LED, and it makes the packets and sends them.
+controllers, Hue, LIFX, Nanoleaf, Twinkly, WiZ and Yeelight, and as OSC or Open Pixel Control.
+It also makes the bytes for Adalight, AWA, DMX USB Pro, Govee and OpenRGB. You give it the red,
+green and blue of every LED, and it makes the packets and sends them.
 
-The work is done in Rust, without Python's global lock. NumPy is the only dependency. The
-library comes from [LedFx](https://github.com/LedFx/LedFx) and doesn't need it.
+The work is done in Rust, and a send that takes long doesn't hold up your other Python
+threads. NumPy is the only dependency. The library comes from
+[LedFx](https://github.com/LedFx/LedFx) and doesn't need it.
 
 ## Install
 
@@ -60,12 +61,15 @@ program sends them. So does `DmxUsbProEncoder`, which is in `led_protocols`.
 | [OSC](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/osc.md) | `OSCSender` | Programs that take OSC | 1,000,000 |
 | [Twinkly](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/twinkly.md) | `TwinklySender` | Twinkly | 76,800 RGB, 57,600 RGBW |
 | [UDP realtime](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/udp_realtime.md) | `UDPRealtimeSender` | WLED, HyperHDR | 65,536 |
+| [WiZ](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/wiz.md) | `WizSender` | WiZ lamps and strips with color, not yet tested on a real one | 1 color, or 12 runs of segments |
+| [Yeelight](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/yeelight.md) | `YeelightSender`, `encode_yeelight` | Yeelight lamps and back lights, no Cubes. Not tried on a real one yet: [tell us](https://github.com/LedFx/led-protocols/issues) how it goes. | 1 color |
 | [The SDK of a maker](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/rgb_gather.md) | `RGBGather` | Lights with a library of their own | 1,000,000 |
 
 The numbers are what the sender takes. Most lights take far fewer.
 
-[Color order, white LEDs and groups](https://github.com/LedFx/led-protocols/blob/main/docs/colors.md) and
-[several lights in the same universes](https://github.com/LedFx/led-protocols/blob/main/docs/shared_universes.md) have pages of their own.
+[Color order, white LEDs and groups](https://github.com/LedFx/led-protocols/blob/main/docs/colors.md),
+[several lights in the same universes](https://github.com/LedFx/led-protocols/blob/main/docs/shared_universes.md) and
+[how packets go out](https://github.com/LedFx/led-protocols/blob/main/docs/sending.md) have pages of their own.
 
 ## Frames and levels
 
@@ -106,8 +110,10 @@ names. The others raise `ValueError` for an `IPv6Address`.
 Threads can share a sender. Its calls wait for each other, so frames never mix.
 
 `send` blocks until the system has taken the whole frame, for 200 ms at most, and before
-that waits for a call of another thread. It copies the frame with the GIL and then lets it
-go: other Python threads run while it converts, packs and sends. In an `asyncio` program
+that waits for a call of another thread. Other Python threads run while it waits, and while
+it converts and sends a large frame. A small one, of up to 4,096 LEDs in 8 packets on Linux
+and 4 elsewhere, goes out with the GIL. That takes less than 50 us on a desktop computer, and
+to get the GIL back from a thread that computes in Python takes 5 ms. In an `asyncio` program
 call it in a worker thread if 200 ms are too long for your event loop, and
 `HueSender.connect()` always.
 

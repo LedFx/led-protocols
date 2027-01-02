@@ -10,9 +10,12 @@ Nanoleaf, vendor encoders, Hue, Twinkly and LIFX as independently reviewed chang
 Twinkly sender is written from the published protocol description; it holds no
 code of another project. The LIFX sender follows the packets and the pacing of
 lifx-async 7.11.2 (UPL-1.0) and holds none of its code; recorded packets of it
-are test fixtures. The AWA encoder follows HyperHDR (MIT) and holds none of its
+are test fixtures. The Yeelight sender is written from the maker's published
+specification and what the maker's own client (BSD-3-Clause) sends; it holds no
+code of either. The AWA encoder follows HyperHDR (MIT) and holds none of its
 code. The tests run the HyperSerial firmware for the ESP32 (MIT), of which a copy
-is in `tests/reference/hyperserial/original`.
+is in `tests/reference/hyperserial/original`. The WiZ sender follows the packets of pywizlight (MIT) and what
+owners reported of their lamps, and holds no code of another project.
 
 ## Licenses
 

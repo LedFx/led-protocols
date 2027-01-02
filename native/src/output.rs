@@ -5,8 +5,9 @@
 //! them and an `Output`, and a Python class around a `Mutex<State<Transport>>`:
 //!
 //! - its constructor takes `destination.receiver(None)?` and gives it to `Output::open`;
-//! - its `send` copies the frame with the GIL (`encoders::Channels`, or `Banks`), and then,
-//!   in `py.detach`, converts it, fills the packets and calls `Output::send_frame`;
+//! - its `send` copies the frame with the GIL (an `Input`, which outlives the lock, into
+//!   `encoders::Channels` or `Banks`), and then, in `pace::work`, converts it, fills the
+//!   packets and calls `Output::send_frame`. `send_common` does that for `Input::common`;
 //! - `lock`, `Output::check_open`, `Output::close`, `Transport::captures` and
 //!   `TestLockGate::hold_lock` are all that its other methods need.
 //!
@@ -25,6 +26,33 @@ use std::{
     sync::{Mutex, MutexGuard},
     time::Instant,
 };
+
+/// Evaluates a call with a constant: how many descriptors it puts on the stack for so many
+/// packets. With more than 1024 packets it has to work in chunks. Writing 1024 descriptors
+/// takes a microsecond, which a small frame needn't wait for.
+macro_rules! with_descriptors {
+    ($packets:expr, |$n:ident| $call:expr) => {
+        match $packets {
+            0 | 1 => {
+                const $n: usize = 1;
+                $call
+            }
+            2..=16 => {
+                const $n: usize = 16;
+                $call
+            }
+            17..=128 => {
+                const $n: usize = 128;
+                $call
+            }
+            _ => {
+                const $n: usize = 1024;
+                $call
+            }
+        }
+    };
+}
+pub(crate) use with_descriptors;
 
 /// Wait for an engine's state. Python goes on meanwhile.
 pub fn lock<'a, S>(py: Python<'_>, state: &'a Mutex<S>) -> PyResult<MutexGuard<'a, S>> {
@@ -103,13 +131,8 @@ impl<T: DatagramTransport> Output<T> {
         deadline: Instant,
         packets: &[P],
     ) -> io::Result<()> {
-        // Writing 1024 descriptors takes a microsecond: a small frame needn't wait for it.
-        let sent = match packets.len() {
-            0 | 1 => self.send_chunks::<1, P>(deadline, packets),
-            2..=16 => self.send_chunks::<16, P>(deadline, packets),
-            17..=128 => self.send_chunks::<128, P>(deadline, packets),
-            _ => self.send_chunks::<1024, P>(deadline, packets),
-        };
+        let sent = with_descriptors!(packets.len(), |N| self
+            .send_chunks::<N, P>(deadline, packets));
         if sent.is_err() {
             self.counters.errors += 1;
         }
