@@ -13,7 +13,7 @@ The network card cuts the piece into the packets, or the system does if the card
 This is done for a sender to one address. It isn't
 
 - for multicast, the usual way of sACN: each universe goes to a group of its own, and a piece
-  has only one address. With many universes `E131Sender.unicast` is much faster.
+  has only one address. With many universes an `E131Sender` for one receiver is much faster.
 - for a broadcast.
 - for a receiver on the same computer. It would get the packets faster than it can read them.
 

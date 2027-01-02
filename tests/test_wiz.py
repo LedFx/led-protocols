@@ -142,7 +142,7 @@ def test_service_shows_the_dropped_frame_when_the_pace_allows_it() -> None:
         for packet in sent(sender)[before:]:
             lamp.receive(packet)
             shown.append((now, lamp.leds))
-    assert shown == [(0.1, [(0, 0, 255)]), (1.1, [(0, 0, 255)])]
+    assert shown == [(0.1, [(0, 0, 255)]), (0.9, [(0, 0, 255)])]
 
 
 def test_the_key_stands_in_no_repr_no_error_and_no_attribute() -> None:

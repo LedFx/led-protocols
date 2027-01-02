@@ -2,7 +2,7 @@
 //! Finding the light, its power and its layout stay outside.
 //! By the maker's https://lan.developer.lifx.com/docs/introduction, and the pace by lifx-async.
 use crate::{
-    clock::{Clock, python_clock},
+    clock::{Clock, due_after, python_clock},
     destination::SocketDestination,
     encoders::{Channels, SendError},
     input::Input,
@@ -39,7 +39,8 @@ const PIXELS_PER_PACKET: usize = 64;
 const KELVIN: u16 = 3500;
 
 /// How many frames may wait for their acknowledgement, and for how long one
-/// counts as waiting. A light that never answers gets two frames a second.
+/// counts as waiting. A light that never answers gets two frames a second. `service` is
+/// to be called as often.
 const FRAMES_IN_FLIGHT: usize = 2;
 const ACKNOWLEDGEMENT_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -263,9 +264,9 @@ impl InFlight {
             self.frames.retain(|frame| frame.0 != datagram[SEQUENCE]);
         }
     }
-    fn is_full(&mut self, now: Instant) -> bool {
+    fn is_full(&mut self, now: Instant, timeout: Duration) -> bool {
         self.frames
-            .retain(|frame| now.duration_since(frame.1) <= ACKNOWLEDGEMENT_TIMEOUT);
+            .retain(|frame| now.duration_since(frame.1) <= timeout);
         self.frames.len() >= FRAMES_IN_FLIGHT
     }
     fn add(&mut self, sequence: u8, now: Instant) {
@@ -294,15 +295,16 @@ impl<T: DatagramTransport> State<T> {
         self.newest.clear();
         self.newest.extend_from_slice(pixels);
         self.waiting = true;
-        self.send_newest(now).map_err(SendError::Transport)
+        self.send_newest(now, ACKNOWLEDGEMENT_TIMEOUT)
+            .map_err(SendError::Transport)
     }
 
-    fn send_newest(&mut self, now: Instant) -> io::Result<bool> {
+    fn send_newest(&mut self, now: Instant, timeout: Duration) -> io::Result<bool> {
         self.output
             .transport
             .receive(&mut |datagram| self.in_flight.take_answer(datagram))
             .inspect_err(|_| self.in_flight.frames.clear())?;
-        if self.in_flight.is_full(now) {
+        if self.in_flight.is_full(now, timeout) {
             return Ok(false);
         }
         self.packets.fill(&self.newest);
@@ -323,7 +325,7 @@ impl<T: DatagramTransport> State<T> {
         if !self.waiting || self.output.closed {
             return Ok(false);
         }
-        self.send_newest(now)
+        self.send_newest(now, due_after(ACKNOWLEDGEMENT_TIMEOUT))
     }
 
     /// The dark picture goes out also to a light that is behind.

@@ -6,7 +6,7 @@ mod io;
 mod session;
 
 use crate::{
-    clock::{Clock, python_clock},
+    clock::{Clock, due_after, python_clock},
     destination::IpDestination,
     encoders,
     input::Input,
@@ -35,7 +35,7 @@ const LOST: u8 = 2;
 /// By `close`, for good.
 const CLOSED: u8 = 3;
 const POLL: Duration = Duration::from_millis(20);
-/// How long after a frame `service` sends it again. A bridge passes on 25 a second.
+/// How often `service` is to be called. A bridge passes on 25 a second.
 const SERVICE_INTERVAL: Duration = Duration::from_millis(40);
 /// How many channels a message may have.
 pub const MOST_CHANNELS: usize = 20;
@@ -155,7 +155,7 @@ impl Inner {
         !self.newest.is_empty()
             && self
                 .sent_at
-                .is_none_or(|sent_at| now.duration_since(sent_at) >= SERVICE_INTERVAL)
+                .is_none_or(|sent_at| now.duration_since(sent_at) >= due_after(SERVICE_INTERVAL))
     }
 }
 

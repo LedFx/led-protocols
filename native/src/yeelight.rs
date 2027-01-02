@@ -35,8 +35,10 @@ const ANSWER_TIME: f64 = 1.0;
 /// A lamp has four sessions, and each question can open another.
 const QUESTION_INTERVAL: f64 = 1.0;
 /// No frame is answered, so what the lamp shows is sent again. One model ignores
-/// "off" for 1.05 seconds after a color, so the next one has to come later than that.
-const REFRESH_INTERVAL: f64 = 1.25;
+/// "off" for 1.05 seconds after a color, so the next one has to come later than that. And
+/// `service` is to be called every 1.5 seconds: this is four fifths of it, as in
+/// `due_after`.
+const REFRESH_INTERVAL: f64 = 1.2;
 
 /// The lamp's command for a color, by the name in its list of supported methods.
 #[derive(Clone, Copy, Debug, PartialEq)]

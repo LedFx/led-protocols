@@ -51,8 +51,8 @@ send fewer frames: a strip of more than 82 zones takes several messages for each
 chain of tiles.
 
 If the last frame of your program is a dropped one, the light goes on showing an older one. Call
-`service()` then: it sends the newest frame once the light has answered, or once its answer is a
-second late. It does nothing if that frame went out already.
+`service()` then: it sends the newest frame once the light has answered, or once its answer is 0.8
+seconds late. It does nothing if that frame went out already.
 
 A frame has 200 ms to go out. After that `send` raises [`OSError`](../errors.md).
 

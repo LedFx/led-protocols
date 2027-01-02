@@ -1,5 +1,6 @@
 """What senders have in common: their class, and how the stateful ones work."""
 
+import logging
 import sys
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Generator
@@ -24,6 +25,8 @@ else:
         """Python 3.11 has none."""
         return method
 
+
+_LOGGER = logging.getLogger("led_protocols")
 
 Host: TypeAlias = str | IPv4Address
 ColorOrder = Literal["RGB", "RBG", "GRB", "GBR", "BRG", "BGR"]
@@ -68,7 +71,7 @@ def _light_colors(color_order: ColorOrder, white_mode: WhiteMode | None) -> None
 class _Engine(Protocol):
     def connect(self) -> object: ...
     def service(self) -> bool: ...
-    def close(self, blackout: bool) -> None: ...
+    def close(self, blackout: bool) -> str | None: ...
     @property
     def connected(self) -> bool: ...
     @property
@@ -76,21 +79,15 @@ class _Engine(Protocol):
     def _test_hold_lock(self, gate: _native._TestLockGate) -> None: ...
 
 
-class Sender(ABC):
-    """Sends frames to one light. Threads can share it: its calls wait for each other.
+class _Output(ABC):
+    """The way to one light, a broadcast address or the multicast groups.
 
-    with connects it, and closes it at the end:
-
-        with DDPSender("192.0.2.10", 100) as light:
-            light.send(frame)
-
-    pixel_count is the number of LEDs in a frame. service_interval is how often, in
-    seconds, service() has to be called at least, or None if the light needs no service.
+    Threads can share it: its calls wait for each other.
     """
 
-    pixel_count: int
     service_interval: float | None = None
-    _host: Host | IPv6Address
+    # None for the multicast groups.
+    _host: Host | IPv6Address | None
 
     if TYPE_CHECKING:
         # Read-only, so that each sender can name its own engine.
@@ -105,17 +102,6 @@ class Sender(ABC):
                 f"IPv4Address, not {type(host).__name__}"
             )
         return super().__new__(cls)
-
-    @abstractmethod
-    def send(self, frame: Frame) -> bool:
-        """Send one frame. Returns whether something went out.
-
-        Raises ConnectionRefusedError when the light's port is closed, and OSError
-        with errno EHOSTUNREACH or ENETUNREACH when its host or network cannot be
-        reached. The frame is then not, or not completely, sent. The OS may notice only
-        on a later send, so one that succeeds does not prove that the light is there,
-        and the first after it is back can still raise.
-        """
 
     def connect(self, timeout: float = 5.0) -> None:
         """Open the way to the light, as the first send does too.
@@ -144,7 +130,13 @@ class Sender(ABC):
         The light keeps what it shows. With blackout it gets one dark picture first, and
         an error about that is not raised.
         """
-        self._engine.close(blackout)
+        self._log_unsent(self._engine.close(blackout))
+
+    def _log_unsent(self, error: str | None) -> None:
+        if error:
+            _LOGGER.warning(
+                "%s: its last packets did not go out: %s", type(self).__name__, error
+            )
 
     @property
     def connected(self) -> bool:
@@ -166,12 +158,50 @@ class Sender(ABC):
         self.close()
 
     def __repr__(self) -> str:
-        name, leds = type(self).__name__, self.pixel_count
-        return f"{name}({str(self._host)!r}, {leds} LED{'s' if leds > 1 else ''})"
+        name, what = type(self).__name__, self._what()
+        if self._host is None:
+            return f"{name}.multicast({what})"
+        return f"{name}({str(self._host)!r}, {what})"
+
+    @abstractmethod
+    def _what(self) -> str:
+        """What it sends to, for repr()."""
+
+
+class Sender(_Output):
+    """Sends frames to one light. Threads can share it: its calls wait for each other.
+
+    with connects it, and closes it at the end:
+
+        with DDPSender("192.0.2.10", 100) as light:
+            light.send(frame)
+
+    pixel_count is the number of LEDs in a frame. service_interval is how often, in
+    seconds, service() has to be called at least, or None if the light needs no service.
+    """
+
+    pixel_count: int
+
+    @abstractmethod
+    def send(self, frame: Frame) -> bool:
+        """Send one frame. Returns whether something went out.
+
+        Raises ConnectionRefusedError when the light's port is closed, and OSError
+        with errno EHOSTUNREACH or ENETUNREACH when its host or network cannot be
+        reached. The frame is then not, or not completely, sent. The OS may notice only
+        on a later send, so one that succeeds does not prove that the light is there,
+        and the first after it is back can still raise.
+        """
+
+    def _what(self) -> str:
+        return f"{self.pixel_count} LED{'s' if self.pixel_count > 1 else ''}"
 
 
 def _whole_frame(frame: Frame, leds: int, channels: int, *, rows: bool) -> Frame:
-    """A frame as the engines take it. With rows, an array has one for each LED."""
+    """A frame as the engines take it. With rows, an array has one for each LED.
+
+    With one channel for each, they are no LEDs but the channels of a raw universe.
+    """
     if isinstance(frame, (bytes, bytearray, memoryview)):
         view = memoryview(frame)
         if not view.c_contiguous or view.format != "B":
@@ -182,7 +212,8 @@ def _whole_frame(frame: Frame, leds: int, channels: int, *, rows: bool) -> Frame
     else:
         raise TypeError("frame must be an ndarray or byte buffer")
     if size != leds * channels:
-        need = "1 LED needs" if leds == 1 else f"{leds} LEDs need"
+        what = "channel" if channels == 1 else "LED"
+        need = f"1 {what} needs" if leds == 1 else f"{leds} {what}s need"
         raise ValueError(f"{need} {leds * channels} values, not {size}")
     if not isinstance(frame, np.ndarray):
         return frame

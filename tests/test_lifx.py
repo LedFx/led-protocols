@@ -211,6 +211,23 @@ def test_a_refused_frame_leaves_the_dropped_one_before_it_to_send() -> None:
     assert [packet[24:] for packet in packets(sender)[2:]] == [packets(other)[0][24:]]
 
 
+def test_a_call_once_in_an_interval_never_comes_too_early() -> None:
+    now = 0.0
+    wire = Wire(mode="capture", clock=lambda: now)
+    sender = captured(lambda: LifxSender("127.0.0.1", 1, serial=SERIAL), wire)
+    assert sender.service_interval is not None
+    for calls in range(1, 6):
+        while sender.send(bytes([calls, calls, calls])):  # until the light is behind
+            pass
+        before = len(packets(sender))
+        sender.service()
+        assert len(packets(sender)) == before
+        # A timer is never exact.
+        now += sender.service_interval * (0.97 if calls % 2 else 1.03)
+        sender.service()
+        assert len(packets(sender)) == before + 1
+
+
 def test_a_light_that_never_answers_is_asked_again_after_a_second() -> None:
     now = 0.0
     wire = Wire(mode="capture", clock=lambda: now)

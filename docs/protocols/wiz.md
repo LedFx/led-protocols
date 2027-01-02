@@ -67,7 +67,7 @@ falls behind or stops answering, set `frames_per_second` to 10.
 that shows the same as the last one goes out once a second, because messages get lost and
 the sender doesn't wait for the lamp's answer. So keep calling `send`, also for a picture that
 stands still, or call `service()` every second, which is `service_interval`. It sends the last frame
-again when that is due or, once the pace allows it, the newest one that came too soon.
+again after 0.8 seconds already, so that a call that comes a little early is not in vain, or, once the pace allows it, the newest one that came too soon.
 
 WiZ publishes no description of this protocol: its [reference for
 programs](https://docs.pro.wizconnected.com/) is for the cloud only. Everything here comes from people who

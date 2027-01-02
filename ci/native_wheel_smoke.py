@@ -1,7 +1,7 @@
-"""Run with python -I: exercise an installed extension using only the stdlib.
+"""Run with python -I: exercise an installed wheel.
 
 Multicast is explicitly routed over 127.0.0.1. No default-interface traffic.
-No Rust, NumPy, application dependency install, or source-tree import is needed.
+No Rust and no source tree is needed.
 """
 
 import array
@@ -13,7 +13,6 @@ import socket
 import sys
 import sysconfig
 import threading
-import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import cast
@@ -29,7 +28,7 @@ def open_engine(
 ) -> tuple[_e131.Engine, _e131.EnginePart]:
     """An engine, and a part with the first three channels of universe 1."""
     cid = bytes(range(16))
-    engine = _e131.Engine._test_engine(
+    engine = _e131.Engine(
         None,
         bytes(e131_packet.sync_template(cid=cid, sync_universe=63999)),
         False,
@@ -48,13 +47,6 @@ def open_engine(
         ["239.255.0.1:5568"],
         list(discovery),
         3,
-        "RGB",
-        "None",
-        0,
-        0,
-        510,
-        b"",
-        b"",
     )
     return engine, part
 
@@ -99,25 +91,23 @@ def exercise(
         # Always set before send/service/close, including sync and discovery.
         engine._test_loopback_multicast()
         try:
-            now = time.monotonic()
             for frame in (bytes([12, 13, 14]), array.array("d", [21.9, 22.1, 23.0])):
-                part.send(frame, now)
+                part.send(frame)
                 expected = bytes(int(value) for value in frame)
                 packet = receive(receiver, 638, 126, expected)
                 assert packet[129:] == bytes(509)
                 receive(receiver, 49)
-                now += 0.1
-            engine.service(now)
+            engine.service()
             receive(receiver, 122, 118, bytes([0, 0, 0, 1]))
         finally:
-            engine.close(False, time.monotonic())
+            error = engine.close(False)
         for _ in range(3):
             receive(receiver, 638, 112, b"\x40")
         assert engine.closed
-        assert engine.cleanup_error() is None
-        engine.close(False, time.monotonic())
+        assert error is None
+        engine.close(False)
         try:
-            part.send(b"\0\0\0", time.monotonic())
+            part.send(b"\0\0\0")
         except RuntimeError:
             pass
         else:
@@ -174,11 +164,11 @@ def concurrency() -> None:
                     try:
                         if index == 4:
                             if closing:
-                                engine.close(False, time.monotonic())
+                                assert engine.close(False) is None
                             else:
-                                engine.service(time.monotonic())
+                                engine.service()
                         else:
-                            part.send(bytes([index + 1] * 3), time.monotonic())
+                            part.send(bytes([index + 1] * 3))
                     except RuntimeError:
                         if not closing or not engine.closed:
                             raise
@@ -210,7 +200,7 @@ def concurrency() -> None:
         )
         assert len([packet for packet in packets if len(packet) == 49]) == 256
         run(True)
-        assert engine.closed and engine.cleanup_error() is None
+        assert engine.closed
         terminations = [
             packet
             for packet, _ in engine.captures()

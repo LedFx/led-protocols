@@ -626,13 +626,13 @@ def test_service_sends_the_newest_frame_again_as_fast_as_the_bridge_passes_it_on
     oracle.expect_no_plaintext(0.03)
     sender.send(bytes([1, 2, 3]))
     sender.send(bytes([4, 5, 6]))
-    now = 0.039
+    now = 0.031
     sender.service()
     assert sender.service_interval == 0.04
     now = 0.04
     sender.service()
     sender.service()
-    now = 0.09
+    now = 0.08
     sender.service()
     sender.close()
     colors = [message[53::2] for message in messages(oracle.receive(59 * 4, 2))]

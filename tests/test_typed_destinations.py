@@ -5,6 +5,7 @@ from collections.abc import Callable
 from ipaddress import IPv4Address, IPv6Address
 
 import pytest
+from colors import captured
 
 from led_protocols import (
     ArtNetSender,
@@ -21,7 +22,7 @@ from led_protocols import (
     YeelightSender,
     _native,
 )
-from led_protocols.e131 import ChannelLayout, E131Destinations
+from led_protocols._sender import Wire
 
 UUID = "12345678-1234-1234-1234-123456789abc"
 
@@ -31,25 +32,10 @@ Constructor = Callable[[object], object]
 UDP_SENDERS: dict[str, Constructor] = {
     "ddp": lambda destination: DDPSender(destination, 1),  # type: ignore[arg-type]
     "opc": lambda destination: OPCSender(destination, 1),  # type: ignore[arg-type]
-    "e131": lambda destination: E131Sender.unicast(
-        ChannelLayout(3),
-        destination,  # type: ignore[arg-type]
-        source_name="typed",
-    ),
+    "e131": lambda destination: E131Sender(destination, 1),  # type: ignore[arg-type]
     "artnet": lambda destination: ArtNetSender(
-        destination=destination,  # type: ignore[arg-type]
-        port=6454,
-        universe=0,
-        packet_size=510,
-        even_packet_size=True,
-        dmx_start_address=1,
-        pixel_count=1,
-        pixels_per_device=0,
-        pre_amble=b"",
-        post_amble=b"",
-        rgb_order="RGB",
-        white_mode="None",
-        broadcast=False,
+        destination,  # type: ignore[arg-type]
+        1,
     ),
     "osc": lambda destination: OSCSender(destination, 1),  # type: ignore[arg-type]
     "realtime": lambda destination: UDPRealtimeSender(
@@ -223,20 +209,15 @@ def test_native_typed_override_must_still_be_loopback() -> None:
 
 
 def test_e131_unicast_to_a_typed_address() -> None:
-    sender = E131Sender._test_sender(
-        ChannelLayout(3),
-        E131Destinations.unicast(IPv4Address("127.0.0.1")),
-        source_name="typed",
-        sync_universe=63999,
-        mode="capture",
-        clock=lambda: 0.0,
+    sender = captured(
+        lambda: E131Sender(IPv4Address("127.0.0.1"), 1, sync_universe=63999)
     )
     sender.send(bytes(3))
     assert [d for _, d in sender._engine.captures()] == [
         "127.0.0.1:5568",
         "127.0.0.1:5568",
     ]
-    sender.close(False)
+    sender.close()
 
 
 @pytest.mark.parametrize("backend", ["portable", "batched"])
@@ -244,24 +225,21 @@ def test_e131_typed_override_sends_over_loopback(backend: str) -> None:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
         receiver.bind(("127.0.0.1", 0))
         receiver.settimeout(2)
-        sender = E131Sender._test_sender(
-            ChannelLayout(3),
-            E131Destinations.unicast(IPv4Address("192.0.2.1")),
-            source_name="typed",
-            sync_universe=63999,
-            mode="socket",
-            backend=backend,
-            override_destination=(
-                IPv4Address("127.0.0.1"),
-                int(receiver.getsockname()[1]),
+        sender = captured(
+            lambda: E131Sender(IPv4Address("192.0.2.1"), 1, sync_universe=63999),
+            Wire(
+                backend=backend,
+                receiver=(
+                    IPv4Address("127.0.0.1"),
+                    int(receiver.getsockname()[1]),
+                ),
             ),
-            clock=lambda: 0.0,
         )
         sender.send(bytes([1, 2, 3]))
         packets = [receiver.recv(2048) for _ in range(2)]
         assert [len(p) for p in packets] == [638, 49]
         assert packets[0][126:129] == bytes([1, 2, 3])
-        sender.close(False)
+        sender.close()
 
 
 @pytest.mark.parametrize("protocol", ["osc", "realtime"])

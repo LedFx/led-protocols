@@ -303,7 +303,7 @@ def test_connect_gives_up_in_time_and_asks_once_a_second() -> None:
 def test_the_lamp_comes_first() -> None:
     sender = lamp_sender()
     assert repr(sender) == "YeelightSender('127.0.0.1', 1 LED)"
-    assert sender.service_interval == 1.0
+    assert sender.service_interval == 1.5
     make: Callable[..., YeelightSender] = YeelightSender
     with pytest.raises(TypeError, match="host"):
         make(destination="127.0.0.1", method="set_scene")
@@ -346,7 +346,7 @@ def test_a_steady_color_is_skipped_but_sent_again() -> None:
             sent_at.append(tick)
         setup.now += 0.01
     assert len(sent_at) == 5
-    assert all(125 <= b - a <= 126 for a, b in pairwise(sent_at))
+    assert all(120 <= b - a <= 121 for a, b in pairwise(sent_at))
 
 
 @pytest.mark.parametrize("frames_per_second", [30, 60, 100, 144])
@@ -407,7 +407,7 @@ def test_a_lamp_that_ignores_off_after_a_color_is_dim_at_once(
         setup.now += 0.01
         setup.send(BLACK)
         assert sum(setup.shown) <= 3
-    assert setup.now - start == pytest.approx(1.25, abs=0.02)
+    assert setup.now - start == pytest.approx(1.2, abs=0.02)
 
 
 @pytest.mark.parametrize("has_frame", [False, True])
@@ -416,14 +416,16 @@ def test_service_keeps_the_session_and_the_color(has_frame: bool) -> None:
     if has_frame:
         assert setup.send((1, 200, 3))
     shown = setup.lamp.leds
-    for second in range(61):
+    interval = setup.sender.service_interval
+    assert interval == 1.5
+    for call in range(50):
         setup.sender.service()
         new = methods(setup.new_packets())
-        alive = second > 0 and second % 10 == 0
-        # 1.25 seconds, in steps of one.
-        again = has_frame and second > 0 and second % 2 == 0
+        # The first call after 10 seconds.
+        alive = call > 0 and call % 7 == 0
+        again = has_frame and call > 0
         assert new == ["udp_sess_keep_alive"] * alive + ["set_scene"] * again
-        setup.now += 1
+        setup.now += interval
     assert setup.lamp.leds == shown
 
 

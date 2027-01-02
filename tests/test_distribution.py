@@ -26,14 +26,14 @@ class BlockApplication(importlib.abc.MetaPathFinder):
 sys.meta_path.insert(0, BlockApplication())
 from led_protocols import Frame
 from led_protocols import E131Sender
-from led_protocols.e131 import ChannelLayout, E131Destinations
-sender = E131Sender._test_sender(ChannelLayout(3), E131Destinations.multicast(), source_name='independent', mode='capture')
+from led_protocols._sender import Wire, _on_wire
+with _on_wire(Wire(mode='capture')):
+    sender = E131Sender.multicast(1)
 frame: Frame = bytes([1, 2, 3])
 sender.send(frame)
 assert sender._engine.captures()[0][0][126:129] == bytes([1, 2, 3])
-sender.close(False)
+sender.close()
 from led_protocols import DDPSender, OPCSender
-from led_protocols._sender import Wire, _on_wire
 for cls in (DDPSender, OPCSender):
     with _on_wire(Wire(mode='capture')):
         sender = cls('127.0.0.1', 1)

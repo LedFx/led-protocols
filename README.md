@@ -117,8 +117,8 @@ to get the GIL back from a thread that computes in Python takes 5 ms. In an `asy
 call it in a worker thread if 200 ms are too long for your event loop, and
 `connect()` of Hue and Yeelight always.
 
-The library starts no threads. DDP, E1.31, Hue, LIFX, Twinkly, WiZ and Yeelight need a call of
-`service()` from time to time if your program sends no frames.
+The library starts no threads. Art-Net, DDP, E1.31, Hue, LIFX, Twinkly, WiZ and Yeelight need a call
+of `service()` from time to time if your program sends no frames.
 On free-threaded Python the GIL stays off.
 
 `close()` can be called twice.

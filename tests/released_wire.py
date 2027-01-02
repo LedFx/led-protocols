@@ -1,8 +1,9 @@
 """What the senders put on the wire, as digests that two versions can compare.
 
 tests/fixtures/released/0.9.1.json comes from the released 0.9.1 wheel, whose package is
-still ledfx_senders: install it in an environment of its own, change the two imports
-below to that name, and run this file with that environment's Python.
+still ledfx_senders. To make it again, take this file as it is in v0.12.0, as the senders
+are called in another way since then: install the wheel in an environment of its own,
+change the two imports to that name, and run the file with that environment's Python.
 
 20 of its digests are not from 0.9.1: "realtime 200 WARLS" and "realtime 200
 adaptive_smallest". The third frame there changes a few LEDs after the keepalive interval
@@ -13,18 +14,24 @@ is over. 0.9.1 sends only these LEDs, and the senders now send every LED.
 
 import hashlib
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from functools import partial
 from itertools import product
 from typing import get_args
 from uuid import UUID
 
 import numpy as np
-from colors import Clock
+from colors import WHITE_MODES, Clock, captured, send_at, service_at
 from numpy.typing import NDArray
 
-from led_protocols import ArtNetSender, DDPSender, E131Sender, UDPRealtimeSender
-from led_protocols._sender import Wire, _on_wire
-from led_protocols.e131 import ChannelLayout, E131Destinations
+from led_protocols import (
+    ArtNetSender,
+    DDPSender,
+    E131Sender,
+    SharedE131Sender,
+    UDPRealtimeSender,
+)
+from led_protocols._sender import ColorOrder, Wire, _on_wire
 from led_protocols.udp_realtime import PacketType
 
 RECEIVER = "192.0.2.10"
@@ -67,7 +74,7 @@ def art_net() -> Iterator[tuple[str, str]]:
         (400, 7, 511, False, 512, 7, b"", b"\x40"),
         (60, 2, 512, True, 100, 1, b"\x01\x02\x03\x04\x05\x06\x07", b"\x08\x09"),
     ]
-    colors = [
+    colors: list[tuple[ColorOrder, str]] = [
         ("RGB", "None"),
         ("GRB", "None"),
         ("RGB", "Zero"),
@@ -78,25 +85,25 @@ def art_net() -> Iterator[tuple[str, str]]:
         enumerate(layouts), colors, DTYPES
     ):
         pixels, universe, size, even, start, group, before, after = layout
-        sender = ArtNetSender._test_sender(
-            destination=RECEIVER,
-            port=6454,
-            universe=universe,
-            packet_size=size,
-            even_packet_size=even,
-            dmx_start_address=start,
-            pixel_count=pixels,
-            pixels_per_device=group,
-            pre_amble=before,
-            post_amble=after,
-            rgb_order=order,
-            white_mode=white,
-            broadcast=False,
-            mode="capture",
+        sender = captured(
+            partial(
+                ArtNetSender,
+                RECEIVER,
+                pixels,
+                universe=universe,
+                universe_size=size,
+                even_packet_size=even,
+                start_channel=start,
+                pixels_per_device=group,
+                pre_amble=before,
+                post_amble=after,
+                color_order=order,
+                white_mode=WHITE_MODES[white],
+            )
         )
         for frame in frames(pixels, dtype):
             sender.send(frame)
-        sender.close()
+        sender.close(blackout=True)
         yield (
             f"art-net layout {number} {order} {white} {dtype}",
             digest(sender._engine.captures(), numbered=False),
@@ -143,10 +150,10 @@ def udp_realtime() -> Iterator[tuple[str, str]]:
 
 
 def e131() -> Iterator[tuple[str, str]]:
-    destinations = {
-        "unicast": E131Destinations.unicast(RECEIVER),
-        "broadcast": E131Destinations.broadcast("192.0.2.255", 6000),
-        "multicast": E131Destinations.multicast(),
+    ways: dict[str, Callable[..., E131Sender]] = {
+        "unicast": partial(E131Sender, RECEIVER),
+        "broadcast": partial(E131Sender, "192.0.2.255", port=6000, broadcast=True),
+        "multicast": E131Sender.multicast,
     }
     layouts = [
         # pixels, universe, universe size, channels to skip
@@ -156,37 +163,42 @@ def e131() -> Iterator[tuple[str, str]]:
         (20, 9, 1, 2),
         (300, 2, 100, 250),
     ]
-    for (name, to), layout, dtype in product(destinations.items(), layouts, DTYPES):
+    for (name, make), layout, dtype in product(ways.items(), layouts, DTYPES):
         pixels, universe, size, offset = layout
-        sender = E131Sender._test_sender(
-            ChannelLayout(pixels * 3, universe, size, offset),
-            to,
-            source_name="LedFx",
-            sync_universe=63999,
-            priority=101,
-            cid=UUID(int=0x1234),
-            mode="capture",
-            clock=lambda: 0.0,
+        sender = captured(
+            partial(
+                make,
+                pixels,
+                universe=universe,
+                universe_size=size,
+                start_channel=offset + 1,
+                source_name="LedFx",
+                sync_universe=63999,
+                priority=101,
+                cid=UUID(int=0x1234),
+            )
         )
         for frame in frames(pixels, dtype):
-            sender.send(frame)
-        sender.service(0.5)
-        sender.service(1.5)
-        sender.close()
+            send_at(sender, frame, 0.0)
+        service_at(sender, 0.5)
+        service_at(sender, 1.5)
+        sender.close(blackout=True)
         yield f"e1.31 {name} {layout} {dtype}", digest(sender._engine.captures())
     # Channels need not be whole LEDs.
-    sender = E131Sender._test_sender(
-        ChannelLayout(514),
-        destinations["unicast"],
-        source_name="LedFx",
-        sync_universe=63999,
-        cid=UUID(int=0x1234),
-        mode="capture",
-        clock=lambda: 0.0,
+    source = captured(
+        lambda: SharedE131Sender(
+            RECEIVER,
+            source_name="LedFx",
+            sync_universe=63999,
+            cid=UUID(int=0x1234),
+        )
     )
-    sender.send(bytes(range(256)) * 2 + b"\x01\x02")
-    sender.close(False)
-    yield "e1.31 514 channels", digest(sender._engine.captures())
+    levels = bytes(range(256)) * 2 + b"\x01\x02"
+    source.add_universe(1, 510).fill(levels[:510])
+    source.add_universe(2, 4).fill(levels[510:])
+    source.send()
+    source.close()
+    yield "e1.31 514 channels", digest(source._engine.captures())
 
 
 def digests() -> dict[str, str]:

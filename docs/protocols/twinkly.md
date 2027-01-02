@@ -78,7 +78,7 @@ tree of 750 LEDs and a string of 250 that has white. Versions 1 and 2 follow xle
 
 A light leaves its real-time mode, and shows its own effect, "after some time without any UDP
 datagrams". xled-docs doesn't say how long that is. `service_interval` is 1 second, which is
-our choice: call `service()` that often, and
+our choice, and the light gets the frame again after 0.8 seconds already. Call `service()` that often, and
 [a picture stays](../senders.md#a-picture-that-stands-still). After a `send` that failed
 `service()` sends that frame at once.
 

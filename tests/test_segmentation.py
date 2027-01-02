@@ -27,7 +27,6 @@ from led_protocols import (
     UDPRealtimeSender,
 )
 from led_protocols._sender import Wire
-from led_protocols.e131 import ChannelLayout, E131Destinations
 
 Sender = (
     ArtNetSender
@@ -51,14 +50,11 @@ class Way(NamedTuple):
 
 
 def e131(leds: int, way: Way, sync_universe: int | None = None) -> E131Sender:
-    return E131Sender._test_sender(
-        ChannelLayout(leds * 3),
-        E131Destinations.unicast(way.host, way.port),
-        source_name="test",
-        cid=UUID(int=1),
-        sync_universe=sync_universe,
-        mode=way.mode,
-        backend=way.backend,
+    return captured(
+        lambda: E131Sender(
+            way.host, leds, port=way.port, cid=UUID(int=1), sync_universe=sync_universe
+        ),
+        Wire(mode=way.mode, backend=way.backend),
     )
 
 
@@ -67,23 +63,9 @@ def e131_sync(leds: int, way: Way) -> E131Sender:
 
 
 def art_net(leds: int, way: Way) -> ArtNetSender:
-    return ArtNetSender._test_sender(
-        destination=way.host,
-        port=way.port,
-        universe=0,
-        packet_size=510,
-        even_packet_size=True,
-        dmx_start_address=1,
-        pixel_count=leds,
-        pixels_per_device=0,
-        pre_amble=b"",
-        post_amble=b"",
-        rgb_order="RGB",
-        white_mode="None",
-        broadcast=False,
-        sync=True,
-        mode=way.mode,
-        backend=way.backend,
+    return captured(
+        lambda: ArtNetSender(way.host, leds, port=way.port, sync=True),
+        Wire(mode=way.mode, backend=way.backend),
     )
 
 
@@ -324,12 +306,11 @@ def test_a_plain_reader_on_this_computer_keeps_up_with_a_large_frame() -> None:
     result = run_in_network_namespace(
         """
 import collections, time
-from led_protocols.e131 import ChannelLayout, E131Sender
+from led_protocols import E131Sender
 
 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as program:
     program.bind(("127.0.0.1", 0))
     program.settimeout(1)
-    layout = ChannelLayout(150_000)
     port = program.getsockname()[1]
     reader = os.fork()
     if reader == 0:
@@ -340,7 +321,7 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as program:
         except TimeoutError:
             os._exit(0 if 295 in sequences.values() else 1)
     time.sleep(0.1)
-    sender = E131Sender.unicast(layout, "127.0.0.1", source_name="test", port=port)
+    sender = E131Sender("127.0.0.1", 50000, port=port)
     for _ in range(50):
         sender.send(bytes(150_000))
         time.sleep(0.02)

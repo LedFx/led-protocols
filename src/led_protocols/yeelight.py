@@ -32,7 +32,7 @@ class YeelightSender(Sender):
     """
 
     _engine: _native.YeelightEngine
-    service_interval: float | None = 1.0
+    service_interval: float | None = 1.5
 
     def __init__(
         self, host: Host, *, method: YeelightMethod, port: int = 55444
@@ -75,7 +75,7 @@ class YeelightSender(Sender):
 
         Returns whether it went out. It does not before the lamp has answered connect(), if
         the lamp got a frame less than 50 ms before, or if it has this color already. The
-        lamp answers no frame, so the same color is sent again after 1.25 seconds.
+        lamp answers no frame, so the same color is sent again after 1.2 seconds.
 
         Raises RuntimeError if connect() was never called.
         """

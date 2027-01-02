@@ -2,7 +2,7 @@
 //! Finding the lamp, its limits and its home's key stay outside.
 //! By https://github.com/sbidy/pywizlight and its users, as the maker describes nothing.
 use crate::{
-    clock::{Clock, python_clock},
+    clock::{Clock, due_after, python_clock},
     destination::SocketDestination,
     encoders::{Channels, SendError, push_base64},
     input::Input,
@@ -29,7 +29,8 @@ const FIRST_CUSTOM_SCENE: u16 = 256;
 const MAX_FRAMES_PER_SECOND: u8 = 30;
 /// The params that switch a lamp off.
 const OFF: &[u8] = b"{\"state\":false";
-/// How often a picture that stays the same goes out again, as a datagram can get lost.
+/// How often a picture that stays the same goes out again, as a datagram can get lost. And
+/// how often `service` is to be called.
 const REFRESH: Duration = Duration::from_secs(1);
 
 /// A brightness in percent, at least `min_dimming`, and the channels that give the
@@ -173,10 +174,11 @@ struct Pace {
     sent_and_due: Option<(Instant, Instant)>,
 }
 impl Pace {
-    fn allows(&self, now: Instant, is_unchanged: bool) -> bool {
+    /// The picture that the lamp was told last goes out again after `refresh`.
+    fn allows(&self, now: Instant, is_unchanged: bool, refresh: Duration) -> bool {
         self.sent_and_due.is_none_or(|(sent, due)| {
             if is_unchanged {
-                now.duration_since(sent) >= REFRESH
+                now.duration_since(sent) >= refresh
             } else {
                 now >= due
             }
@@ -216,7 +218,8 @@ impl<T: DatagramTransport> State<T> {
         self.next.clear();
         self.layout.write(pixels, &mut self.next);
         self.waiting = true;
-        self.send_next(now, unix_time).map_err(SendError::Transport)
+        self.send_next(now, unix_time, REFRESH)
+            .map_err(SendError::Transport)
     }
 
     /// Send the newest frame, if it did not go out yet, or else the last one again. False
@@ -228,7 +231,7 @@ impl<T: DatagramTransport> State<T> {
         if !self.waiting {
             self.next.clone_from(&self.sent);
         }
-        self.send_next(now, unix_time)
+        self.send_next(now, unix_time, due_after(REFRESH))
     }
 
     /// A lamp has no black, so it is switched off. That doesn't wait for the pace.
@@ -242,19 +245,19 @@ impl<T: DatagramTransport> State<T> {
         self.output.close();
     }
 
-    fn send_next(&mut self, now: Instant, unix_time: u64) -> io::Result<bool> {
-        let outcome = self.send_if_due(now, unix_time);
+    fn send_next(&mut self, now: Instant, unix_time: u64, refresh: Duration) -> io::Result<bool> {
+        let outcome = self.send_if_due(now, unix_time, refresh);
         if outcome.is_err() {
             // The lamp is gone. Once it is back it needs the picture at once.
             self.pace.sent_and_due = None;
         }
         outcome
     }
-    fn send_if_due(&mut self, now: Instant, unix_time: u64) -> io::Result<bool> {
+    fn send_if_due(&mut self, now: Instant, unix_time: u64, refresh: Duration) -> io::Result<bool> {
         self.output
             .transport
             .receive(&mut |answer| self.refusal = refusal(answer))?;
-        if !self.pace.allows(now, self.next == self.sent) {
+        if !self.pace.allows(now, self.next == self.sent, refresh) {
             return Ok(false);
         }
         self.transmit(unix_time)?;

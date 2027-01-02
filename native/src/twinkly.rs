@@ -1,7 +1,7 @@
 //! Twinkly's real-time frames over UDP. HTTP login, mode and pace stay outside.
 //! By https://github.com/scrool/xled-docs, as the maker describes nothing.
 use crate::{
-    clock::{Clock, python_clock},
+    clock::{Clock, due_after, python_clock},
     destination::SocketDestination,
     encoders::{Channels, SendError},
     input::Input,
@@ -187,8 +187,9 @@ impl<T: DatagramTransport> State<T> {
     /// Send the newest picture if that is due: at once if it has not gone out yet.
     fn service(&mut self) -> io::Result<bool> {
         let repeat = || {
-            self.last
-                .is_some_and(|last| self.clock.at(Instant::now()) - last >= SERVICE_INTERVAL)
+            self.last.is_some_and(|last| {
+                self.clock.at(Instant::now()) - last >= due_after(SERVICE_INTERVAL)
+            })
         };
         if self.output.closed || !(self.unsent || repeat()) {
             return Ok(false);

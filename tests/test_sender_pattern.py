@@ -21,7 +21,9 @@ from reference.wiz.simulator import WizLamp
 
 import led_protocols
 from led_protocols import (
+    ArtNetSender,
     DDPSender,
+    E131Sender,
     LifxSender,
     NanoleafSender,
     OPCSender,
@@ -38,6 +40,8 @@ LEDS = 12
 HOST = "192.0.2.10"
 SERIAL = bytes.fromhex("d073d5010203")
 SENDERS: dict[str, Callable[[Host], Sender]] = {
+    "ArtNetSender": lambda host: ArtNetSender(host, LEDS),
+    "E131Sender": lambda host: E131Sender(host, LEDS),
     "DDPSender": lambda host: DDPSender(host, LEDS),
     "LifxSender": lambda host: LifxSender(host, LEDS, serial=SERIAL),
     "NanoleafSender": lambda host: NanoleafSender(host, tuple(range(LEDS))),
@@ -59,7 +63,7 @@ NEEDED: dict[str, dict[str, object]] = {
     "TwinklySender": {"token": bytes(8)},
 }
 # Where a datagram has its number, for those that count.
-SEQUENCE = {"DDPSender": 1}
+SEQUENCE = {"ArtNetSender": 12, "DDPSender": 1, "E131Sender": 111}
 # The lights that keep a picture without being told again.
 KEEPERS = {"LifxSender", "NanoleafSender", "OPCSender"}
 # The lights whose datagrams don't end with the levels as they are.
@@ -103,8 +107,19 @@ def gone(name: str, clock: Clock) -> Iterator[Sender]:
     sender.close()
 
 
+def is_picture(sender: Sender, packet: bytes) -> bool:
+    """Not so for what E1.31 sends besides: who it is, and the end of a stream."""
+    if isinstance(sender, E131Sender):
+        return len(packet) == 638 and not packet[112] & 0x40
+    return True
+
+
 def levels(sender: Sender, packet: bytes) -> bytes:
-    """The levels in a datagram: here they fit in one."""
+    """The levels in a datagram. They fit in one."""
+    if isinstance(sender, (ArtNetSender, E131Sender)):
+        first = 18 if isinstance(sender, ArtNetSender) else 126
+        assert not any(packet[first + len(DARK) :])
+        return packet[first : first + len(DARK)]
     if isinstance(sender, OSCSender):
         floats = struct.Struct(f">{len(DARK)}f")
         return bytes(
@@ -119,8 +134,12 @@ def levels(sender: Sender, packet: bytes) -> bytes:
     return bytes(itertools.chain(*light.leds))
 
 
+def picture_packets(sender: Sender) -> list[bytes]:
+    return [packet for packet in sent(sender) if is_picture(sender, packet)]
+
+
 def pictures(sender: Sender) -> list[bytes]:
-    return [levels(sender, packet) for packet in sent(sender)]
+    return [levels(sender, packet) for packet in picture_packets(sender)]
 
 
 def test_a_block_connects_and_closes(light: Sender) -> None:
@@ -181,13 +200,13 @@ def test_service_repeats_the_newest_picture_when_it_is_due(
     if name in KEEPERS:
         clock.now += 1000
         light.service()
-        assert len(sent(light)) == 2
+        assert len(pictures(light)) == 2
         return
     assert interval is not None
-    clock.now += interval - 0.01
+    clock.now += interval * 0.8 - 0.01
     light.service()
-    assert len(sent(light)) == 2
-    clock.now += 0.02
+    assert len(pictures(light)) == 2
+    clock.now += interval * 0.2 + 0.02
     for _ in range(3):
         light.service()
     assert pictures(light) == [FRAME[::-1], FRAME, FRAME]
@@ -195,7 +214,7 @@ def test_service_repeats_the_newest_picture_when_it_is_due(
     light.service()
     assert pictures(light)[3:] == [FRAME]
     if name in SEQUENCE:
-        first, *others = [packet[SEQUENCE[name]] for packet in sent(light)]
+        first, *others = [packet[SEQUENCE[name]] for packet in picture_packets(light)]
         assert others == [first + 1, first + 2, first + 3]
 
 
@@ -216,12 +235,25 @@ def test_service_sends_the_newest_frame_that_was_dropped(
     assert pictures(light) == [*shown, frames[-1]]
 
 
+@pytest.mark.parametrize("name", ["TwinklySender", "WizSender"])
+def test_a_call_once_in_an_interval_never_comes_too_early(
+    light: Sender, clock: Clock
+) -> None:
+    light.send(FRAME)
+    assert light.service_interval is not None
+    for calls in range(1, 6):
+        # A timer is never exact.
+        clock.now += light.service_interval * (0.97 if calls % 2 else 1.03)
+        light.service()
+        assert len(pictures(light)) == 1 + calls
+
+
 def test_a_frame_puts_the_service_off(light: Sender, clock: Clock) -> None:
     for frame in (FRAME, FRAME[::-1]) * 3:
-        clock.now += 0.9
+        clock.now += 0.7
         assert light.send(frame)
         light.service()
-    assert len(sent(light)) == 6
+    assert len(pictures(light)) == 6
 
 
 def test_a_refused_frame_is_not_what_service_repeats(
@@ -257,13 +289,15 @@ def test_service_sends_the_newest_frame_also_if_it_failed(
         sender.send(np.full((LEDS, 3), np.nan))
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
         receiver.bind(address)
-        receiver.settimeout(SECONDS)
+        receiver.settimeout(0.3)
         for _ in range(3):
             sender.service()  # It is due at once, and then no more.
-        assert levels(sender, receiver.recv(65535)) == newest
-        receiver.setblocking(False)
-        with pytest.raises(BlockingIOError):
-            receiver.recv(65535)
+        arrived: list[bytes] = []
+        with contextlib.suppress(TimeoutError):
+            while True:
+                arrived.append(receiver.recv(65535))
+        shown = [levels(sender, p) for p in arrived if is_picture(sender, p)]
+        assert shown == [newest]
     sender.close()
 
 
@@ -291,9 +325,10 @@ def test_service_raises_what_send_raises(name: str, gone: Sender, clock: Clock) 
     if name in KEEPERS:
         pytest.skip("nothing to send")
     gone.send(FRAME)
+    assert gone.service_interval is not None
     with pytest.raises(ConnectionRefusedError):
         for _ in range(SECONDS * 100):
-            clock.now += 1000
+            clock.now += gone.service_interval
             gone.service()
             time.sleep(0.01)
 

@@ -6,7 +6,14 @@ from typing import Protocol, TypeVar, cast, get_args
 import numpy as np
 from numpy.typing import NDArray
 
-from led_protocols._sender import ColorOrder, Sender, WhiteMode, Wire, _on_wire
+from led_protocols._sender import (
+    ColorOrder,
+    Sender,
+    WhiteMode,
+    Wire,
+    _on_wire,
+    _Output,
+)
 from led_protocols.frames import Frame
 
 ORDERS: tuple[ColorOrder, ...] = get_args(ColorOrder)
@@ -71,7 +78,7 @@ class Captures(Protocol):
     def _engine(self) -> Engine: ...
 
 
-S = TypeVar("S", bound=Sender)
+S = TypeVar("S", bound=_Output)
 
 
 # The time of the senders that captured() makes.
@@ -90,7 +97,13 @@ def send_at(sender: Sender, frame: Frame, now: float) -> bool:
     return sender.send(frame)
 
 
-def sent(sender: Captures | Sender) -> list[bytes]:
+def service_at(sender: _Output, now: float) -> None:
+    """The same for service()."""
+    CLOCK.now = now
+    sender.service()
+
+
+def sent(sender: Captures | _Output) -> list[bytes]:
     """All datagrams of a test sender so far."""
     engine = cast(Captures, sender)._engine
     return [packet for packet, _ in engine.captures()]

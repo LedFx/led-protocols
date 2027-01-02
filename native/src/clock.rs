@@ -29,6 +29,13 @@ impl Clock {
     }
 }
 
+/// How long after a packet `service()` sends the next, if it is to be called once in an
+/// `interval`. A call that comes a little early would find nothing due, and the next one
+/// would be almost two intervals after the packet.
+pub fn due_after(interval: Duration) -> Duration {
+    interval - interval / 5
+}
+
 /// A Python function that gives seconds, as the clock of a test.
 pub fn python_clock(read: Py<PyAny>) -> TestClock {
     Box::new(move || {

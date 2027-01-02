@@ -7,12 +7,13 @@ with DDPSender("192.0.2.10", 100) as light:
     light.send(bytes(300))  # red, green and blue for each of the 100 LEDs
 ```
 
-So far this holds for [`DDPSender`](protocols/ddp.md), [`HueSender`](protocols/hue.md),
+Every sender works like this: [`ArtNetSender`](protocols/artnet.md),
+[`DDPSender`](protocols/ddp.md), [`E131Sender`](protocols/e131.md), [`HueSender`](protocols/hue.md),
 [`LifxSender`](protocols/lifx.md), [`NanoleafSender`](protocols/nanoleaf.md),
 [`OPCSender`](protocols/opc.md), [`OSCSender`](protocols/osc.md),
 [`TwinklySender`](protocols/twinkly.md), [`UDPRealtimeSender`](protocols/udp_realtime.md),
-[`WizSender`](protocols/wiz.md) and [`YeelightSender`](protocols/yeelight.md).
-The pages of the other protocols say how those work.
+[`WizSender`](protocols/wiz.md) and [`YeelightSender`](protocols/yeelight.md). So do the
+[shared senders](shared_universes.md), but for `pixel_count` and `send`.
 
 The light's address comes first, a host name, an IPv4 address or an `IPv4Address`, and then the
 number of LEDs. All other settings have names and defaults. `led_protocols.Sender` is the type of
@@ -35,7 +36,7 @@ Some lights need more, or something else:
 | `connect(timeout=5.0)` | Opens the way to the light. `with` does it, and so does the first `send`, but [not for Hue and Yeelight](#lights-with-a-session). |
 | `service()` | Sends the newest frame again if that is due. See below. |
 | `service_interval` | How often to call `service()` at least, in seconds, or `None` if never. |
-| `close(blackout=False)` | Ends the sender for good. `with` does it. The light keeps what it shows. |
+| `close(blackout=False)` | Ends the sender for good. `with` does it. The light keeps what it shows, but sACN [ends its stream](protocols/e131.md#synchronization-discovery-and-the-end). |
 | `connected`, `closed` | |
 | `pixel_count` | The LEDs in a frame. |
 

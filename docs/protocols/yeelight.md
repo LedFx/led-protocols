@@ -57,7 +57,7 @@ percent. The light is right to 2 levels of 255.
 No brightness is black, since the least is 1. Black switches the light off, and the next color
 switches it on. The maker's own client has the same command for it. One model says yes to
 "off" but ignores it for a second after a color, so a light that is on goes to 1 percent
-first, and "off" is sent again 1.25 seconds later.
+first, and "off" is sent again 1.2 seconds later.
 
 `close(blackout=True)` does the same, but can't send "off" again. Such a model may stay at 1
 percent if it got a color less than a second before.
@@ -66,9 +66,9 @@ percent if it got a color less than a second before.
 
 `send` keeps to 20 messages a second on average. It returns `False` when no color goes out: there
 is no session, the lamp had a message less than 50 ms before, or it has this color already. Send the next frame as
-usual. The lamp answers no frame, so a color that stays is sent again every 1.25 seconds.
+usual. The lamp answers no frame, so a color that stays is sent again every 1.2 seconds.
 
-If your program has no new frame, call `service()` every second, which is `service_interval`. It
+If your program has no new frame, call `service()` every 1.5 seconds, which is `service_interval`, or more often. It
 sends the newest frame, also one that came too soon, and again if that is due. Both `send` and
 `service()` send the keep-alive every 10 seconds and read the answers.
 
@@ -177,7 +177,7 @@ set `off_for_black=True`, and start again from step 2 for the next color.
 | A dark color does not dim | measured by others | [OpenRGB](https://gitlab.com/CalcProgrammer1/OpenRGB/-/blob/a162efbd79b7cf56871ff06a8508844921ed0bf5/Controllers/YeelightController/YeelightController.cpp), [yeelight-ambilight](https://github.com/r1st0r/yeelight-ambilight/tree/ce159df25c7b5cb411eb2a2eef0f82618696aace) |
 | Power and brightness ignored for 1.05 seconds after a color | measured by others, on lamp15 and with `set_segment_rgb` | yeelight-ambilight |
 | "Off" ends the music mode | reported | [Hyperion](https://github.com/hyperion-project/hyperion.ng/blob/2ad23e8296cdc4e100af30cca120d1f7ee5a299f/libsrc/leddevice/dev_net/LedDeviceYeelight.cpp), [HyperHDR](https://github.com/awawa-dev/HyperHDR/blob/56912d746cebd3c7fa78186991574758554cce7c/sources/led-drivers/net/DriverNetYeelight.cpp) |
-| The same pace for every other lamp, and a refresh every 1.25 seconds | a guess | |
+| The same pace for every other lamp, and a refresh every 1.2 seconds | a guess | |
 
 ## Left out
 

@@ -20,9 +20,10 @@ from led_protocols import (
     UDPRealtimeSender,
     WizSender,
 )
+from led_protocols._sender import WhiteMode
 from led_protocols._validation import _converted, _levels
 from led_protocols.dmx_usb_pro import DmxUsbProEncoder, DmxUsbProLayout
-from led_protocols.e131 import ChannelLayout, E131Destinations, E131Sender
+from led_protocols.e131 import E131Sender
 from led_protocols.encoders import (
     RGBGather,
     encode_adalight,
@@ -79,22 +80,9 @@ def levels(dtype: str) -> tuple[NDArray[np.generic], NDArray[np.uint8]]:
 Packets = Callable[[NDArray[np.generic]], list[bytes]]
 
 
-def artnet(white_mode: str) -> ArtNetSender:
-    return ArtNetSender._test_sender(
-        destination="127.0.0.1",
-        port=6454,
-        universe=0,
-        packet_size=510,
-        even_packet_size=True,
-        dmx_start_address=1,
-        pixel_count=2,
-        pixels_per_device=0,
-        pre_amble=b"",
-        post_amble=b"",
-        rgb_order="GRB",
-        white_mode=white_mode,
-        broadcast=False,
-        mode="capture",
+def artnet(white_mode: WhiteMode | None) -> ArtNetSender:
+    return captured(
+        lambda: ArtNetSender("127.0.0.1", 2, color_order="GRB", white_mode=white_mode)
     )
 
 
@@ -103,15 +91,9 @@ def realtime(packet_type: PacketType) -> UDPRealtimeSender:
 
 
 SENDERS = {
-    "e131": lambda: E131Sender._test_sender(
-        ChannelLayout(6),
-        E131Destinations.unicast("127.0.0.1"),
-        source_name="test",
-        cid=UUID(int=1),
-        mode="capture",
-    ),
-    "artnet": lambda: artnet("None"),
-    "artnet_white": lambda: artnet("Accurate"),
+    "e131": lambda: captured(lambda: E131Sender("127.0.0.1", 2, cid=UUID(int=1))),
+    "artnet": lambda: artnet(None),
+    "artnet_white": lambda: artnet("accurate"),
     "ddp": lambda: captured(lambda: DDPSender("127.0.0.1", 2)),
     "opc": lambda: captured(lambda: OPCSender("127.0.0.1", 2)),
     "realtime": lambda: realtime("DRGB"),
@@ -249,7 +231,7 @@ WHITE_FIRST = {
 @pytest.mark.parametrize("dtype", ["int16", "int64", *DTYPES[5:]])
 def test_art_net_takes_the_white_from_the_levels_as_given(dtype: str) -> None:
     for given, becomes in WHITE_FIRST.items():
-        sender = artnet("Accurate")
+        sender = artnet("accurate")
         sender.send(np.array([given, given]).astype(dtype))
         assert sent(sender)[0][18:26] == bytes(becomes * 2), given
 
@@ -264,7 +246,7 @@ def test_art_net_takes_white_out_of_the_widest_levels() -> None:
     }
     for dtype, frames in wide.items():
         for frame in frames:
-            sender = artnet("Accurate")
+            sender = artnet("accurate")
             sender.send(np.array([frame, frame], dtype))
             blue = 128 if dtype == "int8" else 255
             assert sent(sender)[0][18:22] == bytes([255, 0, blue, 0]), (dtype, frame)
@@ -272,6 +254,6 @@ def test_art_net_takes_white_out_of_the_widest_levels() -> None:
 
 @pytest.mark.parametrize("dtype", ["float16", "float32", "float64", "longdouble"])
 def test_art_net_shows_endless_light_as_white(dtype: str) -> None:
-    sender = artnet("Accurate")
+    sender = artnet("accurate")
     sender.send(np.full((2, 3), INFINITY, dtype))
     assert sent(sender)[0][18:26] == bytes([0, 0, 0, 255] * 2)

@@ -11,15 +11,15 @@ says nothing, so give each a fifth of a second.
 """
 
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TypeAlias
 
 from led_protocols import _native
+from led_protocols._layout import _Layout
+from led_protocols._sender import _whole_frame, override
 from led_protocols._validation import _integer
-from led_protocols.artnet import ArtNetLayout
-from led_protocols.encoders import _rgb
 from led_protocols.frames import Frame
-from led_protocols.sharing import check_can_share
+from led_protocols.sharing import Part, check_can_share
 
 CHANNELS = 512
 _START, _END = 0x7E, 0xE7
@@ -186,91 +186,32 @@ def _answer(label: int, data: bytes) -> DmxUsbProAnswer | None:
     return None
 
 
-@dataclass(frozen=True, kw_only=True)
-class DmxUsbProLayout:
+@dataclass(frozen=True)
+class DmxUsbProLayout(_Layout):
     """The channels of one light, on one port of the box.
 
-    The settings are those of ArtNetSender. The light has to fit in the 512 channels of
-    its port: that is 170 LEDs of three channels, or 128 with white.
+    pixel_count is the number of LEDs in a frame, and start_channel counts from 1. The
+    light has to fit in the 512 channels of its port: that is 170 LEDs of three channels,
+    or 128 with white. The other settings are those of ArtNetLayout.
+
+    A port has one universe, which has its number.
     """
 
-    pixel_count: int
-    port: int = 1
-    dmx_start_address: int = 1
-    pixels_per_device: int = 0
-    pre_amble: bytes = b""
-    post_amble: bytes = b""
-    rgb_order: str = "RGB"
-    white_mode: str = "None"
+    _universes = range(1, 3)
+
+    port: int = field(default=1, kw_only=True)
+    universe: int = field(init=False, repr=False)
+    universe_size: int = field(default=CHANNELS, init=False, repr=False)
 
     def __post_init__(self) -> None:
-        _integer(self.pixel_count, "pixel_count", 1, CHANNELS)
         _integer(self.port, "port", 1, 2)
-        if len(self._placed.universes) != 1:
+        object.__setattr__(self, "universe", self.port)
+        super().__post_init__()
+
+    @override
+    def _check_end(self) -> None:
+        if self._last_universe != self.port:
             raise ValueError("the light exceeds the 512 channels of its port")
-
-    @property
-    def _placed(self) -> ArtNetLayout:
-        """The same channels in Art-Net, with the port as the universe."""
-        return ArtNetLayout(
-            pixel_count=self.pixel_count,
-            universe=self.port,
-            packet_size=CHANNELS,
-            dmx_start_address=self.dmx_start_address,
-            pixels_per_device=self.pixels_per_device,
-            pre_amble=self.pre_amble,
-            post_amble=self.post_amble,
-            rgb_order=self.rgb_order,
-            white_mode=self.white_mode,
-        )
-
-    @property
-    def universes(self) -> tuple[int, ...]:
-        """The port: each has one universe."""
-        return (self.port,)
-
-    @property
-    def channel_positions(self) -> range:
-        """All channels of the light. Those of port 1 begin at 512."""
-        return self._placed.channel_positions
-
-    @property
-    def universe_size(self) -> int:
-        return CHANNELS
-
-
-class DmxUsbProPart:
-    """One light of a DmxUsbProEncoder. Its add() makes one."""
-
-    def __init__(
-        self,
-        encoder: "DmxUsbProEncoder",
-        layout: DmxUsbProLayout,
-        native: _native.DmxUsbProEnginePart,
-    ) -> None:
-        self.layout = layout
-        self._encoder = encoder
-        self._native = native
-
-    def fill(self, frame: Frame) -> None:
-        """Put a frame into the light's channels of the next picture.
-
-        It has pixel_count LEDs of red, green and blue. Finite levels clamp to 0..255,
-        then truncate. Raises RuntimeError once the light is removed.
-        """
-        if self._native.fill_common(frame):
-            return
-        normalized, _, count = _rgb(frame, self.layout.pixel_count)
-        if count != self.layout.pixel_count:
-            raise ValueError("frame must have the configured number of pixels")
-        self._native.fill(normalized)
-
-    def remove(self) -> None:
-        """Take the light out. The next encode() has its channels dark.
-
-        A second call does nothing.
-        """
-        self._encoder._remove(self._native)
 
 
 class DmxUsbProEncoder:
@@ -299,7 +240,7 @@ class DmxUsbProEncoder:
             [_message(label, bytes(1 + CHANNELS)) for label in labels]
         )
 
-    def add(self, layout: DmxUsbProLayout) -> DmxUsbProPart:
+    def add(self, layout: DmxUsbProLayout) -> Part[_native.DmxUsbProEnginePart]:
         """Add a light. It shows nothing before its first frame.
 
         Raises ChannelsTaken if another light has some of its channels.
@@ -310,17 +251,23 @@ class DmxUsbProEncoder:
             for other in self._layouts.values():
                 check_can_share(layout, other)
             native = self._engine.add(
-                layout.pixel_count,
+                layout.pixel_count * layout._levels_each,
                 layout.port,
-                layout.dmx_start_address,
+                layout.start_channel,
                 min(layout.pixels_per_device, layout.pixel_count),
                 layout.pre_amble,
                 layout.post_amble,
-                layout.rgb_order,
+                layout.color_order,
                 layout.white_mode,
             )
             self._layouts[native] = layout
-        return DmxUsbProPart(self, layout, native)
+
+        def normalized(frame: Frame) -> Frame:
+            return _whole_frame(
+                frame, layout.pixel_count, layout._levels_each, rows=True
+            )
+
+        return Part(layout, native, normalized, self._remove)
 
     def _remove(self, native: _native.DmxUsbProEnginePart) -> None:
         with self._lock:
