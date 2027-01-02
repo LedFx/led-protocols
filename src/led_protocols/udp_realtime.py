@@ -14,9 +14,7 @@ _HYPERHDR_WAITS = 3
 class UDPRealtimeSender(_StatefulSender):
     """WLED realtime with exact original deltas and whole-frame refresh.
 
-    now uses a monotonic clock. Floating encoding follows the deterministic DDP
-    wrap policy, independently of original-value comparisons. No input aliases
-    survive send; callers must not mutate input during send.
+    now uses a monotonic clock. Callers must not mutate input during send.
 
     keepalive_interval: seconds after which an unchanged frame is sent again. None, the
     default, is half the timeout, and 1.5 at most for RGB (HyperHDR). In WARLS and

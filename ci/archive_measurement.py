@@ -65,8 +65,8 @@ def main(verify: bool) -> None:
         retain(wheels[0], label + "/" + wheels[0].name)
     binaries = [
         p
-        for p in (root / "native/target/release/deps").glob("_native-*")
-        if p.suffix in ("", ".exe")
+        for p in (root / "native/target/release").rglob("_native-*")
+        if p.suffix in ("", ".exe") and p.is_file()
     ]
     assert binaries, "missing measured Rust test executable"
     for binary in binaries:

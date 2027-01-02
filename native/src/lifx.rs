@@ -1,7 +1,6 @@
 //! Frames for LIFX strips and tiles over UDP, paced by the light's acknowledgements.
 //! Finding the light, its power and its layout stay outside.
 use crate::{
-    buffer::NumericPolicy,
     destination::SocketDestination,
     encoders::{Channels, SendError},
     input::Input,
@@ -273,10 +272,7 @@ impl<T: DatagramTransport> State<T> {
     /// Send the snapshot in `channels`, or drop it and return false if the light
     /// is behind.
     fn send(&mut self, now: Instant) -> Result<bool, SendError> {
-        let pixels = self
-            .channels
-            .convert(NumericPolicy::Clip)
-            .map_err(SendError::Frame)?;
+        let pixels = self.channels.convert().map_err(SendError::Frame)?;
         self.output
             .transport
             .receive(&mut |datagram| self.in_flight.take_answer(datagram))

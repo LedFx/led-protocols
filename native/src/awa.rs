@@ -1,6 +1,5 @@
 //! AWA, the serial protocol of HyperSerial: Adalight's frame with check bytes after it.
 use crate::{
-    buffer::NumericPolicy,
     color::{Color, White},
     encoders::{encode, pack_serial},
 };
@@ -28,9 +27,7 @@ pub fn encode_awa(
             "a calibration is for the white that the receiver makes",
         ));
     }
-    encode(py, frame, kind, count, NumericPolicy::Wrap, |rgb| {
-        pack(rgb, color, calibration)
-    })
+    encode(py, frame, kind, count, |rgb| pack(rgb, color, calibration))
 }
 
 fn pack(rgb: &[u8], color: Color, calibration: Option<[u8; 4]>) -> Vec<u8> {

@@ -360,16 +360,13 @@ def test_a_closed_sender_refuses_a_common_frame(name: str) -> None:
         sender.send(levels())
 
 
-@pytest.mark.parametrize("policy", ["wrap", "strict", "clip"])
 @pytest.mark.parametrize("channels", [3, 4])
 def test_the_encoders_know_the_same_frames(
-    monkeypatch: pytest.MonkeyPatch, channels: int, policy: encoders.Policy
+    monkeypatch: pytest.MonkeyPatch, channels: int
 ) -> None:
     def result(frame: Callable[[], object], limit: int) -> object:
         try:
-            data, kind, count = encoders._pixels(
-                cast(Frame, frame()), channels, limit, policy
-            )
+            data, kind, count = encoders._pixels(cast(Frame, frame()), channels, limit)
             return bytes(memoryview(data).cast("B")), kind, count
         except REFUSALS as error:
             return type(error), str(error)

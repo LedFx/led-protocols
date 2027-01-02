@@ -1,4 +1,16 @@
 //! OSC packet layout. Setup paths are already Python str.format-expanded UTF-8.
+
+/// What goes out for each byte: 0 to 1, as a big-endian float.
+const LEVELS: [[u8; 4]; 256] = {
+    let mut levels = [[0; 4]; 256];
+    let mut n = 0;
+    while n < 256 {
+        levels[n] = ((n as f64 / 255.0) as f32).to_be_bytes();
+        n += 1;
+    }
+    levels
+};
+
 pub struct Layout {
     pub packets: Vec<Vec<u8>>,
     offsets: Vec<usize>,
@@ -42,20 +54,20 @@ impl Layout {
             width,
         })
     }
-    pub fn pack(&mut self, values: &[f32]) {
-        for ((packet, &offset), values) in self
+    pub fn pack(&mut self, levels: &[u8]) {
+        for ((packet, &offset), levels) in self
             .packets
             .iter_mut()
             .zip(&self.offsets)
-            .zip(values.chunks_exact(self.width))
+            .zip(levels.chunks_exact(self.width))
         {
-            for (slot, value) in packet[offset..]
+            for (slot, &level) in packet[offset..]
                 .as_chunks_mut::<4>()
                 .0
                 .iter_mut()
-                .zip(values)
+                .zip(levels)
             {
-                slot.copy_from_slice(&value.to_be_bytes());
+                *slot = LEVELS[usize::from(level)];
             }
         }
     }

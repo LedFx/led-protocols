@@ -260,7 +260,7 @@ class DmxUsbProPart:
         """
         if self._native.fill_common(frame):
             return
-        normalized, _, count = _rgb(frame, self.layout.pixel_count, "clip")
+        normalized, _, count = _rgb(frame, self.layout.pixel_count)
         if count != self.layout.pixel_count:
             raise ValueError("frame must have the configured number of pixels")
         self._native.fill(normalized)

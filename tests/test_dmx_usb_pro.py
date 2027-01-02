@@ -47,10 +47,9 @@ def test_a_frame_that_is_refused_changes_nothing() -> None:
     part = encoder.add(DmxUsbProLayout(pixel_count=1))
     part.fill(b"\1\2\3")
     picture = encoder.encode()
-    for level in (np.nan, np.inf, -np.inf):
-        for dtype in ("float32", "float64", "float16"):
-            with pytest.raises(ValueError):
-                part.fill(np.array([[1, 2, level]], dtype=dtype))
+    for dtype in ("float32", "float64", "float16"):
+        with pytest.raises(ValueError):
+            part.fill(np.array([[1, 2, np.nan]], dtype=dtype))
     for frame in (b"\1\2", b"", bytes(6), np.zeros((2, 3)), np.zeros(3)):
         with pytest.raises(ValueError):
             part.fill(frame)

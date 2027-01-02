@@ -1,8 +1,8 @@
 //! Art-Net: ArtDmx packets of universes that several parts can share, and ArtSync.
 //! Wire padding never changes the logical stride.
 use crate::{
-    color::{Color, White},
-    convert::{wrap_f32, wrap_f64},
+    color::{self, Color},
+    convert::Level,
     destination::SocketDestination,
     input::Input,
     original::Original,
@@ -63,76 +63,30 @@ impl Frame {
         if ready || (self.input.kind == 0 && as_it_is) {
             return Ok(&self.input.bytes);
         }
-        let invalid = match self.input.kind {
-            1 if as_it_is => wrap_f32(&self.input.floats, &mut self.bytes),
-            2 if as_it_is => wrap_f64(&self.input.doubles, &mut self.bytes),
-            _ => {
-                numeric(
-                    &self.input,
-                    self.color,
-                    &mut self.bytes,
-                    &mut self.floats,
-                    &mut self.doubles,
-                )?;
-                false
-            }
-        };
-        if invalid {
-            return Err("nonfinite channel level");
+        let Color { order, white } = self.color;
+        // The white comes out of the levels as given, and only then they become bytes.
+        macro_rules! floating {
+            ($levels:ident, $transform:path) => {{
+                if self.input.$levels.iter().any(|level| level.is_nan()) {
+                    return Err("a level is NaN");
+                }
+                $transform(&self.input.$levels, &mut self.$levels, order, white);
+                // NaN is now infinite light less infinite white: 0, as the kernel writes.
+                Level::clamp_all(&self.$levels, &mut self.bytes);
+            }};
+        }
+        match self.input.kind {
+            _ if as_it_is => self.input.encode(&mut self.bytes)?,
+            0 => self.color.apply(&self.input.bytes, &mut self.bytes),
+            1 => floating!(floats, color::f32),
+            _ => floating!(doubles, color::f64),
         }
         Ok(&self.bytes)
     }
 }
+/// The kind of a frame that Python has put into color order, with white, as bytes.
+const READY: u8 = 3;
 
-fn numeric(
-    input: &Original,
-    color: Color,
-    bytes: &mut [u8],
-    floats: &mut [f32],
-    doubles: &mut [f64],
-) -> Result<(), &'static str> {
-    let Color { order, white } = color;
-    let width = color.channels();
-    macro_rules! integers {
-        ($values:expr) => {{
-            for (rgb, out) in $values.chunks_exact(3).zip(bytes.chunks_exact_mut(width)) {
-                let w = rgb[0].min(rgb[1]).min(rgb[2]);
-                // Only the final low byte is observed: subtraction modulo any original
-                // integer width has the same low eight bits, including signed overflow.
-                for j in 0..3 {
-                    out[j] = if white == White::Accurate {
-                        (rgb[order[j]] as u8).wrapping_sub(w as u8)
-                    } else {
-                        rgb[order[j]] as u8
-                    };
-                }
-                if width == 4 {
-                    out[3] = if white == White::Zero { 0 } else { w as u8 };
-                }
-            }
-        }};
-    }
-    macro_rules! floating {
-        ($values:expr,$output:expr,$wrap:ident,$transform:ident) => {{
-            if $values.iter().any(|v| !v.is_finite()) {
-                return Err("nonfinite channel level");
-            }
-            crate::color::$transform($values, $output, order, white);
-            if $wrap($output, bytes) {
-                return Err("nonfinite channel level after RGBW arithmetic");
-            }
-        }};
-    }
-    match input.kind {
-        0 => color.apply(&input.bytes, bytes),
-        1 => floating!(&input.floats, floats, wrap_f32, f32),
-        2 => floating!(&input.doubles, doubles, wrap_f64, f64),
-        3 => integers!(&input.signed),
-        4 => integers!(&input.unsigned),
-        _ => return Err("invalid Art-Net numeric kind"),
-    }
-    Ok(())
-}
 /// Asks the receiver to show the universes it has got since the last one, all at once:
 /// OpSync, protocol version 14, and two bytes without a meaning.
 const ART_SYNC: &[u8; 14] = b"Art-Net\0\x00\x52\x00\x0e\x00\x00";
@@ -360,11 +314,7 @@ impl ArtNetEnginePart {
         kind: u8,
         then: impl FnOnce(&mut State<Transport>) -> PyResult<()> + Send,
     ) -> PyResult<()> {
-        // Kind 6 is checked post-arithmetic u8 normalization for rare float formats.
-        if kind > 4 && kind != 6 {
-            return Err(PyValueError::new_err("invalid Art-Net numeric kind"));
-        }
-        let ready = kind == 6;
+        let ready = kind == READY;
         let result = {
             let mut frame = lock(py, &self.frame)?;
             let (kind, count) = if ready {

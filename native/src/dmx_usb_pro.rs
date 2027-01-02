@@ -1,7 +1,7 @@
 //! DMX USB Pro: a message with a whole universe for each port of a box. The caller
 //! writes them to the serial port.
 use crate::{
-    buffer::{Levels, NumericPolicy},
+    buffer::Levels,
     color::Color,
     input::Input,
     output::lock,
@@ -168,8 +168,7 @@ impl DmxUsbProEngine {
             return Err(PyValueError::new_err("invalid layout"));
         }
         let color = Color::new(rgb_order, white_mode).map_err(PyValueError::new_err)?;
-        let levels =
-            Levels::new(pixels * 3, NumericPolicy::Clip, color).map_err(PyValueError::new_err)?;
+        let levels = Levels::new(pixels * 3, color).map_err(PyValueError::new_err)?;
         let placement = Placement::new(
             pixels * 3,
             color,

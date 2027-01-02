@@ -1,7 +1,6 @@
 //! One color for a Yeelight lamp: over its UDP session, paced, or as the lines for the
 //! connection of its music mode. Finding the lamp stays outside.
 use crate::{
-    buffer::NumericPolicy,
     destination::SocketDestination,
     encoders::{Channels, SendError},
     input::Input,
@@ -285,10 +284,7 @@ impl<T: DatagramTransport> State<T> {
     /// whether the frame went out: not without a session, nor if the lamp shows it or had
     /// one just now.
     fn send(&mut self, now: f64) -> Result<bool, SendError> {
-        let pixels = self
-            .channels
-            .convert(NumericPolicy::Clip)
-            .map_err(SendError::Frame)?;
+        let pixels = self.channels.convert().map_err(SendError::Frame)?;
         let light = Light::new([pixels[0], pixels[1], pixels[2]]);
         if !self.receive()? {
             return Ok(false);

@@ -69,7 +69,7 @@ class HueSender:
         self._engine.connect()
 
     def send(self, frame: Frame) -> None:
-        normalized, kind, count = _rgb(frame, 256, "strict")
+        normalized, kind, count = _rgb(frame, 256)
         if count != self._count:
             raise ValueError("frame does not match configured Hue channels")
         self._engine.send(normalized, kind)

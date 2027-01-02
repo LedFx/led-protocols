@@ -1,7 +1,7 @@
 """What senders and encoders check and convert alike."""
 
 import re
-from typing import Literal, get_args
+from typing import Literal, cast, get_args
 
 import numpy as np
 from numpy.typing import NDArray
@@ -75,13 +75,37 @@ def _yeelight_method(method: str) -> str:
     return method
 
 
-def _wrapped(levels: NDArray[np.number | np.bool_]) -> NDArray[np.uint8]:
-    """Finite floats as bytes, as the engines wrap f32 and f64: cut off, modulo 256.
+def _converted(frame: NDArray[np.generic], dtype: str) -> NDArray[np.generic]:
+    """A copy in C order, whose type has the letter by which the engines know it.
 
-    What does not fit 32 bits becomes 0, which NumPy's own cast leaves undefined. In
-    long double, so that no format loses bits first.
+    np.ascontiguousarray can keep the letter of a type that is equal: for a long double
+    that is "g", also where it has the 8 bytes of float64, as on Windows and 32 bit ARM.
     """
-    wide = np.asarray(levels, dtype=np.longdouble)
-    fits = (wide >= np.longdouble(-2147483648)) & (wide < np.longdouble(2147483648))
-    whole = np.where(fits, np.trunc(wide), np.longdouble(0))
-    return np.remainder(whole, np.longdouble(256)).astype(np.uint8)
+    return frame.astype(dtype, order="C")
+
+
+def _clamped(levels: NDArray[np.generic]) -> NDArray[np.uint8]:
+    """Levels of any type as bytes: cut off, and clamped to 0 to 255."""
+    numeric = cast(NDArray[np.number | np.bool_], levels)
+    if np.isnan(numeric).any():
+        raise ValueError("a level is NaN")
+    return cast(NDArray[np.uint8], _converted(np.clip(numeric, 0, 255), "B"))
+
+
+def _levels(frame: NDArray[np.generic]) -> tuple[NDArray[np.generic], int]:
+    """An array as the engines take it, and its kind.
+
+    That is 0 for bytes, 1 for float32 and 2 for float64, which the engines clamp.
+    """
+    dtype = frame.dtype
+    if dtype.kind not in "buif":
+        raise ValueError("unsupported channel dtype")
+    # By its letter: a long double can equal float64 and still export another format.
+    if dtype.isnative and dtype.char in "Bfd":
+        return np.require(frame, requirements=["C", "A"]), "Bfd".index(dtype.char)
+    if dtype.kind == "f":
+        with np.errstate(over="ignore"):
+            wide = _converted(frame, "d")
+        if dtype.char != "g" or np.array_equal(wide, frame):
+            return wide, 2
+    return _clamped(frame), 0

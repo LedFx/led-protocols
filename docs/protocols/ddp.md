@@ -35,7 +35,7 @@ ones, such as 0.13.3, always read three channels for each LED.
 
 ## Levels
 
-Levels outside 0 to 255 [wrap](../frames.md#what-becomes-of-a-level). They become bytes
+Levels outside 0 to 255 [are clamped](../frames.md#what-becomes-of-a-level). They become bytes
 first, and the white comes out of these bytes.
 
 ## On the wire

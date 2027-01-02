@@ -61,11 +61,11 @@ def test_every_ddp_packet_has_whole_leds() -> None:
         assert all((len(p) - 10) % channels == 0 for p in sent(sender))
 
 
-def test_ddp_wraps_before_it_takes_out_the_white() -> None:
+def test_ddp_clamps_before_it_takes_out_the_white() -> None:
     sender = ddp(2, "GRB", "Accurate")
     sender.send(np.array([[256.5, 300.0, 10.9], [-1.0, 5.0, 4.0]]))
-    # 0, 44, 10 and 255, 5, 4
-    assert sent(sender)[0][10:] == bytes([44, 0, 10, 0, 1, 251, 0, 4])
+    # 255, 255, 10 and 0, 5, 4
+    assert sent(sender)[0][10:] == bytes([245, 245, 0, 10, 5, 0, 4, 0])
 
 
 @pytest.mark.parametrize("dtype", DTYPES)

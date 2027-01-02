@@ -6,17 +6,9 @@ use pyo3::prelude::*;
 
 pub type Span = (usize, usize, usize, usize);
 
-#[derive(Clone, Copy)]
-pub enum NumericPolicy {
-    Strict,
-    Wrap,
-    Clip,
-}
-
 /// The channels of one frame: an owned copy of the caller's, and the bytes to send. Each
 /// buffer is as long as a frame, and as a boxed slice it never grows or moves.
 pub struct Levels {
-    policy: NumericPolicy,
     color: Color,
     bytes: Box<[u8]>,
     floats: Box<[f32]>,
@@ -28,14 +20,13 @@ pub struct Levels {
 }
 
 impl Levels {
-    pub fn new(count: usize, policy: NumericPolicy, color: Color) -> Result<Self, &'static str> {
+    pub fn new(count: usize, color: Color) -> Result<Self, &'static str> {
         let colored = if color == Color::RGB {
             0
         } else {
             color.sent_count(count)?
         };
         Ok(Self {
-            policy,
             color,
             bytes: vec![0; count].into(),
             floats: vec![0.0; count].into(),
@@ -57,17 +48,15 @@ impl Levels {
     /// Validate and convert a snapshot of `kind` into the bytes to send. Scratch may
     /// change on failure, so nothing may read it then.
     pub fn convert(&mut self, kind: u8) -> Result<&[u8], &'static str> {
-        // For OPC. E1.31 and DDP raise a ValueError for every invalid level.
-        let names_infinity = matches!(self.policy, NumericPolicy::Clip);
         let bytes = &mut self.channels;
         let channels = match kind {
             0 => &self.bytes,
             1 => {
-                to_bytes(self.policy, &self.floats, bytes, names_infinity)?;
+                to_bytes(&self.floats, bytes)?;
                 &self.channels
             }
             2 => {
-                to_bytes(self.policy, &self.doubles, bytes, names_infinity)?;
+                to_bytes(&self.doubles, bytes)?;
                 &self.channels
             }
             _ => return Err("unsupported snapshot kind"),
@@ -100,14 +89,14 @@ pub struct Banks {
 }
 
 impl Banks {
-    pub fn with_policy(
+    /// For a light that takes red, green and blue as they come.
+    pub fn new(
         templates: Vec<Vec<u8>>,
         spans: Vec<Span>,
         count: usize,
         payload_offset: usize,
-        policy: NumericPolicy,
     ) -> Result<Self, &'static str> {
-        let levels = Levels::new(count, policy, Color::RGB)?;
+        let levels = Levels::new(count, Color::RGB)?;
         Self::with_levels(templates, spans, levels, payload_offset)
     }
 
