@@ -25,6 +25,10 @@ run = "hk check --all"
 description = "Repair what can be repaired"
 run = "hk fix --all"
 
+[tasks.docs]
+description = "Build the website into build/docs"
+run = "uv run --isolated --frozen --python 3.13 --only-group docs sphinx-build -W --keep-going docs build/docs"
+
 [tasks.licenses]
 description = "Write LICENSE-THIRD-PARTY.txt anew"
 run = "uv run --no-project --python 3.12 python ci/third_party_licenses.py"

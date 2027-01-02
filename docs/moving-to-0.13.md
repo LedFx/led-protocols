@@ -85,7 +85,7 @@ lights.close()
 | `packet_type` and `timeout` had to be given | `"DNRGB"` and 2 if they are not |
 | `minimise_traffic=`, had to be given | `skip_unchanged=`, `True` if it is not given |
 | `rgb_order=`, `white_mode=` | `color_order=`, `white_mode=` as in the table for DDP |
-| an equal frame went out again after half of `timeout` | after a third, so that one packet may get lost, and for HyperHDR after 0.83 seconds at most, as it waits only 3 and WLED, which takes these packets too, 2.5. `keepalive_interval=` sets another time |
+| an equal frame went out again after half of `timeout` | after a third, so that [one packet may get lost](protocols/udp_realtime.md#frames-that-dont-change), and for HyperHDR after 0.83 seconds at most. `keepalive_interval=` sets another time |
 | `send(frame, now)`, gave nothing | `send(frame)`: the sender has a clock of its own. `False` if it left the frame out |
 | `UDPRealtimeSender.channel_count` | `pixel_count`, LEDs |
 | `SocketDestination` | `led_protocols.Host`, for an address |

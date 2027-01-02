@@ -37,8 +37,7 @@ default can be wrong there. With version 2 the port is 60222, and no answer name
 
 A frame has one color for each panel. Levels outside 0 to 255
 [are clamped](../frames.md#what-becomes-of-a-level). Version 1 sends one frame for each panel
-(`nFrames` 1), white 0 and transition 1, and version 2 white 0 and transition 0. A frame has
-200 ms to go out. After that `send` raises [`OSError`](../errors.md).
+(`nFrames` 1), white 0 and transition 1, and version 2 white 0 and transition 0.
 
 The maker's document asks for at most 10 frames a second. The sender doesn't keep to
 that by itself.

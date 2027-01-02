@@ -19,10 +19,14 @@ Issues = "https://github.com/LedFx/led-protocols/issues"
 wheel-build = ["cibuildwheel==4.4.0"]
 dev = ["pytest>=8,<10", "hypothesis", "ruff==0.16.8", "pyrefly==1.5.3", "setuptools-rust>=1.12", "numpy>=2.0.0,<3.0.0"]
 
+# The website, with the theme and the versions of LedFx's.
+docs = ["sphinx==9.2.0", "furo==2025.12.19", "myst-parser==5.2.0", "linkify-it-py==2.2.3", "sphinx-design==0.8.0", "sphinx-copybutton==0.5.2"]
+
 [tool.uv]
 required-version = ">=0.12.12"
 exclude-newer = "14 days"
 default-groups = []
+dependency-groups.docs.requires-python = ">=3.13"
 
 [build-system]
 requires = ["pdm-backend", "setuptools>=80", "setuptools-rust>=1.12"]
@@ -39,6 +43,9 @@ excludes = [
     "native/target/**",
     "**/__pycache__/**",
     "**/.pytest_cache/**",
+    # A font and LedFx's logo, not under our licenses, for the website only.
+    "docs/_static/fonts/**",
+    "docs/_static/logo/**",
     # A measurement for docs/speed-ideas.md that no build needs.
     "native/bench/registered_io/**",
     # Lights under a copyleft license, and the tests that need them. They are in the

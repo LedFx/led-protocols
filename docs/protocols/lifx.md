@@ -42,9 +42,11 @@ for that, `send` drops the frame and returns `False`. So a light that falls behi
 newest frame instead of a queue of old ones, and one that never answers gets two frames a
 second. The dark picture of `close(blackout=True)` doesn't wait.
 
-LIFX once advised [at most 20 messages a second](https://github.com/LIFX/lifx-protocol-docs/blob/3de97af19703d49a97246267f08dbfd143118db0/README.md#limits)
-to a device. Its newer description warns of "excessive message rates" without a number, and advises an
-acknowledgement for each message that changes the light. Our pace, with one for each frame, is that of
+LIFX once advised [at most 20 messages a
+second](https://github.com/LIFX/lifx-protocol-docs/blob/3de97af19703d49a97246267f08dbfd143118db0/README.md#limits)
+to a device. Its newer description warns of "excessive message rates" without a number, and advises
+an acknowledgement for each message that changes the light. The sender's pace, with one for each
+frame, is that of
 [lifx-async](https://github.com/Djelibeybi/lifx-async/tree/d54f7b427e3831eb34cdf9d2b950f7e03b66fc79).
 A light that acknowledges at once can get more than 20 messages a second. If you want to keep to 20,
 send fewer frames: a strip of more than 82 zones takes several messages for each, and so does a
@@ -53,8 +55,6 @@ chain of tiles.
 If the last frame of your program is a dropped one, the light goes on showing an older one. Call
 `service()` then: it sends the newest frame once the light has answered, or once its answer is 0.8
 seconds late. It does nothing if that frame went out already.
-
-A frame has 200 ms to go out. After that `send` raises [`OSError`](../errors.md).
 
 ## Levels and packets
 
@@ -83,8 +83,8 @@ you saw.
   zones and than tiles.
 - **Whether a strip of more than 82 zones shows a frame in parts.** Each message applies at once, as
   lifx-async sends it. LIFX also has a value `NO_APPLY`, with which all zones could change together
-  at the last message. We don't use it: if the last message got lost, the strip would show nothing of
-  the frame, and nobody has told us that the parts can be seen.
+  at the last message. The sender doesn't use it: if the last message got lost, the strip would show
+  nothing of the frame, and it isn't known whether the parts can be seen.
 
 ## Sources
 

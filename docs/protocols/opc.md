@@ -29,10 +29,7 @@ frame until another comes.
 A frame is one datagram: a header of four bytes (channel, command 0 "set pixel colors", and
 the length) and the colors. 21,834 LEDs make 65,506 bytes, the most that fits one datagram.
 
-An array must have the shape `(pixel_count, 3)`. Levels outside 0 to 255
-[are clamped](../frames.md#what-becomes-of-a-level).
-
-A frame has 200 ms to go out. After that `send` raises [`OSError`](../errors.md).
+Levels outside 0 to 255 [are clamped](../frames.md#what-becomes-of-a-level).
 
 ## Sources
 

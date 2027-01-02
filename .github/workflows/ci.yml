@@ -117,7 +117,7 @@ jobs:
              [[ "$(jq -s length <<< "$files")" == "$CHANGED_FILES" ]]; then
             # previous_filename: a rename out of a path still changes that path
             names=$(jq -r '.filename, (.previous_filename // empty)' <<< "$files")
-            cannot='^([^/]+\.md|LICENSE-(MIT|APACHE)|\.gitignore|\.release-please-manifest\.json|release-please-config\.json|renovate\.json|hk\.pkl|docs/.*|validation/.*|mise\.toml|mise\.lock|src/.*\.pyi?|tests/.*|ci/.*|\.github/(actionlint\.yml|zizmor\.yml|scripts/.*|workflows/(ci|memory-safety|pr-title|release-please|runner-retry|simd-benchmark)\.yml))$'
+            cannot='^([^/]+\.md|LICENSE-(MIT|APACHE)|\.gitignore|\.readthedocs\.yml|\.release-please-manifest\.json|release-please-config\.json|renovate\.json|hk\.pkl|docs/.*|validation/.*|mise\.toml|mise\.lock|src/.*\.pyi?|tests/.*|ci/.*|\.github/(actionlint\.yml|zizmor\.yml|scripts/.*|workflows/(ci|memory-safety|pr-title|release-please|runner-retry|simd-benchmark)\.yml))$'
             # The audit of the built wheels has a macOS part: it is packaging.
             if ! grep -qvE "$cannot" <<< "$names" &&
                ! grep -qx 'ci/audit_native_wheels\.py' <<< "$names"; then
@@ -178,6 +178,9 @@ jobs:
       - run: mise run check
         env:
           ZIZMOR_GITHUB_TOKEN: ${{ github.token }} # it may only read
+      # The published pages are built by Read the Docs, as .readthedocs.yml says.
+      - name: Documentation without a warning
+        run: mise run docs
       - name: Release and Python quality guard regressions
         run: uv run --frozen --only-group dev python -m pytest ci -q
 
