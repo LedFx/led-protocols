@@ -322,8 +322,8 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as program:
             os._exit(0 if 295 in sequences.values() else 1)
     time.sleep(0.1)
     sender = E131Sender("127.0.0.1", 50000, port=port)
-    for _ in range(50):
-        sender.send(bytes(150_000))
+    for level in range(50):  # the same picture would go out three times only
+        sender.send(bytes([level]) * 150_000)
         time.sleep(0.02)
     print(json.dumps({"whole": os.waitpid(reader, 0)[1] == 0}))
 """

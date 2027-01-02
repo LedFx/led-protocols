@@ -20,6 +20,7 @@ PAGES = [
     *sorted((ROOT / "docs").rglob("*.md")),
 ]
 ON_GITHUB = "https://github.com/LedFx/led-protocols/blob/main/"
+COPYLEFT = {"adalight", "openrgb", "wled"}
 # For documentation (RFC 5737): no light of a reader, or of ours, has one of these.
 EXAMPLE_ADDRESSES = ip_network("192.0.2.0/24")
 
@@ -134,8 +135,10 @@ def test_links_lead_to_files_that_exist() -> None:
             else:
                 assert page.name != "README.md", f"PyPI can't follow {link}"
                 file = page.parent / target if target else page
-            # A source distribution leaves out what nobody needs to build or test.
-            if file.parent == ROOT and not (ROOT / ".git").exists():
+            # A source distribution leaves out what nobody needs to build or test, and the
+            # lights under a copyleft license.
+            left_out = file.parent == ROOT or file.parent.name in COPYLEFT
+            if left_out and not (ROOT / ".git").exists():
                 continue
             assert file.is_file(), f"{page.name}: {link}"
             if heading:
