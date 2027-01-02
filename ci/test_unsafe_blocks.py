@@ -123,6 +123,9 @@ def test_what_no_run_reached_needs_an_exception_with_a_reason() -> None:
     assert problems(blocks, ran, [send]) == [
         "native/src/a.rs:18 function in neon was reached by no run"
     ]
+    whole: Exception_ = {"file": file, "reason": "Nobody runs it."}
+    assert problems(blocks, ran, [whole]) == []
+    assert "take it out" in problems(blocks, set(blocks), [whole])[0]
     vague: Exception_ = {**neon, "reason": " "}
     assert "without a reason" in problems(blocks, ran, [vague, send])[0]
     gone: Exception_ = {"file": file, "item": "gone", "reason": "Was there once."}
@@ -134,10 +137,9 @@ def test_every_exception_of_the_library_is_about_code_that_is_there() -> None:
     table = tomllib.loads(EXCEPTIONS.read_text(encoding="utf-8"))
     exceptions = cast(list[Exception_], table["exception"])
     blocks = unsafe_in_library()
+    excepted = {(e["file"], e.get("item")) for e in exceptions}
     everything_else = {
-        b
-        for b in blocks
-        if (b.file, b.item) not in {(e["file"], e["item"]) for e in exceptions}
+        b for b in blocks if not excepted & {(b.file, b.item), (b.file, None)}
     }
     assert problems(blocks, everything_else, exceptions) == []
 

@@ -19,7 +19,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from posixpath import normpath
-from typing import TypedDict, cast
+from typing import NotRequired, TypedDict, cast
 
 ROOT = Path(__file__).resolve().parents[1]
 EXCEPTIONS = ROOT / "ci" / "unsafe_exceptions.toml"
@@ -32,7 +32,8 @@ Code = tuple[Position, Position]
 
 class Exception_(TypedDict):
     file: str
-    item: str
+    # Without one it is about the whole file.
+    item: NotRequired[str]
     reason: str
 
 
@@ -296,13 +297,14 @@ def problems(
     wrong = []
     excepted: set[Unsafe] = set()
     for exception in exceptions:
-        name = f"{exception['file']}: {exception['item']}"
+        item = exception.get("item")
+        name = f"{exception['file']}: {item}" if item else exception["file"]
         if not exception["reason"].strip():
             wrong.append(f"{name} is an exception without a reason")
         matching = {
             block
             for block in blocks
-            if (block.file, block.item) == (exception["file"], exception["item"])
+            if block.file == exception["file"] and item in (None, block.item)
         }
         if not matching:
             wrong.append(f"{name} is an exception, but there is no such unsafe code")
