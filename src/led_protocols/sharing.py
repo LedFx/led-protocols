@@ -3,7 +3,7 @@
 import threading
 from collections.abc import Callable, Sized
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Generic, Protocol, TypeVar
+from typing import TYPE_CHECKING, Protocol
 
 from led_protocols import _native
 from led_protocols._sender import _Output, override
@@ -54,10 +54,7 @@ class _NativePart(Protocol):
     def fill(self, frame: object) -> None: ...
 
 
-_N = TypeVar("_N", bound=_NativePart)
-
-
-class Part(Generic[_N]):
+class Part:
     """One light of a shared sender or of a DmxUsbProEncoder. Their add() makes one.
 
     layout is what it was added with, or a RawUniverse.
@@ -68,9 +65,9 @@ class Part(Generic[_N]):
     def __init__(
         self,
         layout: UniverseLayout,
-        native: _N,
+        native: _NativePart,
         normalized: Callable[[Frame], Frame],
-        remove: Callable[[_N], None],
+        remove: Callable[[], None],
     ) -> None:
         self.layout = layout
         self._native = native
@@ -97,7 +94,7 @@ class Part(Generic[_N]):
 
         A second call does nothing.
         """
-        self._remove(self._native)
+        self._remove()
 
 
 class _SharedSender(_Output):

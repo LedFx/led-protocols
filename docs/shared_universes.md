@@ -5,8 +5,7 @@ sender would turn the other's lights dark. `SharedArtNetSender` and `SharedE131S
 one sender for several lights, each with channels of its own:
 
 ```python
-from led_protocols import SharedArtNetSender
-from led_protocols.artnet import ArtNetLayout
+from led_protocols import ArtNetLayout, SharedArtNetSender
 
 with SharedArtNetSender("192.0.2.10", sync=True) as sender:
     spots = sender.add(ArtNetLayout(8, universe_size=512, white_mode="accurate"))
@@ -23,8 +22,7 @@ The layouts have the settings of [`ArtNetSender`](protocols/artnet.md) and
 [`E131Sender`](protocols/e131.md) for the channels. In sACN `add` also takes a `priority`:
 
 ```python
-from led_protocols import SharedE131Sender
-from led_protocols.e131 import E131Layout
+from led_protocols import E131Layout, SharedE131Sender
 
 with SharedE131Sender.multicast(source_name="example") as sender:
     spots = sender.add(E131Layout(8), priority=120)
@@ -59,8 +57,7 @@ A moving head or a smoke machine has channels for more than colors. `add_univers
 universe of raw channels to either sender, beside the lights:
 
 ```python
-from led_protocols import SharedArtNetSender
-from led_protocols.artnet import ArtNetLayout
+from led_protocols import ArtNetLayout, SharedArtNetSender
 
 with SharedArtNetSender("192.0.2.10") as sender:
     strip = sender.add(ArtNetLayout(300))  # universes 0 and 1
@@ -79,5 +76,6 @@ Without a number of channels it has all 512. No light can have one of them: that
 Lights share the ports of a [DMX USB Pro](protocols/dmx-usb-pro.md) in the same way.
 
 `led_protocols.sharing` can tell the same without a sender. `check_can_share(layout, other)`
-raises `ChannelsTaken`, and `channels_in(layout, universe)` gives the channels that a light
-has in a universe.
+raises `ChannelsTaken`, `channels_in(layout, universe)` gives the channels that a light
+has in a universe, and `shared_universes(layout, other)` the universes that both have. They take any
+layout, also `RawUniverse(universe, size)` for a whole universe. Their type is `UniverseLayout`.

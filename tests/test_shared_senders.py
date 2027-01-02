@@ -25,7 +25,6 @@ from led_protocols import (
     SharedE131Sender,
     UniverseSettingsDiffer,
 )
-from led_protocols._native import ArtNetEnginePart, EnginePart
 from led_protocols._sender import ColorOrder, WhiteMode
 from led_protocols.artnet import ArtNetLayout
 from led_protocols.e131 import E131Layout
@@ -60,7 +59,7 @@ class Output:
         post_amble: bytes = b"",
         color_order: ColorOrder = "RGB",
         white_mode: WhiteMode | None = None,
-    ) -> Part[ArtNetEnginePart] | Part[EnginePart]:
+    ) -> Part:
         if isinstance(self.sender, SharedArtNetSender):
             return self.sender.add(
                 ArtNetLayout(
@@ -658,9 +657,7 @@ def test_a_light_ends_within_the_universes_of_its_protocol() -> None:
     assert E131Layout(1, start_channel=513).universes == (1, 2)
 
 
-def add_universe(
-    output: Output, universe: int, size: int = 512
-) -> Part[ArtNetEnginePart] | Part[EnginePart]:
+def add_universe(output: Output, universe: int, size: int = 512) -> Part:
     return output.sender.add_universe(universe, size)
 
 
@@ -741,7 +738,7 @@ def test_every_picture_has_whole_frames_when_threads_fill_it(
     ]
     failures: list[BaseException] = []
 
-    def fill(light: Part[ArtNetEnginePart] | Part[EnginePart], leds: int) -> None:
+    def fill(light: Part, leds: int) -> None:
         try:
             for level in range(1, 201):
                 light.fill(bytes([level]) * leds * 3)
@@ -872,7 +869,7 @@ def lose_the_receiver(
     protocol: str,
 ) -> tuple[
     SharedArtNetSender | SharedE131Sender,
-    list[Part[ArtNetEnginePart] | Part[EnginePart]],
+    list[Part],
     int,
 ]:
     """A sender whose two lights are lit, and whose next packet fails."""

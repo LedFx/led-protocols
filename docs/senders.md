@@ -83,3 +83,31 @@ A session can end, for example when the light loses power. `connected` is `False
 without an error. UDP has no answer, so the frame can get lost.
 
 After `close`, `send` and `connect` raise `RuntimeError`. A second `close` does nothing.
+
+## Types
+
+The package has type hints, and `led_protocols` has the types that you need to write your own:
+
+```python
+from led_protocols import ColorOrder, DDPSender, Host, Sender
+
+
+def open_light(host: Host, color_order: ColorOrder, port: int = 4048) -> Sender:
+    return DDPSender(host, 100, port=port, color_order=color_order)
+
+
+with open_light("192.0.2.10", "GRB") as light:
+    light.send(bytes(300))
+```
+
+| Type | |
+| --- | --- |
+| `Sender` | Any sender for one light. |
+| `Host` | The address of a light. |
+| `Frame` | [A frame](frames.md). |
+| `ColorOrder`, `WhiteMode` | [The order of the colors, and the white LEDs](colors.md). No white is `None`. |
+| `PacketType` | The `packet_type` of [`UDPRealtimeSender`](protocols/udp_realtime.md). |
+| `OSCArguments` | The `arguments` of [`OSCSender`](protocols/osc.md). |
+| `LedProfile` | The `led_profile` of [`TwinklySender`](protocols/twinkly.md). |
+| `YeelightMethod` | The `method` of [`YeelightSender`](protocols/yeelight.md). |
+| `ArtNetLayout`, `E131Layout`, `DmxUsbProLayout`, `Part` | For [lights that share universes](shared_universes.md). |

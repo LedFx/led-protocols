@@ -5,7 +5,7 @@ from typing import Literal
 from led_protocols._sender import Host, _StatefulSender
 from led_protocols._validation import _choice, _integer
 
-Arguments = Literal["one", "three", "three_addresses", "all"]
+OSCArguments = Literal["one", "three", "three_addresses", "all"]
 
 
 class OSCSender(_StatefulSender):
@@ -32,12 +32,12 @@ class OSCSender(_StatefulSender):
         path: str = "/led/{address}",
         *,
         port: int = 9000,
-        arguments: Arguments = "three",
+        arguments: OSCArguments = "three",
         first_address: int = 0,
         keepalive_interval: float | None = 1.0,
     ) -> None:
         _integer(pixel_count, "pixel_count", 1, 1_000_000)
-        _choice(arguments, "arguments", Arguments)
+        _choice(arguments, "arguments", OSCArguments)
         _integer(first_address, "first_address", 0, 2**63 - 1)
         messages = {"three_addresses": pixel_count * 3, "all": 1}.get(
             arguments, pixel_count

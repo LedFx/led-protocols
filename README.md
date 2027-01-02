@@ -139,7 +139,7 @@ and ARMv6. On ARMv6 (Raspberry Pi Zero and 1) pip takes a wheel from
 [piwheels](https://www.piwheels.org) if that has built one for the system's Python, and
 otherwise builds the library, which needs Rust.
 
-The package has type hints.
+The package has type hints, and the [types](https://github.com/LedFx/led-protocols/blob/main/docs/senders.md#types) for your own.
 
 ## Moving to 0.13
 

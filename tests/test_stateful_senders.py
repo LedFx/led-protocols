@@ -13,14 +13,14 @@ from colors import CLOCK, captured, send_at
 
 from led_protocols import OSCSender, UDPRealtimeSender
 from led_protocols._sender import Wire, _on_wire
-from led_protocols.osc import Arguments
+from led_protocols.osc import OSCArguments
 from led_protocols.udp_realtime import PacketType
 
-MODES: tuple[Arguments, ...] = get_args(Arguments)
+MODES: tuple[OSCArguments, ...] = get_args(OSCArguments)
 
 
 def osc(
-    arguments: Arguments = "one",
+    arguments: OSCArguments = "one",
     pixels: int = 2,
     keepalive_interval: float | None = None,
 ) -> OSCSender:
@@ -74,7 +74,7 @@ def osc_level(value: float | np.generic) -> float:
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_osc_literal_wire_and_duplicate(mode: Arguments) -> None:
+def test_osc_literal_wire_and_duplicate(mode: OSCArguments) -> None:
     sender = osc(mode)
     values = np.array([[-255.9, -0.9, 1.9], [256.9, 510.9, 7.9]])
     send_at(sender, values, 0)
@@ -133,7 +133,7 @@ def test_original_precision_and_no_alias(protocol: str) -> None:
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_osc_repeats_an_unchanged_frame_once_per_interval(mode: Arguments) -> None:
+def test_osc_repeats_an_unchanged_frame_once_per_interval(mode: OSCArguments) -> None:
     sender = osc(mode, keepalive_interval=2.0)
     frame = np.array([[1.5, 2.0, 3.0], [4.0, 5.0, 6.0]])
     send_at(sender, frame, 10)

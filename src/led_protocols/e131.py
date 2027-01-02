@@ -5,7 +5,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from ipaddress import IPv4Address, IPv6Address, ip_address
-from typing import Self, TypeAlias
+from typing import Self
 from uuid import UUID, uuid4
 
 from led_protocols import _native as _e131
@@ -39,8 +39,6 @@ __all__ = [
 ]
 
 SOURCE_NAME = "led-protocols"
-
-_Part: TypeAlias = Part[_e131.EnginePart]
 
 
 @dataclass(frozen=True)
@@ -165,17 +163,18 @@ class SharedE131Sender(_SharedSender):
             wire.clock,
         )
 
-    def add(self, layout: E131Layout, *, priority: int = 100) -> _Part:
+    def add(self, layout: E131Layout, *, priority: int = 100) -> Part:
         """Add a light. It shows nothing before its first frame.
 
         Raises ChannelsTaken if another light has some of its channels, and
         UniverseSettingsDiffer if one has a universe with another priority.
         """
-        return self._add(layout, layout, priority, _normalizer(layout))
+        native = self._add(layout, layout, priority)
+        return Part(layout, native, _normalizer(layout), lambda: self._remove(native))
 
     def add_universe(
         self, universe: int, size: int = 512, *, priority: int = 100
-    ) -> _Part:
+    ) -> Part:
         """Add a whole universe, for lights whose channels the program sets itself.
 
         Its frames have size levels, one for each channel from 1 on, which go out as they
@@ -184,17 +183,17 @@ class SharedE131Sender(_SharedSender):
         _integer(universe, "universe", 1, 63999)
         _integer(size, "size", 1, 512)
         raw = RawUniverse(universe, size)
-        return self._add(
-            raw, None, priority, lambda frame: _whole_frame(frame, size, 1, rows=False)
+        native = self._add(raw, None, priority)
+        return Part(
+            raw,
+            native,
+            lambda frame: _whole_frame(frame, size, 1, rows=False),
+            lambda: self._remove(native),
         )
 
     def _add(
-        self,
-        place: UniverseLayout,
-        layout: E131Layout | None,
-        priority: int,
-        normalized: Callable[[Frame], Frame],
-    ) -> _Part:
+        self, place: UniverseLayout, layout: E131Layout | None, priority: int
+    ) -> _e131.EnginePart:
         universes = place.universes
         templates = [
             bytes(
@@ -240,7 +239,7 @@ class SharedE131Sender(_SharedSender):
                     layout.white_mode,
                 )
             self._lights[native] = place, priority
-        return Part(place, native, normalized, self._remove)
+        return native
 
     def _discovery(self, *added: UniverseLayout) -> list[bytes]:
         """The packets that announce the universes of all lights, and of the sync."""
@@ -376,7 +375,7 @@ class E131Sender(Sender):
         self.layout = layout
         self.pixel_count = layout.pixel_count
         self._engine = shared._engine
-        self._part = shared.add(layout, priority=priority)._native
+        self._part = shared._add(layout, layout, priority)
         self._normalized = _normalizer(layout)
 
     def send(self, frame: Frame) -> bool:

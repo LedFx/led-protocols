@@ -240,7 +240,7 @@ class DmxUsbProEncoder:
             [_message(label, bytes(1 + CHANNELS)) for label in labels]
         )
 
-    def add(self, layout: DmxUsbProLayout) -> Part[_native.DmxUsbProEnginePart]:
+    def add(self, layout: DmxUsbProLayout) -> Part:
         """Add a light. It shows nothing before its first frame.
 
         Raises ChannelsTaken if another light has some of its channels.
@@ -267,7 +267,7 @@ class DmxUsbProEncoder:
                 frame, layout.pixel_count, layout._levels_each, rows=True
             )
 
-        return Part(layout, native, normalized, self._remove)
+        return Part(layout, native, normalized, lambda: self._remove(native))
 
     def _remove(self, native: _native.DmxUsbProEnginePart) -> None:
         with self._lock:
