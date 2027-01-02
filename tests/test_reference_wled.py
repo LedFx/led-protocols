@@ -5,16 +5,19 @@ import struct
 import subprocess
 from itertools import product
 from pathlib import Path
+from typing import get_args
 
 import numpy as np
 import pytest
 from colors import (
+    CLOCK,
     DTYPES,
     ORDERS,
     WHITE_MODES,
     WHITES,
     captured,
     frame_of,
+    send_at,
     sent,
     shown,
 )
@@ -44,6 +47,7 @@ from led_protocols import ArtNetSender, DDPSender, E131Sender, UDPRealtimeSender
 from led_protocols._sender import ColorOrder
 from led_protocols.e131 import ChannelLayout, E131Destinations
 from led_protocols.encoders import encode_adalight
+from led_protocols.udp_realtime import PacketType
 
 ORIGINAL = Path(__file__).parent / "reference" / "wled" / "original"
 SHIM = Path(__file__).parent / "reference" / "wled" / "shim"
@@ -74,21 +78,22 @@ def ddp(
 
 def realtime(
     pixels: int,
-    packet_type: str,
-    order: str = "RGB",
+    packet_type: PacketType,
+    order: ColorOrder = "RGB",
     white: str = "None",
     timeout: int = 2,
-    minimise: bool = True,
+    skip_unchanged: bool = True,
 ) -> UDPRealtimeSender:
-    return UDPRealtimeSender._test_sender(
-        destination="127.0.0.1",
-        pixel_count=pixels,
-        packet_type=packet_type,
-        timeout=timeout,
-        minimise_traffic=minimise,
-        rgb_order=order,
-        white_mode=white,
-        mode="capture",
+    return captured(
+        lambda: UDPRealtimeSender(
+            "127.0.0.1",
+            pixels,
+            packet_type=packet_type,
+            timeout=timeout,
+            skip_unchanged=skip_unchanged,
+            color_order=order,
+            white_mode=WHITE_MODES[white],
+        )
     )
 
 
@@ -230,12 +235,14 @@ def test_wled_refuses_ddp_that_isnt_a_picture(flags: int) -> None:
         ("adaptive_smallest", 1000),
     ],
 )
-def test_realtime_lights_every_led(packet_type: str, pixels: int, dtype: str) -> None:
+def test_realtime_lights_every_led(
+    packet_type: PacketType, pixels: int, dtype: str
+) -> None:
     frame = frame_of(pixels, dtype)
     for order, white in product(ORDERS, WHITES):
         light = Wled(pixels)
         sender = realtime(pixels, packet_type, order, white)
-        sender.send(frame, 0.0)
+        sender.send(frame)
         assert show(light, sent(sender)) == shown(frame, order)
         assert light.mode == MODE_UDP and not light.refused
 
@@ -247,24 +254,24 @@ def test_drgbw_lights_the_white_leds(pixels: int, dtype: str) -> None:
     for order, white in product(ORDERS, WHITES):
         light = Wled(pixels)
         sender = realtime(pixels, "DRGBW", order, white)
-        sender.send(frame, 0.0)
+        sender.send(frame)
         assert show(light, sent(sender)) == shown(frame, order, white)
 
 
 @pytest.mark.parametrize("packet_type", ["WARLS", "adaptive_smallest", "DNRGB"])
-@pytest.mark.parametrize("minimise", [False, True])
+@pytest.mark.parametrize("skip_unchanged", [False, True])
 def test_the_light_follows_changes_of_a_few_leds(
-    packet_type: str, minimise: bool
+    packet_type: PacketType, skip_unchanged: bool
 ) -> None:
     rng = np.random.default_rng(7)
     light = Wled(200)
-    sender = realtime(200, packet_type, "GRB", minimise=minimise)
+    sender = realtime(200, packet_type, "GRB", skip_unchanged=skip_unchanged)
     frame = rng.integers(0, 256, (200, 3), dtype=np.uint8)
     for number in range(60):
         changed = rng.random(200) < rng.choice([0, 0.02, 0.5, 1])
         frame[changed] = rng.integers(0, 256, (changed.sum(), 3))
         before = len(sent(sender))
-        sender.send(frame, number / 60)
+        send_at(sender, frame, number / 60)
         assert show(light, sent(sender)[before:]) == shown(frame, "GRB")
 
 
@@ -272,7 +279,7 @@ def test_the_light_follows_changes_of_a_few_leds(
 def test_raw_rgb_lights_every_led(pixels: int) -> None:
     light = Wled(pixels, port=RAW_PORT)
     sender = realtime(pixels, "RGB (HyperHDR)", "BGR")
-    sender.send(frame_of(pixels, "uint8"), 0.0)
+    sender.send(frame_of(pixels, "uint8"))
     assert show(light, sent(sender)) == shown(frame_of(pixels, "uint8"), "BGR")
 
 
@@ -281,11 +288,11 @@ def test_wled_reads_486_leds_of_a_raw_rgb_packet() -> None:
     light = Wled(500)
     before, frame = frame_of(500, "uint8", 9), frame_of(500, "uint8")
     sender = realtime(500, "DNRGB")
-    sender.send(before, 0.0)
+    sender.send(before)
     assert show(light, sent(sender)) == shown(before)
 
     sender = realtime(500, "RGB (HyperHDR)")
-    sender.send(frame, 0.0)
+    sender.send(frame)
     for packet in sent(sender):
         light.receive_at(RAW_PORT, packet)
     assert light.leds == shown(frame)[:486] + shown(before)[486:]
@@ -293,13 +300,13 @@ def test_wled_reads_486_leds_of_a_raw_rgb_packet() -> None:
 
 @pytest.mark.parametrize("packet_type", ["DRGB", "DNRGB", "DRGBW", "WARLS"])
 @pytest.mark.parametrize("timeout", [1, 2, 3, 254])
-def test_a_still_picture_stays(packet_type: str, timeout: int) -> None:
+def test_a_still_picture_stays(packet_type: PacketType, timeout: int) -> None:
     light = Wled(100)
     sender = realtime(100, packet_type, timeout=timeout)
     frame = frame_of(100, "uint8")
     handed_over = 0
     for tenth in range(20 * min(timeout, 20)):
-        sender.send(frame, tenth / 10)
+        send_at(sender, frame, tenth / 10)
         packets = sent(sender)[handed_over:]
         handed_over += len(packets)
         for packet in packets:
@@ -311,22 +318,53 @@ def test_a_still_picture_stays(packet_type: str, timeout: int) -> None:
 @pytest.mark.parametrize(
     "packet_type", ["DRGB", "DNRGB", "DRGBW", "WARLS", "adaptive_smallest"]
 )
-def test_a_light_that_restarts_gets_the_whole_picture(packet_type: str) -> None:
+def test_a_light_that_restarts_gets_the_whole_picture(packet_type: PacketType) -> None:
     sender = realtime(100, packet_type)
     frame = frame_of(100, "uint8")
-    sender.send(frame, 0.0)
+    send_at(sender, frame, 0.0)
     before = len(sent(sender))
     light = Wled(100)
-    sender.send(frame, 1.5)
+    send_at(sender, frame, 1.5)
     assert len(sent(sender)) > before
     assert show(light, sent(sender)[before:]) == shown(frame)
+
+
+def test_the_usual_packets_light_1000_leds() -> None:
+    light = Wled(1000)
+    sender = captured(lambda: UDPRealtimeSender("127.0.0.1", 1000))
+    frame = frame_of(1000, "uint8")
+    sender.send(frame)
+    assert show(light, sent(sender)) == shown(frame)
+
+
+@pytest.mark.parametrize("packet_type", get_args(PacketType)[:5])
+def test_service_keeps_the_light_and_mends_what_got_lost(
+    packet_type: PacketType,
+) -> None:
+    light = Wled(100)
+    sender = realtime(100, packet_type)
+    frame = frame_of(100, "uint8")
+    send_at(sender, frame, 0)
+    show(light, sent(sender))
+    frame[7] = 1, 2, 3
+    send_at(sender, frame, 0.1)
+    handed_over = len(sent(sender))  # The light misses the change.
+    for tenth in range(2, 100):
+        CLOCK.now = tenth / 10
+        sender.service()
+        for packet in sent(sender)[handed_over:]:
+            light.receive(packet)
+        handed_over = len(sent(sender))
+        light.wait(0.1)
+        if tenth > 11:
+            assert light.leds == shown(frame)
 
 
 @pytest.mark.parametrize("timeout", [1, 5, 254])
 def test_the_light_goes_back_to_its_own_color_after_the_timeout(timeout: int) -> None:
     light = Wled(3)
     sender = realtime(3, "DRGB", timeout=timeout)
-    sender.send(bytes(9), 0.0)
+    sender.send(bytes(9))
     show(light, sent(sender))
     light.wait(timeout - 0.02)
     assert light.leds == [DARK] * 3
@@ -337,7 +375,7 @@ def test_the_light_goes_back_to_its_own_color_after_the_timeout(timeout: int) ->
 def test_a_timeout_of_255_never_ends() -> None:
     light = Wled(3)
     sender = realtime(3, "DRGB", timeout=255)
-    sender.send(bytes(9), 0.0)
+    sender.send(bytes(9))
     show(light, sent(sender))
     light.wait(86400)
     assert light.leds == [DARK] * 3
@@ -527,9 +565,10 @@ def packets_of_all_senders(pixels: int, number: int) -> list[tuple[int, bytes]]:
         made += [(DDP_PORT, p) for p in sent(by_ddp)[-4:]]
         made += [(ART_NET_PORT, p) for p in sent(by_art_net)]
         made += [(SACN_PORT, p) for p in sent(by_sacn)]
-    for kind in ("DRGB", "WARLS", "DRGBW", "DNRGB", "RGB (HyperHDR)"):
+    kinds: tuple[PacketType, ...] = get_args(PacketType)
+    for kind in kinds:
         by_udp = realtime(pixels, kind, timeout=number % 3 + 1)
-        by_udp.send(frame, 0.0)
+        by_udp.send(frame)
         port = RAW_PORT if kind.startswith("RGB") else REALTIME_PORT
         made += [(port, p) for p in sent(by_udp)]
     return made

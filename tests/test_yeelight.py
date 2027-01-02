@@ -284,7 +284,9 @@ def test_connect_comes_first_and_no_frame_goes_out_before_the_answer() -> None:
 
 
 def test_connect_gives_up_in_time_and_asks_once_a_second() -> None:
-    sender = captured(lambda: YeelightSender("127.0.0.1", method="set_scene"))
+    # With a clock of its own.
+    wire = Wire(mode="capture")
+    sender = captured(lambda: YeelightSender("127.0.0.1", method="set_scene"), wire)
     start = time.monotonic()
     with pytest.raises(TimeoutError, match="LAN Control"):
         sender.connect(1.2)

@@ -1,119 +1,49 @@
-"""OSC sender with original-value traffic suppression."""
+"""Colors as Open Sound Control messages."""
 
-from ipaddress import IPv4Address, IPv6Address
-from typing import Self
+from typing import Literal
 
-from led_protocols._destination import SocketDestination
-from led_protocols._sender import _StatefulSender
-from led_protocols._validation import _integer
+from led_protocols._sender import Host, _StatefulSender
+from led_protocols._validation import _choice, _integer
+
+Arguments = Literal["one", "three", "three_addresses", "all"]
 
 
 class OSCSender(_StatefulSender):
-    """OSC arrays/floats: each level divided by 255, and no frame twice.
+    """OSC messages with levels from 0.0 to 1.0. No frame goes out twice in a row.
 
-    keepalive_interval: seconds after which a frame equal to the last one sent is
-    sent again, so that a receiver that is gone is found while nothing changes, and
-    one that missed a packet catches up. None, the default, never repeats a frame.
-    now uses a monotonic clock.
+    path: the OSC address. {address} in it becomes the number of the message, which
+    begins with first_address.
 
-    Frames are compared by their original values, also those of different dtypes.
-    Callers must not mutate an input while send is executing.
+    arguments: what a message carries. "one" is an array of red, green and blue for one
+    LED, "three" has them as three arguments, "three_addresses" makes a message for each
+    of them, and "all" is one message with an array for every LED.
+
+    keepalive_interval: seconds after which an unchanged frame is sent again, so that a
+    receiver that missed a packet catches up, and one that is gone is found. None never
+    repeats a frame.
     """
 
     _protocol = "osc"
 
     def __init__(
         self,
-        *,
-        destination: str | IPv4Address | IPv6Address,
+        host: Host,
         pixel_count: int,
-        path: str,
-        send_type: str,
-        port: int = 9000,
-        starting_addr: int = 0,
-        keepalive_interval: float | None = None,
-    ) -> None:
-        self._setup(
-            destination=destination,
-            pixel_count=pixel_count,
-            path=path,
-            send_type=send_type,
-            port=port,
-            starting_addr=starting_addr,
-            keepalive_interval=keepalive_interval,
-        )
-
-    def _setup(
-        self,
+        path: str = "/led/{address}",
         *,
-        destination: str | IPv4Address | IPv6Address,
-        pixel_count: int,
-        path: str,
-        send_type: str,
         port: int = 9000,
-        starting_addr: int = 0,
-        keepalive_interval: float | None = None,
-        mode: str = "socket",
-        backend: str = "batched",
-        batch_size: int = 64,
-        override_destination: SocketDestination | None = None,
+        arguments: Arguments = "one",
+        first_address: int = 0,
+        keepalive_interval: float | None = 1.0,
     ) -> None:
         _integer(pixel_count, "pixel_count", 1, 1_000_000)
-        if type(starting_addr) is not int or starting_addr < 0:
-            raise ValueError("starting_addr must be a nonnegative integer")
-        count = (
-            pixel_count * 3
-            if send_type == "Three_Addresses"
-            else 1
-            if send_type == "All_To_One"
-            else pixel_count
+        _choice(arguments, "arguments", Arguments)
+        _integer(first_address, "first_address", 0, 2**63 - 1)
+        messages = {"three_addresses": pixel_count * 3, "all": 1}.get(
+            arguments, pixel_count
         )
         paths = [
-            path.format(address=starting_addr + i).encode("utf-8") for i in range(count)
+            path.format(address=first_address + number).encode()
+            for number in range(messages)
         ]
-        self._initialize_stateful(
-            destination=destination,
-            port=port,
-            pixel_count=pixel_count,
-            mode_name=send_type,
-            paths=paths,
-            timeout=1,
-            minimise=True,
-            interval=keepalive_interval,
-            mode=mode,
-            backend=backend,
-            batch_size=batch_size,
-            override_destination=override_destination,
-        )
-
-    @classmethod
-    def _test_sender(
-        cls,
-        *,
-        destination: str | IPv4Address | IPv6Address,
-        pixel_count: int,
-        path: str,
-        send_type: str,
-        port: int = 9000,
-        starting_addr: int = 0,
-        keepalive_interval: float | None = None,
-        mode: str,
-        backend: str = "batched",
-        batch_size: int = 64,
-        override_destination: SocketDestination | None = None,
-    ) -> Self:
-        sender = cls.__new__(cls)
-        sender._setup(
-            destination=destination,
-            pixel_count=pixel_count,
-            path=path,
-            send_type=send_type,
-            port=port,
-            starting_addr=starting_addr,
-            keepalive_interval=keepalive_interval,
-            mode=mode,
-            backend=backend,
-            batch_size=batch_size,
-            override_destination=override_destination,
-        )
-        return sender
+        self._open(host, pixel_count, port, arguments, keepalive_interval, paths=paths)

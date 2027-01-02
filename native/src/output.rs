@@ -6,7 +6,7 @@
 //!
 //! - its constructor takes `destination.receiver(None)?` and gives it to `Output::open`;
 //! - its `send` copies the frame with the GIL (an `Input`, which outlives the lock, into
-//!   `encoders::Channels` or `Banks`), and then, in `py.detach`, converts it, fills the
+//!   `encoders::Channels` or `Banks`), and then, in `pace::work`, converts it, fills the
 //!   packets and calls `Output::send_frame`. `send_common` does that for `Input::common`;
 //! - `connect`, `service` and `close(blackout)` are what `Sender` in `_sender.py` calls.
 //!   `ddp.rs` has them all. `lock`, `Output::check_open`, `Output::connected`, `Output::close`,

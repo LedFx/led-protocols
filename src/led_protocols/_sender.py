@@ -13,7 +13,7 @@ import numpy as np
 
 from led_protocols import _native
 from led_protocols._destination import SocketDestination, socket_destination
-from led_protocols._validation import _choice, _color, _integer, _levels
+from led_protocols._validation import _choice, _integer, _levels
 from led_protocols.frames import Frame
 
 if sys.version_info >= (3, 12):
@@ -57,6 +57,12 @@ def _on_wire(wire: Wire) -> Generator[None]:
         yield
     finally:
         _wire.reset(before)
+
+
+def _light_colors(color_order: ColorOrder, white_mode: WhiteMode | None) -> None:
+    _choice(color_order, "color_order", ColorOrder)
+    if white_mode is not None:
+        _choice(white_mode, "white_mode", WhiteMode)
 
 
 class _Engine(Protocol):
@@ -202,9 +208,7 @@ class _PacketSender(Sender):
         color_order: ColorOrder = "RGB",
         white_mode: WhiteMode | None = None,
     ) -> None:
-        _choice(color_order, "color_order", ColorOrder)
-        if white_mode is not None:
-            _choice(white_mode, "white_mode", WhiteMode)
+        _light_colors(color_order, white_mode)
         _integer(pixel_count, "pixel_count", 1, most)
         _integer(port, "port", 1, 65535)
         self._host = host
@@ -236,80 +240,60 @@ class _PacketSender(Sender):
         return True
 
 
-class _StatefulSender:
-    _protocol: ClassVar[str]
+class _StatefulSender(Sender):
+    """UDP realtime and OSC: they know the last frame, and can leave out its repeat."""
 
-    def send(self, frame: Frame, now: float | None = None) -> bool:
-        """Send one frame, unless it is suppressed as unchanged.
+    _engine: _native.StatefulEngine
+    _protocol: ClassVar[Literal["realtime", "osc"]]
+    _channels: int
 
-        Returns True when something was sent, also if that was only the repeat of an
-        unchanged frame, and False when the frame was suppressed. now is the time in
-        seconds, by default that of time.monotonic(). Callers that give it must use one
-        clock for all frames.
-
-        Raises ConnectionRefusedError when the receiver's port is closed, and
-        OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
-        cannot be reached. The frame is then not, or not completely, sent. The OS
-        may notice only on a later send, so one that succeeds does not prove that the
-        receiver is there, and the first after it is back can still raise.
-        """
-        sent = self._engine.send_common(frame, now)
-        if sent is None:
-            from led_protocols.original import original
-
-            normalized, kind = original(frame, self.channel_count)
-            sent = self._engine.send(normalized, kind, now)
-        return sent
-
-    def close(self) -> None:
-        self._engine.close()
-
-    @property
-    def closed(self) -> bool:
-        return self._engine.closed
-
-    def _initialize_stateful(
+    def _open(
         self,
-        *,
-        destination: str | IPv4Address | IPv6Address,
-        port: int,
+        host: Host,
         pixel_count: int,
-        mode_name: str,
-        paths: list[bytes],
-        timeout: int,
-        minimise: bool,
-        interval: float | None,
-        mode: str,
-        backend: str,
-        batch_size: int,
-        override_destination: SocketDestination | None,
-        rgb_order: str = "RGB",
-        white_mode: str = "None",
+        port: int,
+        kind: str,
+        keepalive_interval: float | None,
+        *,
+        paths: list[bytes] | None = None,
+        timeout: int = 1,
+        skip_unchanged: bool = True,
+        color_order: ColorOrder = "RGB",
+        white_mode: WhiteMode | None = None,
     ) -> None:
-        _integer(
-            pixel_count,
-            "pixel_count",
-            1,
-            1_000_000 if self._protocol == "osc" else 65536,
-        )
         _integer(port, "port", 1, 65535)
-        _integer(timeout, "timeout", 1, 255)
-        _color(rgb_order, white_mode)
-        self.channel_count = pixel_count * 3
-        address = socket_destination(destination, port)
+        self._host = host
+        self.pixel_count = pixel_count
+        self.service_interval = keepalive_interval
+        self._channels = 4 if white_mode == "given" else 3
+        wire = _wire.get()
         self._engine = _native.StatefulEngine(
             self._protocol,
             pixel_count,
-            address,
-            mode_name,
-            paths,
+            socket_destination(host, port),
+            kind,
+            paths or [],
             timeout,
-            minimise,
-            interval,
-            mode,
-            backend,
-            batch_size,
-            override_destination,
-            rgb_order,
+            skip_unchanged,
+            keepalive_interval,
+            wire.mode,
+            wire.backend,
+            wire.batch_size,
+            wire.receiver,
+            color_order,
             white_mode,
+            wire.clock,
         )
+
+    def send(self, frame: Frame) -> bool:
+        """Send one frame. False if it was left out as unchanged. See Sender.send().
+
+        Frames are compared by their original levels, also those of different dtypes.
+        After an error the same frame counts as new.
+        """
+        sent = self._engine.send_common(frame)
+        if sent is None:
+            sent = self._engine.send(
+                _whole_frame(frame, self.pixel_count, self._channels, rows=True)
+            )
+        return sent

@@ -5,7 +5,10 @@ use crate::color::{Color, White};
 use crate::destination::SocketDestination;
 use crate::input::Input;
 use crate::output::{Output, lock};
-use crate::transport::{DatagramTransport, FRAME_TIMEOUT, Transport, TransportInfo, send_error};
+use crate::pace::{self, Sends};
+use crate::transport::{
+    DatagramTransport, FRAME_TIMEOUT, LetGo, Transport, TransportInfo, send_error,
+};
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::{
     io,
@@ -107,6 +110,12 @@ impl<T: DatagramTransport> State<T> {
     }
 }
 
+impl Sends for State<Transport> {
+    fn keep_gil(&mut self, let_go: Option<LetGo>) {
+        self.output.transport.keep_gil(let_go);
+    }
+}
+
 #[pyclass]
 pub struct PacketEngine {
     inner: Mutex<State<Transport>>,
@@ -121,7 +130,7 @@ impl PacketEngine {
             s.output.check_open()?;
             let kind = s.banks.snapshot_input(py, &input)?;
             let s = &mut *s;
-            py.detach(|| s.send(kind))
+            pace::work(py, s, self.channels, |s| s.send(kind))
         };
         drop(input);
         result.map_err(send_error)
@@ -200,7 +209,7 @@ impl PacketEngine {
     }
     fn service(&self, py: Python<'_>) -> PyResult<bool> {
         let s = &mut *lock(py, &self.inner)?;
-        py.detach(|| s.service()).map_err(send_error)
+        pace::work(py, s, self.channels, |s| s.service()).map_err(send_error)
     }
     fn close(&self, py: Python<'_>, blackout: bool) -> PyResult<()> {
         let s = &mut *lock(py, &self.inner)?;

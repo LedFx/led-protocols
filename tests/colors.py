@@ -7,6 +7,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from led_protocols._sender import ColorOrder, Sender, WhiteMode, Wire, _on_wire
+from led_protocols.frames import Frame
 
 ORDERS: tuple[ColorOrder, ...] = get_args(ColorOrder)
 WHITES = ("None", "Zero", "Brighter", "Accurate")
@@ -50,6 +51,15 @@ def frame_of(pixels: int, dtype: str, first: int = 0) -> NDArray[np.generic]:
     return levels.astype(dtype)
 
 
+class Clock:
+    """The time of a test, in seconds."""
+
+    now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
 class Engine(Protocol):
     def captures(self) -> list[tuple[bytes, str]]: ...
 
@@ -64,10 +74,20 @@ class Captures(Protocol):
 S = TypeVar("S", bound=Sender)
 
 
+# The time of the senders that captured() makes.
+CLOCK = Clock()
+
+
 def captured(make: Callable[[], S], wire: Wire | None = None) -> S:
     """A sender that keeps its datagrams, or does with them what the wire says."""
-    with _on_wire(wire or Wire(mode="capture")):
+    with _on_wire(wire or Wire(mode="capture", clock=CLOCK)):
         return make()
+
+
+def send_at(sender: Sender, frame: Frame, now: float) -> bool:
+    """Send with a sender of captured(), at a time in seconds."""
+    CLOCK.now = now
+    return sender.send(frame)
 
 
 def sent(sender: Captures | Sender) -> list[bytes]:

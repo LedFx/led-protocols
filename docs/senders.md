@@ -9,9 +9,9 @@ with DDPSender("192.0.2.10", 100) as light:
 
 So far this holds for [`DDPSender`](protocols/ddp.md), [`HueSender`](protocols/hue.md),
 [`LifxSender`](protocols/lifx.md), [`NanoleafSender`](protocols/nanoleaf.md),
-[`OPCSender`](protocols/opc.md),
-[`TwinklySender`](protocols/twinkly.md), [`WizSender`](protocols/wiz.md) and
-[`YeelightSender`](protocols/yeelight.md).
+[`OPCSender`](protocols/opc.md), [`OSCSender`](protocols/osc.md),
+[`TwinklySender`](protocols/twinkly.md), [`UDPRealtimeSender`](protocols/udp_realtime.md),
+[`WizSender`](protocols/wiz.md) and [`YeelightSender`](protocols/yeelight.md).
 The pages of the other protocols say how those work.
 
 The light's address comes first, a host name, an IPv4 address or an `IPv4Address`, and then the
@@ -31,7 +31,7 @@ Some lights need more, or something else:
 
 | | |
 | --- | --- |
-| `send(frame)` | Sends a [frame](frames.md). Gives `True` if something went out. |
+| `send(frame)` | Sends a [frame](frames.md). Gives `True` if something went out, and `False` if the sender left the frame out, as unchanged or as too early. |
 | `connect(timeout=5.0)` | Opens the way to the light. `with` does it, and so does the first `send`, but [not for Hue and Yeelight](#lights-with-a-session). |
 | `service()` | Sends the last frame again if that is due, or the newest one that had to be dropped. See below. |
 | `service_interval` | How often to call `service()` at least, in seconds, or `None` if never. |

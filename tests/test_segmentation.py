@@ -93,28 +93,15 @@ def ddp(leds: int, way: Way) -> DDPSender:
 
 
 def realtime(leds: int, way: Way) -> UDPRealtimeSender:
-    return UDPRealtimeSender._test_sender(
-        destination=way.host,
-        port=way.port,
-        pixel_count=leds,
-        packet_type="DNRGB",
-        timeout=1,
-        minimise_traffic=False,
-        mode=way.mode,
-        backend=way.backend,
-    )
+    wire = Wire(mode=way.mode, backend=way.backend)
+    return captured(lambda: UDPRealtimeSender(way.host, leds, port=way.port), wire)
 
 
 def osc(leds: int, way: Way) -> OSCSender:
     """The path, and so the size of a message, grows with the number of its LED."""
-    return OSCSender._test_sender(
-        destination=way.host,
-        port=way.port,
-        pixel_count=leds,
-        path="/led/{address}",
-        send_type="Three_Arguments",
-        mode=way.mode,
-        backend=way.backend,
+    wire = Wire(mode=way.mode, backend=way.backend)
+    return captured(
+        lambda: OSCSender(way.host, leds, port=way.port, arguments="three"), wire
     )
 
 

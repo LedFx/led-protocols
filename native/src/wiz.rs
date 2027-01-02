@@ -6,7 +6,8 @@ use crate::{
     encoders::{Channels, SendError, push_base64},
     input::Input,
     output::{Output, lock},
-    transport::{DatagramTransport, Transport, os_error},
+    pace::{self, Sends},
+    transport::{DatagramTransport, LetGo, Transport, os_error},
 };
 use pyo3::{exceptions::PyValueError, prelude::*};
 use ring::hmac;
@@ -274,6 +275,12 @@ fn unix_time() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
+impl Sends for State<Transport> {
+    fn keep_gil(&mut self, let_go: Option<LetGo>) {
+        self.output.transport.keep_gil(let_go);
+    }
+}
+
 #[pyclass]
 pub struct WizEngine {
     inner: Mutex<State<Transport>>,
@@ -286,7 +293,9 @@ impl WizEngine {
             state.output.check_open()?;
             state.channels.snapshot(py, &input, kind, self.channels)?;
             let state = &mut *state;
-            py.detach(|| state.send(state.clock.at(Instant::now()), unix_time()))
+            pace::work(py, state, self.channels, |state| {
+                state.send(state.clock.at(Instant::now()), unix_time())
+            })
         };
         drop(input);
         Ok(result?)
@@ -357,8 +366,10 @@ impl WizEngine {
     }
     fn service(&self, py: Python<'_>) -> PyResult<bool> {
         let state = &mut *lock(py, &self.inner)?;
-        py.detach(|| state.service(state.clock.at(Instant::now()), unix_time()))
-            .map_err(os_error)
+        pace::work(py, state, self.channels, |state| {
+            state.service(state.clock.at(Instant::now()), unix_time())
+        })
+        .map_err(os_error)
     }
     fn close(&self, py: Python<'_>, blackout: bool) -> PyResult<()> {
         let state = &mut *lock(py, &self.inner)?;

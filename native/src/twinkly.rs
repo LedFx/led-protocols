@@ -5,7 +5,8 @@ use crate::{
     encoders::{Channels, SendError},
     input::Input,
     output::{Output, lock},
-    transport::{DatagramTransport, FRAME_TIMEOUT, Transport, os_error},
+    pace::{self, Sends},
+    transport::{DatagramTransport, FRAME_TIMEOUT, LetGo, Transport, os_error},
 };
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::{
@@ -200,6 +201,12 @@ impl<T: DatagramTransport> State<T> {
     }
 }
 
+impl Sends for State<Transport> {
+    fn keep_gil(&mut self, let_go: Option<LetGo>) {
+        self.output.transport.keep_gil(let_go);
+    }
+}
+
 #[pyclass]
 pub struct TwinklyEngine {
     inner: Mutex<State<Transport>>,
@@ -214,7 +221,7 @@ impl TwinklyEngine {
             state.output.check_open()?;
             state.channels.snapshot(py, &input, kind, self.channels)?;
             let state = &mut *state;
-            py.detach(|| state.send())
+            pace::work(py, state, self.channels, |state| state.send())
         };
         drop(input);
         Ok(result?)
@@ -281,7 +288,7 @@ impl TwinklyEngine {
     }
     fn service(&self, py: Python<'_>) -> PyResult<bool> {
         let state = &mut *lock(py, &self.inner)?;
-        py.detach(|| state.service()).map_err(os_error)
+        pace::work(py, state, self.channels, |state| state.service()).map_err(os_error)
     }
     fn close(&self, py: Python<'_>, blackout: bool) -> PyResult<()> {
         let state = &mut *lock(py, &self.inner)?;

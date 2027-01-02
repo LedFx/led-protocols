@@ -57,6 +57,8 @@ from led_protocols import DDPSender
 from led_protocols._sender import Wire, _on_wire
 
 receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+# Some systems have a default that holds less than the largest frame here.
+receiver.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
 receiver.bind(("127.0.0.1", 0))
 receiver.settimeout(2)
 port = receiver.getsockname()[1]
@@ -116,20 +118,14 @@ senders = {
     "e131": E131Sender.unicast(
         ChannelLayout(1024), "10.9.0.2", source_name="test", port=4048
     ),
-    "realtime": UDPRealtimeSender(
-        destination="10.9.0.2", port=4048, pixel_count=10, packet_type="DRGB",
-        timeout=2, minimise_traffic=False,
-    ),
+    "realtime": UDPRealtimeSender("10.9.0.2", 10, port=4048, skip_unchanged=False),
 }
 
 def send(name, value):
     sender = senders[name]
     leds = {"ddp": 10, "ddp, seven datagrams": 3000, "realtime": 10}
     frame = bytes([value]) * (1024 if name == "e131" else 3 * leds[name])
-    if name == "realtime":
-        sender.send(frame, time.monotonic())
-    else:
-        sender.send(frame)
+    sender.send(frame)
 
 def tell_host():
     host.stdin.write("\\n")
@@ -176,6 +172,32 @@ print(json.dumps({"errors": errors, "received": received}))
     once = {name: [errno.EHOSTUNREACH] for name in names}
     assert result["errors"] == [silent, once, once, once, silent]
     assert result["received"] == "received\n"
+
+
+@pytest.mark.parametrize("leds", [170, 3000, 50000])
+def test_an_absent_host_makes_no_send_wait(leds: int) -> None:
+    """Its packets wait for ARP in the send buffer, which must not become full of them."""
+    result = run_in_network_namespace(
+        _LAN
+        + f"""
+sender = DDPSender("10.9.0.2", {leds})
+errors, longest = [], 0.0
+for _ in range(120):
+    start = time.monotonic()
+    try:
+        sender.send(bytes(3 * sender.pixel_count))
+    except OSError as error:
+        errors.append(error.errno)
+    longest = max(longest, time.monotonic() - start)
+    time.sleep(0.01)
+host.kill()
+print(json.dumps({{"errors": errors, "longest": longest}}))
+"""
+    )
+    assert result["errors"] == []
+    # A send that finds no room waits for 200 ms.
+    longest = result["longest"]
+    assert isinstance(longest, float) and longest < 0.19
 
 
 @pytest.mark.parametrize("backend", ["portable", "batched", "segmented"])
@@ -317,6 +339,7 @@ source_port = receiver.recvfrom(2048)[1][1]
 # still sees them all.
 receiver.close()
 wire = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_UDP)
+wire.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
 stop = threading.Event()
 
 def flood():

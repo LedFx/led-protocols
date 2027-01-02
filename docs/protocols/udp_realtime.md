@@ -5,27 +5,22 @@
 ```python
 from led_protocols import UDPRealtimeSender
 
-sender = UDPRealtimeSender(
-    destination="192.0.2.10",
-    pixel_count=100,
-    packet_type="DRGB",
-    timeout=2,
-    minimise_traffic=True,
-)
-sender.send(bytes(300))  # red, green and blue for each of the 100 LEDs
-sender.close()
+with UDPRealtimeSender("192.0.2.10", 100) as light:
+    light.send(bytes(300))  # red, green and blue for each of the 100 LEDs
 ```
+
+It is used [like every sender](../senders.md).
 
 | Argument | Default | |
 | --- | --- | --- |
-| `destination` | | The light: a host name, an IPv4 address or an `IPv4Address`. |
-| `port` | 21324 | |
+| `host` | | The light: a host name, an IPv4 address or an `IPv4Address`. |
 | `pixel_count` | | LEDs in a frame, 1 to 65,536. |
-| `packet_type` | | See below. |
-| `timeout` | | 1 to 255 seconds. WLED goes back to its own effect when it gets no packet for that long. |
-| `minimise_traffic` | | Whether to leave out a frame that is equal to the last one. |
+| `port` | 21324 | |
+| `packet_type` | `"DNRGB"` | See below. |
+| `timeout` | 2 | 1 to 255 seconds. WLED goes back to its own effect when it gets no packet for that long. With 255 it never does. |
+| `skip_unchanged` | `True` | Whether to leave out a frame that is equal to the last one. |
 | `keepalive_interval` | half of `timeout` | After how many seconds an equal frame is sent again. For `RGB (HyperHDR)` the default is at most 1.5, as HyperHDR goes back to its own picture after 3 seconds without a packet. |
-| `rgb_order`, `white_mode` | `"RGB"`, `"None"` | See [color order and white](../colors.md). |
+| `color_order`, `white_mode` | `"RGB"`, `None` | See [color order and white](../colors.md). |
 
 | `packet_type` | Most LEDs | What a packet has |
 | --- | --- | --- |
@@ -45,30 +40,36 @@ WLED is what receives them. WLED takes these packets on its Hyperion port, 19446
 
 ## Color and white
 
-`rgb_order` counts for all packet types. Only `DRGBW` has room for white. Every other
+`color_order` counts for all packet types. Only `DRGBW` has room for white. Every other
 packet, also the one that `DRGBW` falls back to for more LEDs, has the whole color in red,
 green and blue. Without a `white_mode` the white in `DRGBW` is 0.
+
+With `white_mode="given"` a frame has four values for each LED: red, green, blue and white. Only
+`DRGBW` with at most 364 LEDs takes it, anything else raises `ValueError`.
 
 Levels outside 0 to 255 [are clamped](../frames.md#what-becomes-of-a-level).
 
 ## Frames that don't change
 
-With `minimise_traffic` a frame equal to the last one is left out until more than
+With `skip_unchanged` a frame equal to the last one is left out until
 `keepalive_interval` seconds have passed. Then it is sent again with every LED, all its
 packets together, so that a light that lost a packet or restarted catches up. That also
 holds for `WARLS`, and for `adaptive_smallest`, which uses `DRGB` for it.
 
-Without `minimise_traffic` every frame is sent. With `WARLS` and `adaptive_smallest` a packet
+Without `skip_unchanged` every frame is sent. With `WARLS` and `adaptive_smallest` a packet
 for an unchanged frame can then be without LEDs: it only keeps the light in realtime mode.
 
 `send` returns `True` when something was sent, also if that was only a repeat, and `False`
-when the frame was left out as unchanged. Its second argument, `now`, is the time in seconds
-and defaults to `time.monotonic()`. If you give it, use one clock for all frames.
+when the frame was left out as unchanged.
+
+If your program has no new frame, call [`service()`](../senders.md#a-picture-that-stands-still)
+every `service_interval` seconds, which is `keepalive_interval`. It sends what an equal frame would
+send.
 
 The first frame is always sent. After a `send` that failed, the same frame counts as new.
 Frames are compared by their original values, before they become bytes, and `WARLS` finds
 the changed LEDs in the same way. Equal numbers of different types are equal, and so are 0.0
 and -0.0.
 
-A frame has 200 ms to go out. After that `send` raises [`OSError`](../errors.md). `close`
-sends nothing, and WLED shows the last frame until the timeout is over.
+A frame has 200 ms to go out. After that `send` raises [`OSError`](../errors.md). After `close`
+WLED shows the last frame until the timeout is over.

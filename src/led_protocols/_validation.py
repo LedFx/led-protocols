@@ -91,12 +91,21 @@ def _yeelight_method(method: str) -> str:
     return method
 
 
+def _converted(frame: NDArray[np.generic], dtype: str) -> NDArray[np.generic]:
+    """A copy in C order, whose type has the letter by which the engines know it.
+
+    np.ascontiguousarray can keep the letter of a type that is equal: for a long double
+    that is "g", also where it has the 8 bytes of float64, as on Windows and 32 bit ARM.
+    """
+    return frame.astype(dtype, order="C")
+
+
 def _clamped(levels: NDArray[np.generic]) -> NDArray[np.uint8]:
     """Levels of any type as bytes: cut off, and clamped to 0 to 255."""
     numeric = cast(NDArray[np.number | np.bool_], levels)
     if np.isnan(numeric).any():
         raise ValueError("a level is NaN")
-    return np.ascontiguousarray(np.clip(numeric, 0, 255), dtype=np.uint8)
+    return cast(NDArray[np.uint8], _converted(np.clip(numeric, 0, 255), "B"))
 
 
 def _levels(frame: NDArray[np.generic]) -> tuple[NDArray[np.generic], int]:
@@ -112,7 +121,7 @@ def _levels(frame: NDArray[np.generic]) -> tuple[NDArray[np.generic], int]:
         return np.require(frame, requirements=["C", "A"]), "Bfd".index(dtype.char)
     if dtype.kind == "f":
         with np.errstate(over="ignore"):
-            wide = np.ascontiguousarray(frame, dtype=np.float64)
+            wide = _converted(frame, "d")
         if dtype.char != "g" or np.array_equal(wide, frame):
             return wide, 2
     return _clamped(frame), 0

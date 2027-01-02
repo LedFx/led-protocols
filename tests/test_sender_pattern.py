@@ -5,6 +5,7 @@ import functools
 import inspect
 import itertools
 import socket
+import struct
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -12,7 +13,7 @@ from collections.abc import Callable, Iterator
 import numpy as np
 import pytest
 from busy_engine import SECONDS, assert_waits_without_the_gil
-from colors import sent
+from colors import Clock, sent
 from reference.lifx.simulator import LifxLight
 from reference.light import Light
 from reference.nanoleaf.simulator import NanoleafPanels
@@ -24,8 +25,10 @@ from led_protocols import (
     LifxSender,
     NanoleafSender,
     OPCSender,
+    OSCSender,
     Sender,
     TwinklySender,
+    UDPRealtimeSender,
     WizSender,
 )
 from led_protocols._sender import Host, Wire, _on_wire
@@ -39,11 +42,17 @@ SENDERS: dict[str, Callable[[Host], Sender]] = {
     "LifxSender": lambda host: LifxSender(host, LEDS, serial=SERIAL),
     "NanoleafSender": lambda host: NanoleafSender(host, tuple(range(LEDS))),
     "OPCSender": lambda host: OPCSender(host, LEDS),
+    "OSCSender": lambda host: OSCSender(host, LEDS, arguments="all"),
     "TwinklySender": lambda host: TwinklySender(host, LEDS, token=bytes(8)),
+    "UDPRealtimeSender": lambda host: UDPRealtimeSender(host, LEDS),
     "WizSender": lambda host: WizSender(host, run_widths=(1,) * LEDS),
 }
-# What comes before the settings, where that isn't the host and the number of LEDs.
-POSITIONAL = {"NanoleafSender": ["host", "panel_ids"], "WizSender": ["host"]}
+# What may be given by position, where that isn't the host and the number of LEDs.
+POSITIONAL = {
+    "NanoleafSender": ["host", "panel_ids"],
+    "OSCSender": ["host", "pixel_count", "path"],
+    "WizSender": ["host"],
+}
 # The settings for which no value is right for everybody.
 NEEDED: dict[str, dict[str, object]] = {
     "LifxSender": {"serial": SERIAL},
@@ -61,13 +70,6 @@ LIGHTS: dict[str, Callable[[], Light | LifxLight]] = {
 }
 FRAME = bytes(range(1, LEDS * 3 + 1))
 DARK = bytes(LEDS * 3)
-
-
-class Clock:
-    now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
 
 
 @pytest.fixture(params=SENDERS)
@@ -103,6 +105,12 @@ def gone(name: str, clock: Clock) -> Iterator[Sender]:
 
 def pictures(sender: Sender) -> list[bytes]:
     """The levels in each datagram: here they fit in one."""
+    if isinstance(sender, OSCSender):
+        floats = struct.Struct(f">{len(DARK)}f")
+        return [
+            bytes(round(level * 255) for level in floats.unpack(packet[-floats.size :]))
+            for packet in sent(sender)
+        ]
     make = LIGHTS.get(type(sender).__name__)
     if make is None:
         return [packet[-len(DARK) :] for packet in sent(sender)]
@@ -310,8 +318,8 @@ def test_repr_names_the_light(name: str, light: Sender) -> None:
 def test_all_but_the_light_is_named_and_has_a_default(name: str, light: Sender) -> None:
     parameters = inspect.signature(type(light)).parameters.values()
     named = [p for p in parameters if p.kind is p.KEYWORD_ONLY]
-    others = [p.name for p in parameters if p.kind is not p.KEYWORD_ONLY]
-    assert others == POSITIONAL.get(name, ["host", "pixel_count"])
+    others = [p for p in parameters if p.kind is not p.KEYWORD_ONLY]
+    assert [p.name for p in others] == POSITIONAL.get(name, ["host", "pixel_count"])
     needed = {p.name for p in named if p.default is p.empty}
     assert needed == NEEDED.get(name, {}).keys()
 
@@ -343,7 +351,7 @@ def test_a_call_from_before_0_13_says_that_the_host_comes_first(
 
 
 def test_a_setting_outside_its_range_is_refused(name: str) -> None:
-    if name in POSITIONAL:
+    if "pixel_count" not in POSITIONAL.get(name, ["pixel_count"]):
         pytest.skip("its own tests have its settings")
     make: Callable[..., Sender] = functools.partial(
         getattr(led_protocols, name), **NEEDED.get(name, {})

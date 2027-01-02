@@ -6,7 +6,8 @@ use crate::{
     encoders::{Channels, SendError},
     input::Input,
     output::{Output, lock},
-    transport::{DatagramTransport, Transport, os_error},
+    pace::{self, Sends},
+    transport::{DatagramTransport, LetGo, Transport, os_error},
 };
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
@@ -420,6 +421,12 @@ fn find_token(answer: &[u8]) -> Option<Token> {
     (rest.starts_with(b"\"") && token.iter().all(u8::is_ascii_hexdigit)).then_some(*token)
 }
 
+impl Sends for Engine {
+    fn keep_gil(&mut self, let_go: Option<LetGo>) {
+        self.state.output.transport.keep_gil(let_go);
+    }
+}
+
 #[pyclass]
 pub struct YeelightEngine {
     inner: Mutex<Engine>,
@@ -442,7 +449,7 @@ impl YeelightEngine {
                 return Err(PyRuntimeError::new_err("call connect() first"));
             }
             engine.state.channels.snapshot(py, &input, kind, 3)?;
-            py.detach(|| engine.state.send(engine.now()))
+            pace::work(py, engine, 3, |engine| engine.state.send(engine.now()))
         };
         drop(input);
         Ok(result?)
@@ -492,8 +499,7 @@ impl YeelightEngine {
     }
     fn service(&self, py: Python<'_>) -> PyResult<bool> {
         let engine = &mut *lock(py, &self.inner)?;
-        py.detach(|| engine.state.service(engine.now()))
-            .map_err(os_error)
+        pace::work(py, engine, 3, |engine| engine.state.service(engine.now())).map_err(os_error)
     }
     /// What `receive` does with a datagram, for a transport that has none.
     fn _test_answer(&self, py: Python<'_>, answer: &[u8]) -> PyResult<()> {
@@ -509,7 +515,10 @@ impl YeelightEngine {
     #[getter]
     fn connected(&self, py: Python<'_>) -> PyResult<bool> {
         let engine = &mut *lock(py, &self.inner)?;
-        Ok(py.detach(|| engine.state.connected(engine.now())))
+        // It never waits for an answer.
+        Ok(pace::work(py, engine, 3, |engine| {
+            engine.state.connected(engine.now())
+        }))
     }
     #[getter]
     fn closed(&self, py: Python<'_>) -> PyResult<bool> {
