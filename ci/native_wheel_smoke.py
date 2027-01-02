@@ -160,7 +160,7 @@ def concurrency() -> None:
         def worker(index: int, closing: bool = False) -> None:
             try:
                 barrier.wait()
-                for _ in range(64):
+                for step in range(64):
                     try:
                         if index == 4:
                             if closing:
@@ -168,7 +168,8 @@ def concurrency() -> None:
                             else:
                                 engine.service()
                         else:
-                            part.send(bytes([index + 1] * 3))
+                            # The same picture would go out three times only.
+                            part.send(bytes([index + 1, step, index + 1]))
                     except RuntimeError:
                         if not closing or not engine.closed:
                             raise
@@ -194,10 +195,9 @@ def concurrency() -> None:
         data = [packet for packet in packets if len(packet) == 638]
         assert len(data) == 256
         assert [packet[111] for packet in data] == list(range(256))
-        assert all(
-            packet[126:129] in [bytes([value] * 3) for value in range(1, 5)]
-            for packet in data
-        )
+        assert sorted(packet[126:129] for packet in data) == [
+            bytes([value, step, value]) for value in range(1, 5) for step in range(64)
+        ]
         assert len([packet for packet in packets if len(packet) == 49]) == 256
         run(True)
         assert engine.closed
