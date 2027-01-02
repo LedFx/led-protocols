@@ -6,7 +6,7 @@ mod io;
 #[path = "../../src/hue/session.rs"]
 mod session;
 
-use config::{Cancellation, HueConfig, HueError};
+use config::{Cancellation, HueConfig, HueError, Limit};
 use io::Client;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
@@ -57,7 +57,7 @@ fn run() -> Result<(), HueError> {
         .checked_add(budget)
         .ok_or(HueError::Configuration("invalid probe argument"))?;
     let mut client = Client::connect(&config, &cancel, deadline)?;
-    client.send(&payload, deadline, &cancel)
+    client.send(&payload, &mut Limit::at(deadline), &cancel)
 }
 
 fn main() {

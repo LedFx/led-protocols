@@ -13,7 +13,7 @@ use crate::{
     test_gate,
     transport::os_error,
 };
-use config::{Cancellation, HueConfig, HueError};
+use config::{Cancellation, HueConfig, HueError, Limit};
 use io::Client;
 use pyo3::{
     exceptions::{PyConnectionError, PyRuntimeError, PyTimeoutError, PyValueError},
@@ -141,10 +141,10 @@ impl Inner {
         self.config = None;
     }
 
-    fn transmit(&mut self, deadline: Instant, cancel: &Cancellation) -> Result<(), HueError> {
+    fn transmit(&mut self, limit: &mut Limit, cancel: &Cancellation) -> Result<(), HueError> {
         let client = self.client.as_mut().ok_or(HueError::Lost)?;
         for message in &self.newest {
-            client.send(message, deadline, cancel)?;
+            client.send(message, limit, cancel)?;
         }
         self.sent_at = Some(self.clock.at(Instant::now()));
         Ok(())
@@ -282,20 +282,22 @@ impl HueEngine {
     }
 
     /// Wait for a call of another thread. That it takes too long says nothing about the
-    /// session.
-    fn lock(&self, deadline: Instant, closing: bool) -> Result<MutexGuard<'_, Inner>, HueError> {
+    /// session. Without another thread the limit isn't looked at.
+    fn lock(&self, limit: &mut Limit, closing: bool) -> Result<MutexGuard<'_, Inner>, HueError> {
         loop {
             if !closing && self.cancel.cancelled() {
                 return Err(HueError::Closed);
-            }
-            if Instant::now() >= deadline {
-                return Err(HueError::Timeout);
             }
             match self.inner.try_lock() {
                 Ok(guard) => return Ok(guard),
                 Err(TryLockError::Poisoned(_)) => return Err(HueError::Closed),
                 Err(TryLockError::WouldBlock) => {
-                    let until = (Instant::now() + POLL).min(deadline);
+                    let deadline = limit.end();
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Err(HueError::Timeout);
+                    }
+                    let until = (now + POLL).min(deadline);
                     if closing {
                         std::thread::sleep(until.saturating_duration_since(Instant::now()));
                     } else {
@@ -318,7 +320,7 @@ impl HueEngine {
 
     fn connect_before(&self, deadline: Instant) -> Result<(), HueError> {
         self.with_cleanup(|| {
-            let inner = &mut *self.lock(deadline, false)?;
+            let inner = &mut *self.lock(&mut Limit::at(deadline), false)?;
             if self.state() == CONNECTED {
                 return Ok(());
             }
@@ -332,21 +334,22 @@ impl HueEngine {
         })
     }
 
-    fn send_before(&self, messages: Vec<Vec<u8>>, deadline: Instant) -> Result<(), HueError> {
+    fn send_messages(&self, messages: Vec<Vec<u8>>) -> Result<(), HueError> {
         self.with_cleanup(|| {
-            let inner = &mut *self.lock(deadline, false)?;
+            let limit = &mut Limit::of_waiting(self.send_timeout);
+            let inner = &mut *self.lock(limit, false)?;
             if self.state() == NEW {
                 return Err(HueError::Unconnected);
             }
             inner.newest = messages;
-            let result = inner.transmit(deadline, &self.cancel);
+            let result = inner.transmit(limit, &self.cancel);
             self.finish(inner, result)
         })
     }
 
     /// Read what the bridge has sent, and send the newest frame again if that is due.
     /// While another thread uses the session there is nothing to do.
-    fn service_before(&self, deadline: Instant) -> Result<bool, HueError> {
+    fn service_now(&self) -> Result<bool, HueError> {
         self.with_cleanup(|| {
             let inner = &mut *match self.inner.try_lock() {
                 Ok(inner) => inner,
@@ -361,7 +364,8 @@ impl HueEngine {
                 if !inner.is_due() {
                     return Ok(false);
                 }
-                inner.transmit(deadline, &self.cancel).and(Ok(true))
+                let limit = &mut Limit::of_waiting(self.send_timeout);
+                inner.transmit(limit, &self.cancel).and(Ok(true))
             })();
             match self.finish(inner, result) {
                 Err(HueError::Closed) => Ok(false),
@@ -375,14 +379,15 @@ impl HueEngine {
     fn close_before(&self, deadline: Instant, blackout: bool) {
         self.with_cleanup(|| {
             self.end();
-            let Ok(mut inner) = self.lock(deadline, true) else {
+            let limit = &mut Limit::at(deadline);
+            let Ok(mut inner) = self.lock(limit, true) else {
                 self.abandoned.store(true, Ordering::SeqCst);
                 return;
             };
             if let Some(client) = &mut inner.client {
                 if blackout {
                     for dark in &self.layouts {
-                        let _ = client.send(&dark.template, deadline, &Cancellation::new());
+                        let _ = client.send(&dark.template, limit, &Cancellation::new());
                     }
                 }
                 let _ = client.close(deadline);
@@ -405,10 +410,8 @@ impl HueEngine {
     }
 
     fn send_input(&self, py: Python<'_>, input: Input, kind: u8) -> PyResult<()> {
-        let deadline = Self::deadline(self.send_timeout).map_err(error)?;
         let messages = self.messages(py, input, kind)?;
-        py.detach(|| self.send_before(messages, deadline))
-            .map_err(error)
+        py.detach(|| self.send_messages(messages)).map_err(error)
     }
 }
 
@@ -479,8 +482,7 @@ impl HueEngine {
     }
 
     fn service(&self, py: Python<'_>) -> PyResult<bool> {
-        let deadline = Self::deadline(self.send_timeout).map_err(error)?;
-        py.detach(|| self.service_before(deadline)).map_err(error)
+        py.detach(|| self.service_now()).map_err(error)
     }
 
     fn close(&self, py: Python<'_>, blackout: bool) -> PyResult<()> {
@@ -523,14 +525,12 @@ impl HueEngine {
         frame: &Bound<'_, PyAny>,
         gate: &test_gate::TestLockGate,
     ) -> PyResult<()> {
-        let deadline = Self::deadline(self.send_timeout).map_err(error)?;
         let input = Input::new(frame)?;
         let kind = input.kind().unwrap_or(2);
         let messages = self.messages(py, input, kind)?;
         py.detach(|| gate.shared.hold())
             .map_err(PyRuntimeError::new_err)?;
-        py.detach(|| self.send_before(messages, deadline))
-            .map_err(error)
+        py.detach(|| self.send_messages(messages)).map_err(error)
     }
 }
 #[cfg(test)]
@@ -731,7 +731,8 @@ mod binding_tests {
         let (result_tx, result_rx) = mpsc::channel();
         let worker = thread::spawn(move || {
             started_tx.send(()).unwrap();
-            let result = worker_engine.lock(Instant::now() + Duration::from_secs(5), false);
+            let limit = &mut Limit::of_waiting(Duration::from_secs(5));
+            let result = worker_engine.lock(limit, false);
             result_tx
                 .send(matches!(result, Err(HueError::Closed)))
                 .unwrap();
@@ -744,7 +745,7 @@ mod binding_tests {
         assert!(outcome.unwrap(), "lock waiter ignored cancellation");
         assert!(
             engine
-                .lock(Instant::now() + Duration::from_millis(200), true)
+                .lock(&mut Limit::of_waiting(Duration::ZERO), true)
                 .is_ok()
         );
     }
@@ -752,8 +753,12 @@ mod binding_tests {
     #[test]
     fn a_wait_that_was_too_long_ends_nothing() {
         let engine = engine(b"id");
-        let result = engine.send_before(vec![vec![0; 59]], Instant::now());
+        let held = engine.inner.lock().unwrap();
+        let started = Instant::now();
+        let result = engine.send_messages(vec![vec![0; 59]]);
         assert!(matches!(result, Err(HueError::Timeout)));
+        assert!(started.elapsed() >= engine.send_timeout);
+        drop(held);
         assert_eq!(holds_key(&engine), (true, NEW));
         assert!(!engine.cancel.cancelled());
     }
@@ -762,16 +767,12 @@ mod binding_tests {
     fn a_lost_session_leaves_the_key_and_the_newest_frame_for_the_next_one() {
         let engine = engine(b"id");
         engine.state.store(CONNECTED, Ordering::Release);
-        let deadline = Instant::now() + Duration::from_secs(1);
         for message in [vec![1; 59], vec![2; 59]] {
-            let result = engine.send_before(vec![message], deadline);
+            let result = engine.send_messages(vec![message]);
             assert!(matches!(result, Err(HueError::Lost)));
             assert_eq!(holds_key(&engine), (true, LOST));
         }
-        assert!(matches!(
-            engine.service_before(deadline),
-            Err(HueError::Lost)
-        ));
+        assert!(matches!(engine.service_now(), Err(HueError::Lost)));
         assert_eq!(engine.inner.lock().unwrap().newest, [[2; 59]]);
     }
 

@@ -374,11 +374,7 @@ def test_uppercase_uuid_is_preserved(oracle: StrictOracle) -> None:
 
 @pytest.mark.hue_oracle
 def test_snapshot_owns_mutable_frame_before_session_lock(oracle: StrictOracle) -> None:
-    # The send deadline starts before the worker parks on the gate, so the main
-    # thread's steps below count against it. The default 0.2 s ran out on
-    # free-threaded macOS runners; this test is about frame ownership, and a
-    # generous budget still fails a send that hangs.
-    sender = make_sender(oracle.port, send_timeout=5.0)
+    sender = make_sender(oracle.port)
     sender.connect()
     frame = bytearray(b"\1\2\3")
     gate = _native._TestLockGate()
@@ -546,22 +542,34 @@ def test_connected_connect_is_a_noop_even_when_engine_is_busy(
 
 
 @pytest.mark.hue_oracle
+def test_a_frame_is_sent_also_by_a_computer_that_stood_still(
+    oracle: StrictOracle,
+) -> None:
+    # The time is over as soon as anybody looks at it. But nothing had to wait.
+    sender = make_sender(oracle.port, send_timeout=1e-9)
+    sender.connect()
+    colors = [bytes([number] * 6) for number in range(20)]
+    for color in colors:
+        sender.send(color[:3])
+    sender.close()
+    received = messages(oracle.receive(59 * len(colors), 5))
+    assert [message[53:] for message in received] == colors
+
+
+@pytest.mark.hue_oracle
 def test_a_send_that_waited_too_long_leaves_the_session(oracle: StrictOracle) -> None:
     sender = make_sender(oracle.port, send_timeout=0.01)
     sender.connect()
     gate = _native._TestLockGate()
     with ThreadPoolExecutor(max_workers=1) as pool:
-        late = pool.submit(
-            sender._engine._test_send_after_snapshot, bytes([1, 2, 3]), gate
-        )
+        holder = pool.submit(sender._engine._test_hold_lock, gate)
         try:
-            # The time runs from before the gate.
             gate.wait_entered()
-            time.sleep(0.02)
+            with pytest.raises(TimeoutError):
+                sender.send(bytes([1, 2, 3]))
         finally:
             gate.release()
-        with pytest.raises(TimeoutError):
-            late.result(timeout=30)
+        holder.result(timeout=30)
     oracle.expect_no_plaintext(0.03)
     assert sender.connected
     sender.close(blackout=True)

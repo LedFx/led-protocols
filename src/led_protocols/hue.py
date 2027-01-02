@@ -87,8 +87,8 @@ class HueSender(Sender):
         """Send one frame. Always True: each frame goes out. See Sender.send().
 
         Raises RuntimeError before connect(). Raises ConnectionError when the session has
-        ended, and TimeoutError when send_timeout is over, which includes the wait for
-        another thread.
+        ended, and TimeoutError after a wait of send_timeout for another thread or for the
+        system. A frame that need not wait is sent, however long that takes.
         """
         if not self._engine.send_common(frame):
             self._engine.send(_whole_frame(frame, self.pixel_count, 3, rows=True))

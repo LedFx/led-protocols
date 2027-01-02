@@ -245,16 +245,50 @@ fn parser_error_is_fatal() {
     assert_disposed(&client, &observed);
 }
 
+/// Limits that are over when the first datagram is tried: as if the computer had stood still
+/// since the call began, or in the wait for another thread.
+fn over() -> [Limit; 2] {
+    [
+        Limit::of_waiting(Duration::ZERO),
+        Limit::at(Instant::now() - Duration::from_secs(1)),
+    ]
+}
+
 #[test]
-fn expired_send_disposes_before_io() {
-    let (io, observed) = fake();
-    let mut client = candidate(io);
-    assert!(matches!(
-        client.send(b"frame", Instant::now(), &Cancellation::new()),
-        Err(HueError::Timeout)
-    ));
-    assert_eq!(observed.lock().unwrap().sends, 0);
-    assert_disposed(&client, &observed);
+fn a_datagram_that_the_system_takes_has_all_the_time() {
+    for mut limit in over() {
+        let (io, observed) = fake();
+        let mut client = candidate(io);
+        client.enqueue(vec![7]).unwrap();
+        client.enqueue(vec![8]).unwrap();
+        client.flush(&mut limit, &Cancellation::new()).unwrap();
+        assert_eq!(observed.lock().unwrap().sent, vec![vec![7], vec![8]]);
+        assert!(client.session.is_some());
+    }
+}
+
+#[test]
+fn a_refused_datagram_ends_the_session_when_the_time_is_over() {
+    for (mut limit, waits) in over()
+        .into_iter()
+        .map(|limit| (limit, Duration::ZERO))
+        .chain([(
+            Limit::of_waiting(Duration::from_millis(30)),
+            Duration::from_millis(30),
+        )])
+    {
+        let (mut io, observed) = fake();
+        io.blocked = true;
+        let mut client = candidate(io);
+        client.enqueue(vec![7]).unwrap();
+        let started = Instant::now();
+        let result = client.flush(&mut limit, &Cancellation::new());
+        assert!(matches!(result, Err(HueError::Timeout)));
+        assert!(started.elapsed() >= waits);
+        assert!(observed.lock().unwrap().sends >= 1);
+        let _ = client.end_after(result);
+        assert_disposed(&client, &observed);
+    }
 }
 
 #[test]
@@ -511,7 +545,11 @@ fn a_send_that_close_interrupts_leaves_the_session_to_it() {
     let cancel = Cancellation::new();
     cancel.cancel();
     assert!(matches!(
-        client.send(b"frame", Instant::now() + Duration::from_secs(1), &cancel),
+        client.send(
+            b"frame",
+            &mut Limit::of_waiting(Duration::from_secs(1)),
+            &cancel
+        ),
         Err(HueError::Closed)
     ));
     assert_eq!(observed.lock().unwrap().sends, 0);
@@ -565,7 +603,7 @@ fn blocked_flush_drives_due_timer_with_original_deadline() {
     let (done_tx, done_rx) = mpsc::channel();
     thread::spawn(move || {
         let result = client.flush(
-            Instant::now() + Duration::from_millis(30),
+            &mut Limit::at(Instant::now() + Duration::from_millis(30)),
             &Cancellation::new(),
         );
         done_tx.send((result, client)).unwrap();

@@ -42,7 +42,7 @@ Only one program at a time can stream to an area.
 | `entertainment_id` | | The UUID of the area, as text of 36 characters. |
 | `port` | 2100 | |
 | `sequence` | 0 | The sequence number in every frame, 0 to 255. It stays the same. |
-| `send_timeout` | 0.2 | Seconds, more than 0. |
+| `send_timeout` | 0.2 | Seconds, more than 0. How long `send` and `service` may wait, see below. |
 | `close_timeout` | 0.2 | Seconds, more than 0. |
 
 A message to the bridge has at most 20 channels. An area with more gets several messages for each
@@ -56,7 +56,9 @@ Making a sender checks its arguments and opens no socket.
 
 - `connect(timeout=5.0)` blocks until the session stands. Run it in a worker thread if your program
   has an event loop. It does nothing if the session stands.
-- `send(frame)` sends one frame. `send_timeout` includes waiting for another thread.
+- `send(frame)` sends one frame, and tries that in any case. `send_timeout` counts from where it has to
+  wait: for another thread, or for the system, if that takes no more at the moment. So a computer
+  that stands still for a moment loses no frame by it.
 - `service()` reads what the bridge has sent, such as the end of the session, and sends the last frame
   again if none went out for 0.04 seconds, which is `service_interval`. It does nothing while another
   thread uses the sender.
