@@ -96,6 +96,13 @@ fn interrupted_would_block_and_readiness_deadline() {
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
 }
 #[test]
+fn what_goes_out_at_once_reads_no_clock() {
+    let deadline = Instant::now();
+    let read = || panic!("nothing was waited for");
+    let sent = drive_batch(3, 64, deadline, read, |_, end| Ok(end), |_| Ok(()));
+    assert_eq!(sent.unwrap(), 3);
+}
+#[test]
 fn impossible_short_udp_write_is_rejected() {
     assert_eq!(
         complete_datagram(2, 3).unwrap_err().kind(),

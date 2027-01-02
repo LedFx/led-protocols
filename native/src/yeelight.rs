@@ -4,10 +4,11 @@ use crate::{
     buffer::NumericPolicy,
     destination::SocketDestination,
     encoders::{Channels, SendError},
+    input::Input,
     output::{Output, lock},
     transport::{DatagramTransport, Transport},
 };
-use pyo3::{exceptions::PyValueError, prelude::*, types::PyMemoryView};
+use pyo3::{exceptions::PyValueError, prelude::*};
 use std::{
     io::{self, Write},
     sync::Mutex,
@@ -352,6 +353,19 @@ fn find_token(answer: &[u8]) -> Option<Token> {
 pub struct YeelightEngine {
     inner: Mutex<State<Transport>>,
 }
+impl YeelightEngine {
+    fn send_input(&self, py: Python<'_>, input: Input, kind: u8, now: f64) -> PyResult<bool> {
+        let result = {
+            let mut state = lock(py, &self.inner)?;
+            state.output.check_open()?;
+            state.channels.snapshot(py, &input, kind, 3)?;
+            let state = &mut *state;
+            py.detach(|| state.send(now))
+        };
+        drop(input);
+        Ok(result?)
+    }
+}
 #[pymethods]
 impl YeelightEngine {
     #[new]
@@ -364,17 +378,20 @@ impl YeelightEngine {
             inner: Mutex::new(State::new(method, output)),
         })
     }
-    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8, now: f64) -> PyResult<bool> {
-        let view = PyMemoryView::from(frame)?;
-        let result = {
-            let mut state = lock(py, &self.inner)?;
-            state.output.check_open()?;
-            state.channels.snapshot(py, &view, kind, 3)?;
-            let state = &mut *state;
-            py.detach(|| state.send(now))
+    /// Send a frame as `Input::common` takes it. None for another: nothing was done.
+    fn send_common(
+        &self,
+        py: Python<'_>,
+        frame: &Bound<'_, PyAny>,
+        now: f64,
+    ) -> PyResult<Option<bool>> {
+        let Some((input, kind)) = Input::common(frame, 3, Some(3)) else {
+            return Ok(None);
         };
-        drop(view);
-        Ok(result?)
+        self.send_input(py, input, kind, now).map(Some)
+    }
+    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8, now: f64) -> PyResult<bool> {
+        self.send_input(py, Input::new(frame)?, kind, now)
     }
     fn open_session(&self, py: Python<'_>) -> PyResult<()> {
         let state = &mut *lock(py, &self.inner)?;

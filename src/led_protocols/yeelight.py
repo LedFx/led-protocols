@@ -98,8 +98,12 @@ class YeelightSender:
         may notice only on a later send, so one that succeeds does not prove that the
         receiver is there, and the first after it is back can still raise.
         """
+        now = self._clock()
+        sent = self._engine.send_common(frame, now)
+        if sent is not None:
+            return sent
         normalized, kind, _ = _rgb(frame, 1, "clip")
-        return self._engine.send(normalized, kind, self._clock())
+        return self._engine.send(normalized, kind, now)
 
     @property
     def unanswered_keep_alives(self) -> int:

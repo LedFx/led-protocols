@@ -151,6 +151,9 @@ class WizSender:
         later send, so one that succeeds does not prove that the receiver is there,
         and the first after it is back can still raise.
         """
+        sent = self._engine.send_common(frame)
+        if sent is not None:
+            return sent
         normalized, kind, count = _rgb(frame, self._pixel_count, "clip")
         if count != self._pixel_count:
             raise ValueError("frame must have one pixel, or one for each run")

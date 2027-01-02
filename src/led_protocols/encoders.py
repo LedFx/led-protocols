@@ -37,6 +37,9 @@ def _pixels(
     frame: Frame, channels: int, limit: int, policy: Policy
 ) -> tuple[Frame, int, int]:
     """The frame as the engines take it, its numeric kind and its pixel count."""
+    common = _native.common_pixels(frame, channels, limit)
+    if common is not None:
+        return frame, *common
     if isinstance(frame, (bytes, bytearray, memoryview)):
         view = memoryview(frame)
         if not view.c_contiguous or view.format != "B" or view.itemsize != 1:

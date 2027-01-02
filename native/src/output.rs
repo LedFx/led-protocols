@@ -5,8 +5,9 @@
 //! them and an `Output`, and a Python class around a `Mutex<State<Transport>>`:
 //!
 //! - its constructor takes `destination.receiver(None)?` and gives it to `Output::open`;
-//! - its `send` copies the frame with the GIL (`encoders::Channels`, or `Banks`), and then,
-//!   in `py.detach`, converts it, fills the packets and calls `Output::send_frame`;
+//! - its `send` copies the frame with the GIL (an `Input`, which outlives the lock, into
+//!   `encoders::Channels` or `Banks`), and then, in `py.detach`, converts it, fills the
+//!   packets and calls `Output::send_frame`. `send_common` does that for `Input::common`;
 //! - `lock`, `Output::check_open`, `Output::close`, `Transport::captures` and
 //!   `TestLockGate::hold_lock` are all that its other methods need.
 //!

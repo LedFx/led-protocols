@@ -258,6 +258,8 @@ class DmxUsbProPart:
         It has pixel_count LEDs of red, green and blue. Finite levels clamp to 0..255,
         then truncate. Raises RuntimeError once the light is removed.
         """
+        if self._native.fill_common(frame):
+            return
         normalized, _, count = _rgb(frame, self.layout.pixel_count, "clip")
         if count != self.layout.pixel_count:
             raise ValueError("frame must have the configured number of pixels")

@@ -1,9 +1,10 @@
 //! Vendor byte encoding only. The caller retains its serial/SDK/DTLS transport.
 use crate::{
     buffer::NumericPolicy,
-    color::Color,
+    color::{Color, White},
     convert::to_bytes,
     hue::{self, HueLayout},
+    input::Input,
     original::Original,
     transport::os_error,
     yeelight,
@@ -12,7 +13,7 @@ use pyo3::{
     exceptions::{PyOverflowError, PyValueError},
     prelude::*,
     sync::MutexExt,
-    types::{PyBytes, PyMemoryView},
+    types::PyBytes,
 };
 use std::{io, sync::Mutex};
 
@@ -25,14 +26,14 @@ impl Channels {
     pub(crate) fn snapshot(
         &mut self,
         py: Python<'_>,
-        view: &Bound<'_, PyMemoryView>,
+        input: &Input,
         kind: u8,
         count: usize,
     ) -> PyResult<()> {
         if kind > 2 {
             return Err(PyValueError::new_err("unsupported normalized format"));
         }
-        self.original.snapshot(py, view, kind, count)
+        self.original.snapshot(py, input, kind, count)
     }
     #[cfg(test)]
     pub(crate) fn test_bytes(&mut self, bytes: Vec<u8>) {
@@ -108,13 +109,13 @@ impl RGBGather {
         })
     }
     fn encode(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<Py<PyBytes>> {
-        let view = PyMemoryView::from(frame)?;
+        let input = Input::new(frame)?;
         let result = {
             let mut state = self
                 .inner
                 .lock_py_attached(py)
                 .map_err(|_| PyValueError::new_err("encoder lock poisoned"))?;
-            state.snapshot(py, &view, kind, self.indices.len() * 3)?;
+            state.snapshot(py, &input, kind, self.indices.len() * 3)?;
             let state = &mut *state;
             py.detach(|| {
                 let rgb = state.convert(NumericPolicy::Wrap)?;
@@ -125,7 +126,7 @@ impl RGBGather {
                 Ok::<_, &'static str>(output)
             })
         };
-        drop(view);
+        drop(input);
         Ok(PyBytes::new(py, &result.map_err(error)?).unbind())
     }
 }
@@ -158,11 +159,11 @@ where
     F: FnOnce(&[u8]) -> T + Send,
     T: Send,
 {
-    let view = PyMemoryView::from(frame)?;
+    let input = Input::new(frame)?;
     let mut channels = Channels::default();
-    channels.snapshot(py, &view, kind, count * 3)?;
+    channels.snapshot(py, &input, kind, count * 3)?;
     let result = py.detach(|| channels.convert(policy).map(pack));
-    drop(view);
+    drop(input);
     result.map_err(error)
 }
 
@@ -383,16 +384,11 @@ fn pack_openrgb_bulk(rgb: &[u8], count: usize, device_id: u32) -> Vec<u8> {
     output[12..16].copy_from_slice(&((count * 4 + 6) as u32).to_le_bytes());
     output[16..20].copy_from_slice(&((count * 4 + 6) as u32).to_le_bytes());
     output[20..22].copy_from_slice(&(count as u16).to_le_bytes());
-    for (out, pixel) in output[22..]
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(rgb.as_chunks::<3>().0)
-    {
-        out[0] = pixel[0];
-        out[1] = pixel[1];
-        out[2] = pixel[2];
-    }
+    let color = Color {
+        white: White::Zero,
+        ..Color::RGB
+    };
+    color.apply(rgb, &mut output[22..]);
     output
 }
 

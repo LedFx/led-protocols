@@ -4,10 +4,11 @@ use crate::{
     buffer::NumericPolicy,
     destination::SocketDestination,
     encoders::{Channels, SendError, push_base64},
+    input::Input,
     output::{Output, lock},
     transport::{DatagramTransport, Transport},
 };
-use pyo3::{exceptions::PyValueError, prelude::*, types::PyMemoryView};
+use pyo3::{exceptions::PyValueError, prelude::*};
 use ring::hmac;
 use std::{
     io::Write as _,
@@ -236,6 +237,25 @@ impl<T: DatagramTransport> State<T> {
 #[pyclass]
 pub struct WizEngine {
     inner: Mutex<State<Transport>>,
+    channels: usize,
+}
+impl WizEngine {
+    fn send_input(&self, py: Python<'_>, input: Input, kind: u8) -> PyResult<bool> {
+        let result = {
+            let mut state = lock(py, &self.inner)?;
+            state.output.check_open()?;
+            state.channels.snapshot(py, &input, kind, self.channels)?;
+            let state = &mut *state;
+            py.detach(|| {
+                let unix_time = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |since| since.as_secs());
+                state.send(Instant::now(), unix_time)
+            })
+        };
+        drop(input);
+        Ok(result?)
+    }
 }
 #[pymethods]
 impl WizEngine {
@@ -260,6 +280,7 @@ impl WizEngine {
         }
         let output = Output::open(receiver, mode, "batched", 1)?;
         Ok(Self {
+            channels: layout.pixel_count() * 3,
             inner: Mutex::new(State {
                 layout,
                 key: key.map(|key| hmac::Key::new(hmac::HMAC_SHA256, &key)),
@@ -276,23 +297,15 @@ impl WizEngine {
             }),
         })
     }
-    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<bool> {
-        let view = PyMemoryView::from(frame)?;
-        let result = {
-            let mut state = lock(py, &self.inner)?;
-            state.output.check_open()?;
-            let count = state.layout.pixel_count() * 3;
-            state.channels.snapshot(py, &view, kind, count)?;
-            let state = &mut *state;
-            py.detach(|| {
-                let unix_time = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |since| since.as_secs());
-                state.send(Instant::now(), unix_time)
-            })
+    /// Send a frame as `Input::common` takes it. None for another: nothing was done.
+    fn send_common(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<Option<bool>> {
+        let Some((input, kind)) = Input::common(frame, self.channels, Some(3)) else {
+            return Ok(None);
         };
-        drop(view);
-        Ok(result?)
+        self.send_input(py, input, kind).map(Some)
+    }
+    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<bool> {
+        self.send_input(py, Input::new(frame)?, kind)
     }
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         let output = &mut lock(py, &self.inner)?.output;

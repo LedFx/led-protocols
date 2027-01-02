@@ -24,6 +24,11 @@ rtc-shared = { version = "=0.21.4", default-features = false }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
 
+# One unit for all: what runs for each frame then has no calls between the crates.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
 [[bin]]
 name = "ledfx-receiver"
 path = "bench/receiver/main.rs"

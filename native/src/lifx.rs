@@ -4,10 +4,11 @@ use crate::{
     buffer::NumericPolicy,
     destination::SocketDestination,
     encoders::{Channels, SendError},
+    input::Input,
     output::{Output, lock},
     transport::{DatagramTransport, Transport},
 };
-use pyo3::{exceptions::PyValueError, prelude::*, types::PyMemoryView};
+use pyo3::{exceptions::PyValueError, prelude::*};
 use std::{
     ops::Range,
     sync::Mutex,
@@ -90,7 +91,6 @@ struct Packets {
     acknowledged: usize,
     /// For each LED, its pixel in the frame, or None for one that stays dark.
     sources: Vec<Option<usize>>,
-    pixel_count: usize,
 }
 impl Packets {
     fn new(
@@ -109,7 +109,6 @@ impl Packets {
             colors_at: 0,
             acknowledged: 0,
             sources,
-            pixel_count,
         };
         let header = |message_type| header(serial, source, message_type);
         match shape {
@@ -301,6 +300,20 @@ impl<T: DatagramTransport> State<T> {
 #[pyclass]
 pub struct LifxEngine {
     inner: Mutex<State<Transport>>,
+    channels: usize,
+}
+impl LifxEngine {
+    fn send_input(&self, py: Python<'_>, input: Input, kind: u8) -> PyResult<bool> {
+        let result = {
+            let mut state = lock(py, &self.inner)?;
+            state.output.check_open()?;
+            state.channels.snapshot(py, &input, kind, self.channels)?;
+            let state = &mut *state;
+            py.detach(|| state.send(Instant::now()))
+        };
+        drop(input);
+        Ok(result?)
+    }
 }
 #[pymethods]
 impl LifxEngine {
@@ -325,6 +338,7 @@ impl LifxEngine {
         let batch_size = packets.bytes.len().min(1024);
         let output = Output::open(receiver, mode, "batched", batch_size)?;
         Ok(Self {
+            channels: pixel_count * 3,
             inner: Mutex::new(State {
                 packets,
                 in_flight: InFlight {
@@ -337,18 +351,15 @@ impl LifxEngine {
             }),
         })
     }
-    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<bool> {
-        let view = PyMemoryView::from(frame)?;
-        let result = {
-            let mut state = lock(py, &self.inner)?;
-            state.output.check_open()?;
-            let count = state.packets.pixel_count * 3;
-            state.channels.snapshot(py, &view, kind, count)?;
-            let state = &mut *state;
-            py.detach(|| state.send(Instant::now()))
+    /// Send a frame as `Input::common` takes it. None for another: nothing was done.
+    fn send_common(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<Option<bool>> {
+        let Some((input, kind)) = Input::common(frame, self.channels, Some(3)) else {
+            return Ok(None);
         };
-        drop(view);
-        Ok(result?)
+        self.send_input(py, input, kind).map(Some)
+    }
+    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<bool> {
+        self.send_input(py, Input::new(frame)?, kind)
     }
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         let output = &mut lock(py, &self.inner)?.output;

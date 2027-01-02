@@ -3,10 +3,11 @@ use crate::{
     buffer::NumericPolicy,
     destination::SocketDestination,
     encoders::{Channels, SendError},
+    input::Input,
     output::{Output, lock},
     transport::{DatagramTransport, Transport},
 };
-use pyo3::{exceptions::PyValueError, prelude::*, types::PyMemoryView};
+use pyo3::{exceptions::PyValueError, prelude::*};
 use std::{ops::Range, sync::Mutex};
 
 type Token = [u8; 8];
@@ -59,9 +60,10 @@ struct Datagrams {
     packets: Vec<Vec<u8>>,
     header_bytes: usize,
     leds_per_packet: usize,
-    pixel_count: usize,
     sources: Vec<usize>,
     order: ChannelOrder,
+    /// Whether the LEDs are the frame as it is.
+    copied: bool,
 }
 impl Datagrams {
     fn new(
@@ -109,11 +111,15 @@ impl Datagrams {
                 packet
             })
             .collect();
+        let in_order = match order {
+            ChannelOrder::Three(order) => order == [0, 1, 2],
+            ChannelOrder::Four(order) => order == [0, 1, 2, 3],
+        };
         Ok(Self {
             packets,
             header_bytes,
             leds_per_packet: packet_bytes / order.channels(),
-            pixel_count,
+            copied: in_order && sources.iter().copied().eq(0..pixel_count),
             sources,
             order,
         })
@@ -124,6 +130,14 @@ impl Datagrams {
         }
     }
     fn fill(&mut self, pixels: &[u8]) {
+        if self.copied {
+            let bodies = self.packets.iter_mut();
+            let pieces = pixels.chunks(self.leds_per_packet * self.order.channels());
+            for (packet, piece) in bodies.zip(pieces) {
+                packet[self.header_bytes..].copy_from_slice(piece);
+            }
+            return;
+        }
         let fragments = self.sources.chunks(self.leds_per_packet);
         for (packet, sources) in self.packets.iter_mut().zip(fragments) {
             let leds = &mut packet[self.header_bytes..];
@@ -158,6 +172,22 @@ impl<T: DatagramTransport> State<T> {
 #[pyclass]
 pub struct TwinklyEngine {
     inner: Mutex<State<Transport>>,
+    /// Channels of a frame, and of an LED.
+    channels: usize,
+    each: usize,
+}
+impl TwinklyEngine {
+    fn send_input(&self, py: Python<'_>, input: Input, kind: u8) -> PyResult<()> {
+        let result = {
+            let mut state = lock(py, &self.inner)?;
+            state.output.check_open()?;
+            state.channels.snapshot(py, &input, kind, self.channels)?;
+            let state = &mut *state;
+            py.detach(|| state.send())
+        };
+        drop(input);
+        Ok(result?)
+    }
 }
 #[pymethods]
 impl TwinklyEngine {
@@ -177,7 +207,10 @@ impl TwinklyEngine {
             .and_then(|order| Datagrams::new(version, token, pixel_count, source_pixels, order))
             .map_err(PyValueError::new_err)?;
         let output = Output::open(receiver, mode, "batched", datagrams.packets.len())?;
+        let each = datagrams.order.channels();
         Ok(Self {
+            channels: pixel_count * each,
+            each,
             inner: Mutex::new(State {
                 datagrams,
                 channels: Channels::default(),
@@ -185,18 +218,15 @@ impl TwinklyEngine {
             }),
         })
     }
-    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<()> {
-        let view = PyMemoryView::from(frame)?;
-        let result = {
-            let mut state = lock(py, &self.inner)?;
-            state.output.check_open()?;
-            let count = state.datagrams.pixel_count * state.datagrams.order.channels();
-            state.channels.snapshot(py, &view, kind, count)?;
-            let state = &mut *state;
-            py.detach(|| state.send())
+    /// Send a frame as `Input::common` takes it. False for another: nothing was done.
+    fn send_common(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let Some((input, kind)) = Input::common(frame, self.channels, Some(self.each)) else {
+            return Ok(false);
         };
-        drop(view);
-        Ok(result?)
+        self.send_input(py, input, kind).and(Ok(true))
+    }
+    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<()> {
+        self.send_input(py, Input::new(frame)?, kind)
     }
     fn set_token(&self, py: Python<'_>, token: Token) -> PyResult<()> {
         let mut state = lock(py, &self.inner)?;
