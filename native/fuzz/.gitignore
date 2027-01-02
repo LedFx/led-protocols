@@ -1,4 +1,4 @@
-artifacts/
-corpus/
-coverage/
 target/
+artifacts/
+coverage/
+corpus/

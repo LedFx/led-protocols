@@ -1,17 +1,31 @@
+# Fuzz targets for cargo-fuzz. A crate of its own, which no build of the library sees: see
+# "Memory safety" in CONTRIBUTING.md.
 [package]
 name = "led-protocols-fuzz"
 version = "0.0.0"
 edition = "2024"
 publish = false
+autobins = false
 
 [package.metadata]
 cargo-fuzz = true
+
+[workspace]
+members = ["transport", "transport/python", "transport/socket2", "transport/system"]
+
+[features]
+default = ["transport"]
+# Those of the transport. Without a fuzzer "cargo test -p transport-programs" runs them.
+transport = ["dep:transport-programs"]
+
+[dependencies]
+transport-programs = { path = "transport", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 # Only cargo-fuzz sets this. Any other build needs no C++ compiler, and makes programs that
-# run a target over made-up or saved inputs: for Miri, emulators and other processors.
+# run a kernel's target over made-up or saved inputs: for Miri, emulators and other processors.
 [target.'cfg(fuzzing)'.dependencies]
 libfuzzer-sys = "0.4"
 
@@ -20,9 +34,6 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [profile.release]
 debug = 1
-
-# Not a part of the library.
-[workspace]
 
 [[bin]]
 name = "kernels_change_mask"
@@ -43,3 +54,19 @@ doc = false
 name = "kernels_convert"
 path = "fuzz_targets/kernels_convert.rs"
 doc = false
+
+[[bin]]
+name = "transport_send"
+path = "fuzz_targets/transport_send.rs"
+required-features = ["transport"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "transport_receiver"
+path = "fuzz_targets/transport_receiver.rs"
+required-features = ["transport"]
+test = false
+doc = false
+bench = false
