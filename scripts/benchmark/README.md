@@ -9,13 +9,13 @@ allow them on Ubuntu), Rust, [uv](https://docs.astral.sh/uv/), and from Debian o
 
 ```sh
 cd scripts/benchmark
-uv run --locked senders                        # everything: about an hour and a half
+uv run --locked senders                        # everything: about two hours
 uv run --locked senders --only sacn/1000       # one protocol and size
 uv run --locked senders --python-only          # without QLC+, OLA and the C client
-uv run --locked senders --sender sacn --into results/FOLDER    # measure one again
+uv run --locked senders --sender sacn --into results/FOLDER    # one sender again
 uv run --locked senders --quick                # only the checks: about 15 minutes
 uv run --locked tables results/FOLDER          # the tables again, without measuring
-uv run --locked releases 0.12.0 .        # our versions, and this checkout
+uv run --locked releases 0.12.0 .              # our versions, and this checkout
 uv run --locked prepare                        # only download and build, for later
 ```
 
@@ -44,10 +44,30 @@ done, and the tables in Markdown at the end. The files in `speed/` are in the fo
 [pyperf](https://pyperf.readthedocs.io), whose own commands read them, such as
 `uv run pyperf stats`.
 
-A full run first sends every sender once through all checks, and stops if one fails. The tables
-leave a case out, and say why, when its sender reported an error or connected again, when packets
-were lost without `netem`, or when its rounds differ by more than 5 %. Measure such a case again
-with `--into`.
+`tables` writes what is in [RESULTS.md](RESULTS.md).
+
+## What stops a run
+
+A full run first sends every sender once through these checks, which `--quick` does alone, and
+stops if one fails:
+
+- One frame has to show on the simulated light.
+- No sender reports an error or connects again, and every packet arrives.
+- A sender that wastes 20 µs in each call has to come out about 20 µs slower.
+- With `--like FOLDER`: no sender but ours differs from those earlier results by more than 1.5
+  times, or what `--within` says.
+
+Later it stops when more than a tenth of the cases go wrong after a round, and with `--stop-above 7`
+when the load average is higher, as somebody else uses the computer then. What was measured until
+then stays in the folder. Measure the missing parts with `--into`, `--only` and `--part`.
+
+`releases` first checks that all versions send the same bytes.
+
+The tables leave a case out, and say why, when its sender reported an error or connected again, when
+packets were lost without `netem`, or when its rounds differ by more than 5 %. Measure such a case
+again with `--into`.
+
+## What it needs
 
 The first run downloads the sources of QLC+, OLA and openpixelcontrol at the commits in
 [`native.py`](src/benchmark/native.py), and Qt's base module for QLC+ (about 200 MB). All of it
@@ -58,15 +78,12 @@ would lose, and the largest frames can't be checked. Allow more until the next r
 `sudo sysctl -w net.core.rmem_max=16777216`.
 
 Everything is sent within a network namespace without a real card, so no packet leaves the
-computer and no port is taken. How long sending takes is measured on two of Linux's dummy cards,
-which count a packet and throw it away: one cuts large pieces of data into packets itself (UDP
-segmentation offload), the other leaves that to Linux. On loopback the sender would also do the
-work of the receiving side. Whether all packets arrive, when, and what a light shows is measured on
-loopback. Senders that use TCP need somebody who answers, so they stay on loopback, and are marked.
+computer and no port is taken. The two dummy cards are in [`network.py`](src/benchmark/network.py).
 
-QLC+, OLA and the C client of openpixelcontrol are timed in C++, and all others from Python, as
-each is used. So the time of the others has the call from Python in it. "plain Python" is what a
-program writes that uses no library: see [`plain.py`](src/benchmark/plain.py).
+There is no command for a real card yet. Only `calls` makes sense there: a tight loop fills the
+cable, and then measures the cable.
+
+## Another sender
 
 To add a sender: pin it in `pyproject.toml` or `native.py`, describe it in
 [`cases.py`](src/benchmark/cases.py) and write its class in

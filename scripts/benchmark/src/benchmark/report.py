@@ -251,22 +251,13 @@ def table(results: Results, spread: float = faults.SPREAD) -> str:
         for case in every
         if (rounds := results.calls(case))
     }
-    lines = [
-        *_about(speeds, steady),
-        *("", "### In short", "", TIMED, ""),
-        *("Microseconds to make and send one frame, one after the other:", ""),
-        *_short(
-            every,
-            lambda row: _time(row.median(row.main)),
-            lambda row, libraries: row.factor(every, libraries),
-        ),
-    ]
+    lines = [*_about(speeds, steady), "", "### In short", "", TIMED]
     if single:
         lines += [
             "",
             (
-                "Microseconds for the same call at 60 frames a second, when the program"
-                " sleeps in between:"
+                "Microseconds for one frame at 60 frames a second, when the program sleeps"
+                " in between:"
             ),
             "",
             *_short(
@@ -275,6 +266,14 @@ def table(results: Results, spread: float = faults.SPREAD) -> str:
                 lambda row, libraries: row.factor(single, libraries),
             ),
         ]
+    lines += [
+        *("", "Microseconds for a frame, one right after the other:", ""),
+        *_short(
+            every,
+            lambda row: _time(row.median(row.main)),
+            lambda row, libraries: row.factor(every, libraries),
+        ),
+    ]
     for name, protocol in PROTOCOLS.items():
         rows = [row for case, row in every.items() if case.protocol == name]
         if not rows:
@@ -282,7 +281,11 @@ def table(results: Results, spread: float = faults.SPREAD) -> str:
         rows.sort(key=lambda row: (row.case.leds, row.median(row.main)))
         runs = [one for one in steady if Case.parse(one["case"]).protocol == name]
         lines += [
-            *("", f"### {protocol.title}", "", "As fast as it goes:", ""),
+            *("", f"### {protocol.title}"),
+            *_single(
+                [row for case, row in single.items() if case.protocol == name], single
+            ),
+            *("", "As fast as it goes:", ""),
             (
                 "| LEDs | Sender | Making, µs | Sending, µs | Sending without offload, µs"
                 " | Times as fast as the fastest library, with / without offload"
@@ -294,9 +297,6 @@ def table(results: Results, spread: float = faults.SPREAD) -> str:
                 " ---: |"
             ),
             *(row.line(every) for row in rows),
-            *_single(
-                [row for case, row in single.items() if case.protocol == name], single
-            ),
             *_jitter(runs),
             *_lights(protocol, runs),
         ]
@@ -308,7 +308,7 @@ def table(results: Results, spread: float = faults.SPREAD) -> str:
         lines += [f"- {case.name}: {reason}" for case, reason in wrong]
     text = "\n".join(lines) + "\n"
     notes = [note for mark, note in NOTES.items() if mark in text]
-    return text + ("\n" + "  \n".join(notes) + "\n" if notes else "")
+    return text + "".join(["\n", *(f"- {note}\n" for note in notes)] if notes else [])
 
 
 R = TypeVar("R", _Speed, _Calls)
@@ -409,11 +409,9 @@ def _about(speeds: Mapping[Case, Suites], steady: Sequence[Steady]) -> list[str]
             }
             - {"none"}
         )
-        local = f"scripts/benchmark/{about.url}"
-        link = about.url if about.url.startswith("https") else local
         lines.append(
             _row(
-                f"[{sender}]({link})",
+                f"[{sender}]({about.url})",
                 ", ".join(versions),
                 _when(mine),
                 about.language,

@@ -17,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PAGES = [
     ROOT / "README.md",
     ROOT / "CONTRIBUTING.md",
+    ROOT / "BENCHMARKS.md",
+    *sorted((ROOT / "scripts").glob("*/*.md")),
     *sorted((ROOT / "docs").rglob("*.md")),
 ]
 ON_GITHUB = "https://github.com/LedFx/led-protocols/blob/main/"
@@ -134,7 +136,7 @@ def test_links_lead_to_files_that_exist() -> None:
             elif "://" in target:
                 continue
             else:
-                assert page.name != "README.md", f"PyPI can't follow {link}"
+                assert page != ROOT / "README.md", f"PyPI can't follow {link}"
                 file = page.parent / target if target else page
             # A source distribution leaves out what nobody needs to build or test, and the
             # lights under a copyleft license.

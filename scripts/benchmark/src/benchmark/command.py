@@ -103,16 +103,17 @@ def senders() -> None:
     run = _Run(arguments)
     full = not (arguments.only or arguments.sender or arguments.part)
     if arguments.quick or full:
-        with tempfile.TemporaryDirectory() as folder:
-            results = Results(Path(folder))
-            run.check(package, results, cases)
-            found = [f"{case.name}: {fault}" for case, fault in results.faults()]
-            found += run.slowed(package)
-            if arguments.like:
-                earlier = Results(arguments.like)
-                found += results.unlike(earlier, arguments.within)
+        stamp = _now().strftime("%Y-%m-%d-%H%M")
+        checks = Results(native.ROOT / "results" / f"checks-{stamp}")
+        run.check(package, checks, cases)
+        found = [f"{case.name}: {fault}" for case, fault in checks.faults()]
+        found += run.slowed(package)
+        if arguments.like:
+            found += checks.unlike(Results(arguments.like), arguments.within)
         if found:
-            raise SystemExit("\n".join(["Mend this first:", *found]))
+            raise SystemExit(
+                "\n".join([f"Mend this first, see {checks.folder}:", *found])
+            )
         _say("Every sender went through the checks.")
         if arguments.quick:
             return
@@ -142,7 +143,13 @@ def tables() -> None:
 
 def prepare() -> None:
     """Build all that senders needs, and measure nothing."""
-    argparse.ArgumentParser(description=prepare.__doc__).parse_args()
+    parser = argparse.ArgumentParser(description=prepare.__doc__)
+    parser.add_argument(
+        "versions", nargs="*", help="of ours that releases will need from PyPI"
+    )
+    arguments = parser.parse_args()
+    for name in arguments.versions:
+        _install(name, name)
     _built(all_cases(), python_only=False)
     native.build_recorder()
     _install(".", _commit())
