@@ -10,14 +10,31 @@ use std::time::Instant;
 
 pub const CLOSE_NOTIFY: u8 = 0;
 
+/// The header and the body of the first record, and what follows it. Nothing if it is cut off.
+fn first_record(datagram: &[u8]) -> Option<(&[u8; 13], &[u8], &[u8])> {
+    // The type, the version, the epoch, the number and the length.
+    let (header, rest) = datagram.split_first_chunk()?;
+    let length = usize::from(u16::from_be_bytes([header[11], header[12]]));
+    let (body, next) = rest.split_at_checked(length)?;
+    Some((header, body, next))
+}
+
+/// A datagram without the end that is no whole record. rtc-dtls 0.21.4 gives an error for all
+/// of it, and then anybody could end a session with one byte. RFC 6347, 4.1.2.7: drop what
+/// isn't valid and keep the session.
+fn whole_records(datagram: &[u8]) -> &[u8] {
+    let mut rest = datagram;
+    while let Some((_, [_, ..], next)) = first_record(rest) {
+        rest = next;
+    }
+    &datagram[..datagram.len() - rest.len()]
+}
+
 /// The code of the alert in a datagram, if it isn't encrypted. Those that refuse a session
 /// are not, as there are no keys yet.
 pub fn alert_in_clear(mut datagram: &[u8]) -> Option<u8> {
     const ALERT: u8 = 21;
-    // The type, the version, the epoch, the number and the length.
-    while let Some((header, rest)) = datagram.split_first_chunk::<13>() {
-        let length = usize::from(u16::from_be_bytes([header[11], header[12]]));
-        let (body, next) = rest.split_at_checked(length)?;
+    while let Some((header, body, next)) = first_record(datagram) {
         if let ([ALERT, _, _, 0, 0, ..], [_level, code]) = (header, body) {
             return Some(*code);
         }
@@ -60,11 +77,15 @@ impl Session {
     }
 
     pub fn read(&mut self, now: Instant, bytes: Vec<u8>) -> Result<(), HueError> {
+        let records = whole_records(&bytes);
+        if records.is_empty() {
+            return Ok(());
+        }
         let events = self
             .endpoint
-            .read(now, self.peer, None, BytesMut::from(bytes.as_slice()))
+            .read(now, self.peer, None, BytesMut::from(records))
             // rtc-dtls doesn't say which alert it was.
-            .map_err(|_| match alert_in_clear(&bytes) {
+            .map_err(|_| match alert_in_clear(records) {
                 Some(alert) if !self.connected => HueError::Alert(alert),
                 _ => HueError::Protocol("DTLS operation failed"),
             })?;

@@ -1,7 +1,9 @@
 """Public owned Hue sender; strict independent oracle uses dummy credentials."""
 
+import contextlib
 import errno
 import os
+import random
 import socket
 import subprocess
 import sys
@@ -197,8 +199,13 @@ def test_connect_without_time_gives_up_at_once_and_may_be_tried_again() -> None:
 
 
 def test_a_bridge_that_is_off_is_refused_with_the_number_of_the_error() -> None:
+    # The sender opens its socket only in connect(). So this is a port that no system gives
+    # to a socket by itself: one that is connected to itself is never refused.
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as closed:
-        closed.bind(("127.0.0.1", 0))
+        for port in random.sample(range(20000, 30000), 100):
+            with contextlib.suppress(OSError):  # Somebody has it.
+                closed.bind(("127.0.0.1", port))
+                break
         port = closed.getsockname()[1]
     with pytest.raises(ConnectionRefusedError) as error, make_sender(port) as sender:
         raise AssertionError("the block ran")
@@ -672,6 +679,38 @@ def test_after_a_lost_session_the_same_sender_connects_again() -> None:
                 assert not sender.connected and not sender.closed
                 with pytest.raises(ConnectionError, match="call connect\\(\\) again"):
                     sender.send(bytes([number] * 3))
+        sender.close()
+
+
+@pytest.mark.hue_oracle
+def test_broken_datagrams_do_not_end_the_session() -> None:
+    """One byte, and a record that says it is longer than its datagram."""
+    broken = [b"\x16", bytes.fromhex("17fefd000100000000000900c80102")]
+    with (
+        BridgeRelay() as relay,
+        StrictOracle(oracle_executable(), IDENTITY, KEY) as bridge,
+    ):
+        relay.lead_to(bridge.port)
+        relay.noise = broken
+        sender = make_sender(relay.port)
+        sender.connect()
+        for number in range(1, 4):
+            for datagram in broken * 50:
+                relay.say(datagram)
+            sender.send(bytes([number] * 3))
+            assert bridge.receive(59 * number, 2)[-6::2] == bytes([number] * 3)
+            assert sender.connected
+        # Each send reads only 32 of them. If the rest fills the socket's buffer, the system
+        # drops the bridge's goodbye, which comes only once.
+        for _ in range(300 // 32 + 1):
+            sender.service()
+        assert sender.connected
+        bridge.command("close")
+        give_up_at = time.monotonic() + 30
+        with pytest.raises(ConnectionError, match="the bridge has ended the session"):
+            while time.monotonic() < give_up_at:
+                sender.service()
+                time.sleep(0.01)
         sender.close()
 
 
