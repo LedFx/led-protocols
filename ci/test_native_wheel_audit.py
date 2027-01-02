@@ -37,6 +37,42 @@ def test_audit_rejects_forbidden_wheel_payload(tmp_path: Path, member: str) -> N
     assert "forbidden wheel member" in result.stderr
 
 
+def test_audit_rejects_a_library_that_the_repair_added(tmp_path: Path) -> None:
+    with zipfile.ZipFile(tmp_path / "example.whl", "w") as archive:
+        archive.writestr("led_protocols/_native.test.so", b"not loaded")
+        archive.writestr("led_protocols.libs/libgcc_s-0cd532bd.so.1", b"test")
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "ci/audit_native_wheels.py"), str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    assert result.returncode != 0
+    assert "libgcc_s-0cd532bd.so.1" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "member", [".gitignore", "stray.py", "tests/conftest.py", "led_protocols.pth"]
+)
+def test_audit_rejects_a_stray_file_at_the_top_level(
+    tmp_path: Path, member: str
+) -> None:
+    with zipfile.ZipFile(tmp_path / "example.whl", "w") as archive:
+        archive.writestr("led_protocols/_native.test.so", b"not loaded")
+        archive.write(ROOT / "LICENSE-THIRD-PARTY.txt", LICENSES)
+        archive.writestr(member, b"*")
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "ci/audit_native_wheels.py"), str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    assert result.returncode != 0
+    assert f"don't belong in the wheel: ['{member}']" in result.stderr
+
+
 @pytest.mark.parametrize("text", [None, b"of another build"])
 def test_audit_wants_the_licenses_of_the_crates(
     tmp_path: Path, text: bytes | None
