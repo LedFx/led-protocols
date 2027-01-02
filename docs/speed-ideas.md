@@ -186,10 +186,15 @@ larger part there, and was not measured.
 
 ## No look at the clock for sACN
 
-`E131Sender` asks Python for the time at each frame, to know when a frame that doesn't change has
-to be sent again. To see what that costs at most, a trial gave it a fixed time instead. 170 LEDs
-one right after another took 2.33 instead of 2.39 µs, the median of 16 processes. At 60 a second the
-difference was lost between the runs. The sender needs the time, and asking for it in Rust could save
-only a part of this. Measured like the trial before, and with its change in both.
+In 0.12 `E131Sender` asked Python for the time at each frame, to know when a frame that doesn't
+change has to be sent again. To see what that cost at most, a trial gave it a fixed time instead.
+170 LEDs one right after another took 2.33 instead of 2.39 µs, the median of 16 processes. At 60 a
+second the difference was lost between the runs. Measured like the trial before, and with its change
+in both.
+
+Since 0.13 the sender reads the clock in Rust, once for a frame. In the same change a `send` of 170
+LEDs went from about 3,430 to 3,260 instructions, and its time changed by less than two runs differ.
+Measured on 2 January 2027 on a Ryzen 9 9900X with Linux 6.18, over loopback. The sender needs the
+time, so there is nothing left to save.
 
 **Look again if** the clock is read more than once for a frame.

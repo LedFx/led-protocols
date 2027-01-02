@@ -77,15 +77,24 @@ impl Color {
     /// Levels that are bytes already, in this order and with this white. Panics unless
     /// `output` has the channels of exactly the LEDs in `input`.
     pub fn apply(self, input: &[u8], output: &mut [u8]) {
-        // The kernels below write without looking at the lengths.
-        let given = self.given_channels();
-        assert!(input.len().is_multiple_of(given));
-        assert_eq!(input.len() / given * self.channels(), output.len());
         if self.white == White::Given {
+            assert!(input.len().is_multiple_of(4));
+            assert_eq!(input.len(), output.len());
             return given_u8(input, output, self.order);
         }
         u8(input, output, self.order, self.white);
     }
+}
+
+/// How many levels the kernels below make of `levels` in red, green and blue. They write so
+/// many without a look at the output, and can't take a white that is given.
+fn made_of(levels: usize, white: White) -> Option<usize> {
+    let width = match white {
+        White::None => 3,
+        White::Zero | White::Brighter | White::Accurate => 4,
+        White::Given => return None,
+    };
+    levels.is_multiple_of(3).then(|| levels / 3 * width)
 }
 
 macro_rules! scalar {
@@ -111,24 +120,28 @@ macro_rules! scalar {
 scalar!(scalar_f32, f32);
 scalar!(scalar_f64, f64);
 
+/// Like `u8`, for levels that are not bytes yet.
 pub(crate) fn f32(input: &[f32], output: &mut [f32], order: [usize; 3], white: White) {
+    assert_eq!(Some(output.len()), made_of(input.len(), white));
     // Native Linux ARM measurements win for white modes. Mac's compiler wins
     // the large cases; retain its block-SIMD route instead of a size heuristic.
     #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
     if white != White::None && std::arch::is_aarch64_feature_detected!("neon") {
-        // SAFETY: ISA guard; validated slices and complete blocks plus scalar tail.
+        // SAFETY: checked feature and lengths; whole blocks, and a scalar tail.
         unsafe {
             return neon_f32(input, output, order, white);
         }
     }
     scalar_f32(input, output, order, white)
 }
+/// Like `u8`, for levels that are not bytes yet.
 pub(crate) fn f64(input: &[f64], output: &mut [f64], order: [usize; 3], white: White) {
+    assert_eq!(Some(output.len()), made_of(input.len(), white));
     #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
     if matches!(white, White::Brighter | White::Accurate)
         && std::arch::is_aarch64_feature_detected!("neon")
     {
-        // SAFETY: ISA guard; validated slices and complete blocks plus scalar tail.
+        // SAFETY: checked feature and lengths; whole blocks, and a scalar tail.
         unsafe {
             return neon_f64(input, output, order, white);
         }
@@ -355,15 +368,17 @@ fn given_u8(input: &[u8], output: &mut [u8], order: [usize; 3]) {
         *out = [led[order[0]], led[order[1]], led[order[2]], led[3]];
     }
 }
-/// Any white but `Given`.
-pub(crate) fn u8(input: &[u8], output: &mut [u8], order: [usize; 3], white: White) {
+/// Put the colors of LEDs in order, and add their white. Panics unless `output` has the
+/// channels of exactly the LEDs in `input`, and for a white that is given.
+fn u8(input: &[u8], output: &mut [u8], order: [usize; 3], white: White) {
+    assert_eq!(Some(output.len()), made_of(input.len(), white));
     if order == [0, 1, 2] && white == White::None {
         output.copy_from_slice(input);
         return;
     }
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("ssse3") {
-        // SAFETY: runtime ISA guard; validated RGB/output lengths; bounded loads
+        // SAFETY: checked feature and lengths; bounded loads
         // and stores in kernel leave the short tail to the portable path.
         unsafe {
             return ssse3_u8(input, output, order, white);
@@ -371,7 +386,7 @@ pub(crate) fn u8(input: &[u8], output: &mut [u8], order: [usize; 3], white: Whit
     }
     #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
     if white != White::None && std::arch::is_aarch64_feature_detected!("neon") {
-        // SAFETY: ISA guard; validated slices and complete blocks plus scalar tail.
+        // SAFETY: checked feature and lengths; whole blocks, and a scalar tail.
         unsafe {
             return neon_u8(input, output, order, white);
         }
@@ -554,6 +569,32 @@ mod tests {
             assert!(std::panic::catch_unwind(apply).is_err());
         }
         color.apply(&[1; 30], &mut [0; 40]);
+    }
+    /// The kernels for ARM rely on it, so each computer has to find it out.
+    #[test]
+    fn every_way_to_a_kernel_refuses_what_it_could_not_take() {
+        fn refuses<L: Copy + Default>(transform: fn(&[L], &mut [L], [usize; 3], White)) {
+            let refused = |input, output, white| {
+                let (input, mut output) = (vec![L::default(); input], vec![L::default(); output]);
+                let call = std::panic::AssertUnwindSafe(|| {
+                    transform(&input, &mut output, [1, 0, 2], white);
+                });
+                std::panic::catch_unwind(call).is_err()
+            };
+            for white in [White::None, White::Zero, White::Brighter, White::Accurate] {
+                let sent = if white == White::None { 300 } else { 400 };
+                assert!(!refused(300, sent, white), "{white:?}");
+                for (input, output) in [(300, sent - 1), (300, sent + 1), (300, 0), (301, sent)] {
+                    assert!(refused(input, output, white), "{white:?} {input} {output}");
+                }
+            }
+            // Four levels for each LED, which the kernels would take for three.
+            assert!(refused(400, 400, White::Given));
+            assert!(refused(300, 400, White::Given));
+        }
+        refuses(super::u8);
+        refuses(super::f32);
+        refuses(super::f64);
     }
     #[test]
     fn all_orders_modes_offsets_and_tails() {
