@@ -87,7 +87,7 @@ impl PacketEngine {
             let s = &mut *s;
             pace::work(py, s, self.channels, |s| s.send(kind))
         };
-        drop(input);
+        input.release(py);
         result.map_err(send_error)
     }
 }

@@ -215,7 +215,7 @@ impl EnginePart {
                 },
             )
         };
-        drop(input); // The exporter's release may send again; the locks are free.
+        input.release(py); // The exporter's release may send again; the locks are free.
         result
     }
 }

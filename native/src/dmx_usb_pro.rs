@@ -109,7 +109,7 @@ impl DmxUsbProEnginePart {
             )
         };
         // The caller's buffer is let go of after the locks: that can run its code.
-        drop(input);
+        input.release(py);
         result
     }
 }

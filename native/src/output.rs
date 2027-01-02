@@ -54,6 +54,7 @@ macro_rules! with_descriptors {
 pub(crate) use with_descriptors;
 
 /// Wait for an engine's state. Python goes on meanwhile.
+#[inline]
 pub fn lock<'a, S>(py: Python<'_>, state: &'a Mutex<S>) -> PyResult<MutexGuard<'a, S>> {
     state.lock_py_attached(py).map_err(poisoned)
 }

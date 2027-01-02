@@ -304,7 +304,7 @@ impl HueEngine {
         channels.snapshot(py, &input, kind, self.layout.count * 3)?;
         let packet = py.detach(|| channels.convert().map(|rgb| self.layout.pack(rgb)));
         // Release exporter while attached, before any engine/session mutex.
-        drop(input);
+        input.release(py);
         packet.map_err(PyValueError::new_err)
     }
 }

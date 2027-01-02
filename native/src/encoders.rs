@@ -111,7 +111,7 @@ impl RGBGather {
                 Ok::<_, &'static str>(output)
             })
         };
-        drop(input);
+        input.release(py);
         Ok(PyBytes::new(py, &result.map_err(PyValueError::new_err)?).unbind())
     }
 }
@@ -146,7 +146,7 @@ where
     let mut channels = Channels::default();
     channels.snapshot(py, &input, kind, count * 3)?;
     let result = pace::encoding(py, count * 3, || channels.convert().map(pack));
-    drop(input);
+    input.release(py);
     result.map_err(PyValueError::new_err)
 }
 

@@ -324,7 +324,7 @@ impl LifxEngine {
             let state = &mut *state;
             pace::work(py, state, self.channels, |state| state.send(Instant::now()))
         };
-        drop(input);
+        input.release(py);
         Ok(result?)
     }
 }
