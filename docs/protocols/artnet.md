@@ -32,6 +32,17 @@ Many programs count universes from 1. Art-Net begins with 0.
 The whole light has to fit below universe 32768. That is 5,570,560 RGB LEDs with 510
 channels in each universe, or 5,592,405 with 512.
 
+## WLED
+
+WLED first listens on the port for sACN, 5568, and not on the one for Art-Net. So `send` raises
+[`ConnectionRefusedError`](../errors.md). In WLED's Sync settings, under "Network DMX input", choose the
+type "Art-Net". The page then also changes "Start universe" from 1 to 0, which is where `ArtNetSender`
+begins. Save, and restart WLED.
+
+If the wrong LEDs light up, look at "Start universe". WLED drops the universes below it, and shows the
+one with this number from the first LED on. It is still 1 if the port was set in another way, as a
+"Custom port" or in WLED's configuration. Then change it to 0, or pass `universe=1`.
+
 ## Packets
 
 Universes are always `universe_size` channels apart. What is sent has at least two channels,
@@ -86,5 +97,8 @@ levels it got. If that fails, the error is logged.
   its four seconds, and how often to repeat a picture.
 - [WLED](https://github.com/wled/WLED/blob/3104d5cc867b157d5836928af32085ca66786e32/wled00/e131.cpp) 16.1.0, [OLA](https://github.com/OpenLightingProject/ola/blob/3f870a79b69e08a8553df360c82635113c192504/plugins/artnet/ArtNetNode.cpp) and
   [rpidmx512](https://github.com/vanvught/rpidmx512/blob/f734c20cb2ef9ea3206a3124a0361b49606dd217/lib-artnet/src/node/artnetnode.cpp): what a receiver does with these
-  packets. The tests have simulators of [WLED](../../tests/reference/wled/SOURCE.md) and of
+  packets. WLED's [first universe and port](https://github.com/wled/WLED/blob/3104d5cc867b157d5836928af32085ca66786e32/wled00/wled.h#L476-L477),
+  [which universes it drops](https://github.com/wled/WLED/blob/3104d5cc867b157d5836928af32085ca66786e32/wled00/e131.cpp#L146), and
+  [what its settings page does](https://github.com/wled/WLED/blob/3104d5cc867b157d5836928af32085ca66786e32/wled00/data/settings_sync.htm#L17) with
+  "Art-Net". The tests have simulators of [WLED](../../tests/reference/wled/SOURCE.md) and of
   [an rpidmx512 node](../../tests/reference/dmx_node/SOURCE.md).

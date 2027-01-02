@@ -3,7 +3,7 @@
 | Error | Meaning |
 | --- | --- |
 | `ValueError`, `TypeError` | The sender doesn't take the frame or a setting. Nothing was sent. |
-| `ConnectionRefusedError` | Nothing listens on the port of the light. |
+| `ConnectionRefusedError` | Nothing listens on the port of the light. It may need a setting first, as [WLED does for Art-Net](protocols/artnet.md#wled). |
 | other `OSError` | The system could not send. `errno` says why, for example `EHOSTUNREACH` or `ENETUNREACH`. |
 | `OSError` without `errno` | The system took no more packets for 200 ms, and the frame did not go out. |
 | `socket.gaierror` | The host name is unknown. Raised when the sender is made. |
