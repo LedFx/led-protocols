@@ -36,6 +36,8 @@ excludes = [
     "native/target/**",
     "**/__pycache__/**",
     "**/.pytest_cache/**",
+    # A measurement for docs/speed-ideas.md that no build needs.
+    "native/bench/registered_io/**",
     # Lights under a copyleft license, and the tests that need them. They are in the
     # repository only.
     "tests/reference/adalight/**",

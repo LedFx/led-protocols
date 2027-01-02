@@ -26,6 +26,8 @@ like it for programs.
 does, a capture made on the sending computer (Wireshark, tcpdump) shows the piece as one large
 packet. Capture at the light or at a switch to see the real ones.
 
+[Ideas for speed that we tried](speed-ideas.md) has what is not in the library, and why.
+
 ## Lights that are off
 
 Linux keeps some packets for a light that it looks for in the network, and drops the oldest for
