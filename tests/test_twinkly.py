@@ -1,7 +1,7 @@
 """Twinkly's real-time datagrams, its limits, the token and UDP ownership.
 
 The expected bytes follow the published description
-(https://xled-docs.readthedocs.io/en/latest/protocol_details.html). The version 3
+(https://xled-docs.readthedocs.io/en/latest/protocol_details.html, not by Twinkly). The version 3
 sizes and header are also those of a captured 750 LED tree, and the RGBW order
 that of a traced 250 LED string (https://github.com/scrool/xled/issues/51).
 """

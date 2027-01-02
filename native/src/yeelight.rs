@@ -1,5 +1,6 @@
 //! One color for a Yeelight lamp: over its UDP session, paced, or as the lines for the
 //! connection of its music mode. Finding the lamp stays outside.
+//! By the maker's Inter-Operation Specification and its extension for UDP, R2.
 use crate::{
     clock::{Clock, python_clock},
     destination::SocketDestination,

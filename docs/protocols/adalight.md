@@ -21,3 +21,10 @@ reads it. LedFx wrote the number itself there before it used this library.
 
 How many frames a second arrive depends on the baud rate of the port. HyperSerial boards take
 [AWA](awa.md) instead, which has check bytes.
+
+## Sources
+
+- Adafruit's [LEDstream sketch](https://github.com/adafruit/Adalight/blob/b9d88f8a05e5a3099e9b855cea88b3b29351652c/Arduino/LEDstream/LEDstream.pde),
+  the first receiver: the header, its check byte and the order of the bytes. The tests build it.
+- [WLED](https://github.com/wled/WLED/blob/3104d5cc867b157d5836928af32085ca66786e32/wled00/wled_serial.cpp)
+  16.1.0, which reads the same on its serial port. The tests build that too.

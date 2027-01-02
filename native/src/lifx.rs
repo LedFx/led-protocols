@@ -1,5 +1,6 @@
 //! Frames for LIFX strips and tiles over UDP, paced by the light's acknowledgements.
 //! Finding the light, its power and its layout stay outside.
+//! By the maker's https://lan.developer.lifx.com/docs/introduction, and the pace by lifx-async.
 use crate::{
     clock::{Clock, python_clock},
     destination::SocketDestination,

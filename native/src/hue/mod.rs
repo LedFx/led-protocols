@@ -1,4 +1,5 @@
-//! The Hue sender: HueStream messages over a DTLS session of its own.
+//! The Hue sender: HueStream messages over a DTLS session of its own. By the maker's
+//! https://developers.meethue.com/hue-entertainment/hue-entertainment-api/
 #![allow(dead_code)]
 mod config;
 mod io;

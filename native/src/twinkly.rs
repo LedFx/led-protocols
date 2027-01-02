@@ -1,4 +1,5 @@
 //! Twinkly's real-time frames over UDP. HTTP login, mode and pace stay outside.
+//! By https://github.com/scrool/xled-docs, as the maker describes nothing.
 use crate::{
     clock::{Clock, python_clock},
     destination::SocketDestination,

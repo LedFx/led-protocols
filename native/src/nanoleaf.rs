@@ -1,4 +1,5 @@
 //! Nanoleaf's single-datagram UDP output. REST/HTTP session control stays outside.
+//! By the maker's Open API documentation, version 8: docs/protocols/nanoleaf.md has the link.
 use crate::{
     buffer::Banks,
     destination::SocketDestination,

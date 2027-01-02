@@ -102,7 +102,7 @@ The ESP8266 checks only the first two. Modulo 255 a level of 0 is the same as 25
 shows a frame in which one became the other. The ESP32 and the Pico miss that only in
 places 0 and 255 of every 256 bytes.
 
-Sources: HyperHDR's [header](https://github.com/awawa-dev/HyperHDR/blob/56912d746cebd3c7fa78186991574758554cce7c/sources/led-drivers/serial/DriverSerialAdalight.cpp#L87-L125),
+In the code: HyperHDR's [header](https://github.com/awawa-dev/HyperHDR/blob/56912d746cebd3c7fa78186991574758554cce7c/sources/led-drivers/serial/DriverSerialAdalight.cpp#L87-L125),
 [frame](https://github.com/awawa-dev/HyperHDR/blob/56912d746cebd3c7fa78186991574758554cce7c/sources/led-drivers/serial/DriverSerialAdalight.cpp#L170-L228) and
 [four channels](https://github.com/awawa-dev/HyperHDR/blob/56912d746cebd3c7fa78186991574758554cce7c/sources/led-drivers/serial/DriverSerialAdalight.cpp#L127-L168), and the
 firmware's [reader](https://github.com/awawa-dev/HyperSerialESP32/blob/4e851a8e07e0c3639ade12d8c2b0ad3020e1fe47/include/main.h#L83-L336).
@@ -168,3 +168,15 @@ frames it got and showed in the last second. HyperHDR waits up to 600 ms for the
 
 If a write takes longer than a second, HyperHDR counts it, and after more than five it closes
 the port ([source](https://github.com/awawa-dev/HyperHDR/blob/56912d746cebd3c7fa78186991574758554cce7c/sources/led-drivers/serial/ProviderSerial.cpp#L269-L324)).
+
+## Sources
+
+We know AWA from the code of its makers:
+
+- HyperHDR, at [56912d7](https://github.com/awawa-dev/HyperHDR/tree/56912d746cebd3c7fa78186991574758554cce7c):
+  the packet, and how to open the port.
+- HyperSerial for the [ESP32](https://github.com/awawa-dev/HyperSerialESP32/tree/4e851a8e07e0c3639ade12d8c2b0ad3020e1fe47),
+  the [ESP8266](https://github.com/awawa-dev/HyperSerialEsp8266/tree/9a3cec79856a396f1900a941349f249a00db238f) and the
+  [Pico](https://github.com/awawa-dev/HyperSerialPico/tree/d71669a58c77cd2efa21fe110ff9491667e7d28c): what a
+  board takes, white, its speed, and the order of the colors. The tests run
+  [the firmware](../../tests/reference/hyperserial/SOURCE.md).

@@ -42,6 +42,10 @@ for that, `send` drops the frame and returns `False`. So a light that falls behi
 newest frame instead of a queue of old ones, and one that never answers gets two frames a
 second. The dark picture of `close(blackout=True)` doesn't wait.
 
+LIFX warns of "excessive message rates" and gives no number. It advises an acknowledgement for each
+message that changes the light. This pace, with one for each frame, is that of
+[lifx-async](https://github.com/Djelibeybi/lifx-async/tree/d54f7b427e3831eb34cdf9d2b950f7e03b66fc79).
+
 If the last frame of your program is a dropped one, the light goes on showing an older one. Call
 `service()` then: it sends the newest frame once the light has answered, or once its answer is a
 second late. It does nothing if that frame went out already.
@@ -57,8 +61,22 @@ A strip gets `SetExtendedColorZones`, with 82 zones each. A tile of up to 64 pix
 `Set64`. A larger one, such as a Ceiling, is drawn out of sight in several and shown by
 `CopyFrameBuffer`.
 
-The packets and the pace are those of
-[lifx-async](https://github.com/Djelibeybi/lifx-async) 7.11.2. The tests compare the packets
-with recorded ones, and every RGB color with the formula that LedFx used before.
+The tests compare the packets with recorded ones of lifx-async, and every RGB color with the formula
+that LedFx used before.
 
-Your program finds the light and its layout, and turns it on.
+Your program finds the light and its layout, and turns it on. The light's answer to `GetService`
+has its port, which LIFX says is usually 56700 but need not be. Whether a light takes these
+messages is in the maker's list of products: a strip needs "extended linear zones", a tile
+"matrix zones".
+
+## Sources
+
+- LIFX's [description of the LAN protocol](https://lan.developer.lifx.com/docs/introduction), which
+  has no version, as it was on 2 January 2027: the header and its reserved numbers, acknowledgements,
+  the three messages, and colors.
+- LIFX's [list of messages](https://github.com/LIFX/public-protocol/blob/9289015784bd338a546ce4fe67daa1df0b2abfcd/protocol.yml):
+  the fields and their sizes.
+- [lifx-async](https://github.com/Djelibeybi/lifx-async/tree/d54f7b427e3831eb34cdf9d2b950f7e03b66fc79)
+  7.11.2, which LIFX doesn't make: two frames in flight, and one acknowledgement for each frame.
+- [lifx-emulator](https://github.com/Djelibeybi/lifx-emulator/tree/4c2dc2ccfbfef17232568ecc37b27d009d5febbe):
+  the [simulated light](../../tests/reference/lifx/SOURCE.md) of the tests.

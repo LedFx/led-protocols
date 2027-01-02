@@ -69,7 +69,8 @@ the sender doesn't wait for the lamp's answer. So keep calling `send`, also for 
 stands still, or call `service()` every second, which is `service_interval`. It sends the last frame
 again when that is due or, once the pace allows it, the newest one that came too soon.
 
-WiZ publishes no description of this protocol. Everything here comes from people who
+WiZ publishes no description of this protocol: its [reference for
+programs](https://docs.pro.wizconnected.com/) is for the cloud only. Everything here comes from people who
 looked at their own lamps. What was seen on which lamp, and what is only reported, is in
 [the simulated lamp's list](../../tests/reference/wiz/SOURCE.md).
 
@@ -187,8 +188,21 @@ A color, and the same one signed:
   another time in `trans`; the sender doesn't use it, as nobody knows what other firmware does
   with it.
 
+## Sources
+
+Nothing here is from WiZ. Its [WiZ Pro API reference](https://docs.pro.wizconnected.com/), as it was on
+2 January 2027, has nothing about commands on the local network.
+
+- [pywizlight][pywizlight]: the commands, their answers, and the lamps it simulates.
+- [setPilot][setpilot], [OpenRGB][openrgb] and [openHAB][openhab]: what a lamp refuses, and how many
+  commands it stands.
+- Owners' measurements: [segments][segments], [a strip][strip], [video][film], [sleep][sleep],
+  [the hang][hang], [the key][key] and [signing][signing].
+
+Which lamp each one saw is in [the simulated lamp's list](../../tests/reference/wiz/SOURCE.md).
+
 [setpilot]: https://github.com/Aaron-Rumpler/setPilot/blob/060d137084c568bb41037691ac10b464ed7eeac3/docs/UDP-API.md
-[openrgb]: https://gitlab.com/CalcProgrammer1/OpenRGB/-/blob/master/Controllers/PhilipsWizController/PhilipsWizController.cpp
+[openrgb]: https://gitlab.com/CalcProgrammer1/OpenRGB/-/blob/a162efbd79b7cf56871ff06a8508844921ed0bf5/Controllers/PhilipsWizController/PhilipsWizController.cpp
 [hang]: https://github.com/sbidy/pywizlight/issues/222
 [segments]: https://github.com/sbidy/pywizlight/pull/220
 [strip]: https://github.com/TechAntohere/WizScreenSyncController/tree/4af3d96b680a9bb22871e62ad10cf25fe5112c83

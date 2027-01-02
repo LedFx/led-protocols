@@ -174,7 +174,7 @@ set `off_for_black=True`, and start again from step 2 for the next color.
 | 30 a second answered, half of 40 lost | measured by others, on Cube Lites | [yeelight-cube-ha](https://github.com/Max-src/yeelight-cube-ha/blob/768a30477dc4650b0a713aabbdbe676d53b6c319/custom_components/yeelight_cube/udp_session.py) |
 | A token works only from the socket that asked | measured by others, on Cube Lites | the same, and [cube-lite-ddp](https://github.com/mjaksn/toolshed/blob/67780546a4a4119a62f5d76781c408a31ca39ae1/cube-lite-ddp/cube_lite_ddp.py) |
 | A session ends about 40 seconds after the last keep-alive | measured by others, on a Cube Lite | cube-lite-ddp |
-| A dark color does not dim | measured by others | [OpenRGB](https://gitlab.com/CalcProgrammer1/OpenRGB/-/blob/master/Controllers/YeelightController/YeelightController.cpp), [yeelight-ambilight](https://github.com/r1st0r/yeelight-ambilight/tree/ce159df25c7b5cb411eb2a2eef0f82618696aace) |
+| A dark color does not dim | measured by others | [OpenRGB](https://gitlab.com/CalcProgrammer1/OpenRGB/-/blob/a162efbd79b7cf56871ff06a8508844921ed0bf5/Controllers/YeelightController/YeelightController.cpp), [yeelight-ambilight](https://github.com/r1st0r/yeelight-ambilight/tree/ce159df25c7b5cb411eb2a2eef0f82618696aace) |
 | Power and brightness ignored for 1.05 seconds after a color | measured by others, on lamp15 and with `set_segment_rgb` | yeelight-ambilight |
 | "Off" ends the music mode | reported | [Hyperion](https://github.com/hyperion-project/hyperion.ng/blob/2ad23e8296cdc4e100af30cca120d1f7ee5a299f/libsrc/leddevice/dev_net/LedDeviceYeelight.cpp), [HyperHDR](https://github.com/awawa-dev/HyperHDR/blob/56912d746cebd3c7fa78186991574758554cce7c/sources/led-drivers/net/DriverNetYeelight.cpp) |
 | The same pace for every other lamp, and a refresh every 1.25 seconds | a guess | |
@@ -193,3 +193,14 @@ strength, so a dark frame would light the wall.
 
 **The first version of the session**, `udp_new`, which the maker's client still knows. No
 document describes it.
+
+## Sources
+
+- Yeelight's [Inter-Operation Specification](https://www.yeelight.com/download/Yeelight_Inter-Operation_Spec.pdf),
+  the copy whose SHA-256 starts with `9f454a97`: the commands, their limits, and how to find a lamp.
+- Yeelight's [extension for UDP](https://github.com/Yeelight/Yeelight-Chroma-Connector/blob/769a616b9012877baf7fa3df426b38ca6697a167/Yeelight_Inter_Operation_Spec_UDP_R2_en.pdf),
+  R2: the session, its token and the keep-alive.
+- Yeelight's own [client](https://github.com/Yeelight/Yeelight-Chroma-Connector/blob/769a616b9012877baf7fa3df426b38ca6697a167/ChromaBroadcastSampleApplication/CUdpLight.cpp):
+  what neither document says about scenes. The tests run it against the
+  [simulated lamp](../../tests/reference/yeelight/SOURCE.md).
+- What others measured is in [the table above](#what-is-known), each with its link.

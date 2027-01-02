@@ -40,8 +40,7 @@ A frame has one color for each panel. Levels outside 0 to 255
 (`nFrames` 1), white 0 and transition 1, and version 2 white 0 and transition 0. A frame has
 200 ms to go out. After that `send` raises [`OSError`](../errors.md).
 
-The [manufacturer's API documentation](https://nanoleaf.atlassian.net/wiki/spaces/nlapid/pages/2789310530/Nanoleaf+Light+Panels+Open+API+Documentation)
-(version 8, 2026-07-08) asks for at most 10 frames a second. The sender doesn't keep to
+The maker's document asks for at most 10 frames a second. The sender doesn't keep to
 that by itself.
 
 Your program finds the controller and its panels, and turns external control on over its HTTP
@@ -63,3 +62,9 @@ assert text == "1 7 1 17 34 51 0 0"
 The text has the number of panels, then for each panel its ID, 1 (one frame), red, green,
 blue, white 0 and transition 0, with single spaces between them. It takes the same panels,
 frames and levels as `NanoleafSender`.
+
+## Sources
+
+- Nanoleaf's [Open API documentation](https://nanoleaf.atlassian.net/wiki/spaces/nlapid/pages/2789310530/Nanoleaf+Light+Panels+Open+API+Documentation),
+  version 8 of 8 July 2026: everything here about the light. It also has the examples that the tests
+  read with a [simulated light](../../tests/reference/nanoleaf/SOURCE.md).

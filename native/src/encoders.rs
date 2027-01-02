@@ -1,4 +1,7 @@
 //! Vendor byte encoding only. The caller retains its serial/SDK/DTLS transport.
+//! Adalight is by Adafruit's LEDstream sketch, AWA by HyperHDR and HyperSerial, OpenRGB by its
+//! SDK document, and Govee's segments by OpenRGB, as Govee describes none. The pages in
+//! docs/protocols have the links.
 use crate::{
     color::{Color, White},
     convert::to_bytes,

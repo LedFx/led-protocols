@@ -118,3 +118,12 @@ message = encode_hue(
 The tests run the sender against a separate DTLS server made with OpenSSL. It was not tried on a
 real bridge: which reason a bridge gives for a refusal, and how it takes an area with more than
 20 channels, we know only from the description.
+
+## Sources
+
+- Philips Hue's [description of Hue Entertainment](https://developers.meethue.com/hue-entertainment/hue-entertainment-api/),
+  as it was in January 2027, behind a free account: the encryption, the message, 20 channels, the 10
+  seconds, 25 a second, the identity and the reasons for a refusal.
+- [diyHue](https://github.com/diyhue/diyHue/tree/326ec8df7ec7bb5f2988c3a4596f8b796949b8a0/BridgeEmulator/services),
+  which takes the place of a bridge for other programs: the
+  [simulated bridge](../../tests/reference/hue/SOURCE.md) of the tests.

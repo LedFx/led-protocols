@@ -1,5 +1,6 @@
 //! Colors for a WiZ lamp over UDP: one for the whole lamp, or up to 12 runs of its segments.
 //! Finding the lamp, its limits and its home's key stay outside.
+//! By https://github.com/sbidy/pywizlight and its users, as the maker describes nothing.
 use crate::{
     clock::{Clock, python_clock},
     destination::SocketDestination,
