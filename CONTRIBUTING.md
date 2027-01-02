@@ -324,7 +324,8 @@ mise run fuzz kernels --seconds 600      # those of one area, or one target
 This builds the library as a release has it. `--checked` also turns on the checks for overflows
 and those of the standard library. They find some faults earlier and hide others, so CI does both.
 The transport's targets send to loopback and to multicast groups: run them in a network namespace
-(`unshare -rn`, with `lo` up) if others are on your network.
+(`unshare -rn`, with `lo` up) if others are on your network. Under WSL with mirrored networking they
+need one in any case: there 127.0.0.1 leads through Windows, and they can fail.
 
 `native/fuzz/run.py` has more: threads, also on a Python without a GIL, with AddressSanitizer or
 ThreadSanitizer, the library's tests with AddressSanitizer or on an emulated processor, and the
@@ -355,12 +356,13 @@ from these.
 
 ### In CI
 
-Each pull request tries the kernels and the transport with made-up inputs. `memory-safety.yml` does
-the rest, every week and by hand. It fuzzes on x86-64 and ARM64, runs the tests with
-AddressSanitizer on Linux, Windows and macOS, and the kernels on emulated processors with and
-without AVX2 and AVX-512. Its last job compares all that ran with the list of the unsafe code. A
-block that nothing reached fails it, so a new one needs a test or a target. What can't be reached
-stands in `ci/unsafe_exceptions.toml` with the reason.
+Each pull request tries the kernels and the transport with made-up inputs, and compiles the other
+targets, which call functions inside the library. `memory-safety.yml` does the rest, every week and
+by hand. It fuzzes on x86-64 and ARM64, runs the tests with AddressSanitizer on Linux, Windows and
+macOS, and the kernels on emulated processors with and without AVX2 and AVX-512. Its last job
+compares all that ran with the list of the unsafe code. A block that nothing reached fails it, so a
+new one needs a test or a target. What can't be reached stands in `ci/unsafe_exceptions.toml` with
+the reason.
 
 Everybody can read its log, so a run that finds something only says which one, and how to do it again
 at home.
