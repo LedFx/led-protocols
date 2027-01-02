@@ -198,3 +198,41 @@ Measured on 2 January 2027 on a Ryzen 9 9900X with Linux 6.18, over loopback. Th
 time, so there is nothing left to save.
 
 **Look again if** the clock is read more than once for a frame.
+
+## Packets at the start of a cache line
+
+On an AMD Zen 3 processor the kernel sometimes needs longer to copy a packet, and where the packet lies
+in our memory has a part in it. The library doesn't choose that place. It could.
+
+What was found, with `socket.send` of finished packets of 528, 638 and 1,450 bytes:
+
+- The copy is slow if two things come together. The packet starts at bytes 13 to 43 of a cache line of
+  64, and it starts at nearly the same place in its page of 4 KiB as the kernel's buffer.
+- A slow copy adds about 0.15 µs to a send of 1.96 µs with 528 bytes, and 0.35 µs with 1,450. The time is in
+  the kernel's `_copy_from_iter`: its part grew from 3 to 15 %. Linux copies there with
+  [one `rep movsb`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/uaccess_64.h).
+- The kernel's buffer is at one of four places in the page for 528 and 638 bytes, and at one of two for
+  1,450. Nobody can tell which one it takes. It keeps taking the same one for many sends.
+- But bytes 13 to 43 were the same for all three sizes and each of the buffers. **A packet at the start of
+  a line was never slow**: with each size at 32 or 64 places in the page, and with 7 buffers
+  one after the other.
+
+So for single packets a fixed place avoids the slow copy here, without knowing the kernel's buffer.
+Now our packets lie where the allocator puts them. glibc gives multiples of 16 bytes, and two of the
+four such places in a line, 16 and 32, are within 13 to 43.
+
+To switch it on and off, let a second UDP socket of the same computer get a packet of the same size,
+and don't read it. The kernel then takes another buffer for the next sends. Or move the packet by a few bytes.
+
+Measured on 2 January 2027 on a Ryzen 7 5800X with Linux 6.12.124 in a virtual machine, with Linux's dummy
+network card, one send right after another.
+
+**What would have to be measured first:**
+
+- Many packets in one piece. The kernel copies them one behind the other, so each has another place in
+  a line there. One fixed place of ours may then help only some of them.
+- Our own senders, at 60 frames a second. There a send takes more than 10 µs, and it may not show.
+- Other processors, above all a Raspberry Pi, and other sizes and kernels.
+
+**Look again if** this shows a gain for more than single packets. Until then it mostly explains why a
+benchmark of the same code can have two results.
