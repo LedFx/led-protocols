@@ -47,8 +47,13 @@ Only one program at a time can stream to an area.
 
 A message to the bridge has at most 20 channels. An area with more gets several messages for each
 frame, one after the other. Keep the identity and the key
-of logs and reports. The sender puts them in no error and no `repr`. It has a copy of the key, for
-the next session, and overwrites that in `close`.
+of logs and reports. The sender puts them in no error and no `repr`.
+
+## The key in memory
+
+The sender has copies of the key, also for the next session, and `close` overwrites them. The
+encryption library, [rtc-dtls](https://crates.io/crates/rtc-dtls), frees memory from the handshake
+without overwriting it, so a copy can stay in your program's memory until that is used again.
 
 ## The session
 

@@ -37,6 +37,9 @@ run-setuptools = true
 includes = ["src/led_protocols"]
 source-includes = ["pdm_build.py", "CONTRIBUTING.md", "docs", "native/Cargo.toml", "native/Cargo.lock", "native/src", "native/tests", "native/bench", "native/build.rs", "rust-toolchain.toml", "tests", "ci"]
 excludes = [
+    # pdm-backend's own, from its work folder (.pdm-build). It says "*", and would be at the top
+    # level of a wheel.
+    ".gitignore",
     "native/target/**",
     "**/__pycache__/**",
     "**/.pytest_cache/**",
@@ -70,7 +73,8 @@ markers = [
 
 [tool.cibuildwheel]
 build = "cp3{11,12,13,14,15}-* cp3{14,15}t-*"
-skip = "*-musllinux_* *-win32 *-win_arm64"
+# No wheels for Alpine on ARMv7: PyPI has no NumPy for it.
+skip = "*-musllinux_armv7l *-win32 *-win_arm64"
 archs = "native"
 # FT 3.14+ is enabled by default; cibuildwheel 4 removed experimental 3.13t.
 # 3.15 is explicitly selected even with cibuildwheel releases from its beta period.
@@ -88,6 +92,8 @@ test-skip = "*-manylinux_armv7l"
 manylinux-x86_64-image = "quay.io/pypa/manylinux_2_28_x86_64@sha256:39df0042d5cc900b085aa25a0659368b42a0006c54c474299b785b44c1b4ff82"
 manylinux-aarch64-image = "quay.io/pypa/manylinux_2_28_aarch64@sha256:f5f03dedf61b47d69d0742d36047db78adeee3bdb7a9910ff52304750ecf2514"
 manylinux-armv7l-image = "quay.io/pypa/manylinux_2_31_armv7l@sha256:3503ad3cef1b2a35ee05048eaebdb93ad1b4a6e9426af7f43dbe7658243ab0db"
+musllinux-x86_64-image = "quay.io/pypa/musllinux_1_2_x86_64@sha256:dda7de39913af3c23f545dac5f73eca70a05ca8b030f518c587f8abd740ee3d0"
+musllinux-aarch64-image = "quay.io/pypa/musllinux_1_2_aarch64@sha256:9f39d449253e828321c748953154385febda6a1b71e4d03fec13a58294371a39"
 before-all = "bash {project}/ci/install-native-rust.sh"
 environment = { CARGO_TARGET_DIR = "/tmp/ledfx-native-target", CARGO_HOME = "/opt/ledfx-cargo", RUSTUP_HOME = "/opt/ledfx-rustup", PATH = "/opt/ledfx-cargo/bin:$PATH" }
 

@@ -1,5 +1,6 @@
 """Consumer authority remains explicit around the pinned shared transaction."""
 
+import fnmatch
 import json
 import os
 import re
@@ -433,7 +434,9 @@ def test_the_installed_wheel_tests_cover_every_host(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("job", "limit", "pythons"),
     [
-        ("native-wheel-runtime", r'time_limit\.py" (\d+) ', 7),
+        # Seven, and Alpine's.
+        ("native-wheel-runtime", r'time_limit\.py" (\d+) ', 8),
+        ("native-wheel-runtime", r"/src/ci/time_limit\.py (\d+) ", 8),
         ("native-wheel-runtime", r"\$limit (\d+) ", 7),
         ("native-wheel-runtime-armv7l", r"--kill-after=30 (\d+) ", 4),
     ],
@@ -478,6 +481,58 @@ def test_every_built_wheel_is_tested_on_its_python(tmp_path: Path) -> None:
     armv7l = [python for shard in json.loads(shards[1]) for python in shard.split()]
     # "system" is Debian's own Python, with its NumPy.
     assert sorted(armv7l) == sorted([*_built_pythons(), "system"])
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux")
+def test_a_pull_request_builds_the_alpine_wheel_that_is_tested(tmp_path: Path) -> None:
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+    step = workflow.split("      - name: Build portable sender library wheels\n", 1)[1]
+    script = step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0]
+    uv = tmp_path / "uv"
+    # Bash expands the braces as cibuildwheel does.
+    uv.write_text("#!/bin/bash\nset -f\neval \"printf '%s\\n' ${CIBW_SKIP-}\"\n")
+    uv.chmod(0o755)
+    tested = re.search(r"python:3\.(\d+)-alpine@sha256:", workflow)
+    assert tested is not None
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    always = config["tool"]["cibuildwheel"]["skip"]
+    every = {f"cp{python.replace('.', '')}" for python in _built_pythons()}
+    for event, built in {
+        "pull_request": {f"cp3{tested[1]}"},
+        "merge_group": set[str](),
+        "push": every,
+        "schedule": every,
+        "workflow_dispatch": every,
+    }.items():
+        done = subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", textwrap.dedent(script)],
+            env={
+                "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+                "GITHUB_EVENT_NAME": event,
+                "PLATFORM": "linux",
+                "ARCH": "x86_64",
+            },
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        # The variable replaces the setting.
+        skip = done.stdout.split() or always.split()
+        for family, arch, expected in (
+            ("musllinux", "x86_64", built),
+            ("musllinux", "aarch64", built),
+            ("musllinux", "armv7l", set[str]()),
+            ("manylinux", "x86_64", every),
+            ("manylinux", "armv7l", every),
+        ):
+            left = {
+                python
+                for python in every
+                if not any(
+                    fnmatch.fnmatch(f"{python}-{family}_{arch}", s) for s in skip
+                )
+            }
+            assert left == expected, (event, family, arch)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux")

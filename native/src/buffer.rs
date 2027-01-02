@@ -179,3 +179,8 @@ mod tests;
 pub(crate) fn test_allocation_count() -> usize {
     tests::allocation_count()
 }
+
+#[cfg(test)]
+pub(crate) fn test_freed_with(secret: [u8; 16], call: impl FnOnce()) -> usize {
+    tests::freed_with(secret, call)
+}

@@ -2,13 +2,25 @@ use super::*;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 struct Counting;
-thread_local! { static ALLOCATIONS: Cell<usize> = const { Cell::new(0) }; }
+thread_local! {
+    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    /// What `freed_with` looks for, and how many blocks had it.
+    static SECRET: Cell<Option<[u8; 16]>> = const { Cell::new(None) };
+    static FREED: Cell<usize> = const { Cell::new(0) };
+}
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         ALLOCATIONS.with(|n| n.set(n.get() + 1));
         unsafe { System.alloc(layout) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        if let Some(secret) = SECRET.get()
+            && layout.size() >= secret.len()
+            // SAFETY: the block has that many bytes, and nobody uses it any more.
+            && (0..secret.len()).all(|i| unsafe { ptr.add(i).read_volatile() } == secret[i])
+        {
+            FREED.set(FREED.get() + 1);
+        }
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
@@ -54,6 +66,25 @@ fn atomicity_and_zero_allocations_after_warmup() {
 
 pub(crate) fn allocation_count() -> usize {
     ALLOCATIONS.with(Cell::get)
+}
+
+/// How many blocks that this thread frees in the call still begin with the secret. It looks
+/// at them before the allocator does, which may write over them itself.
+pub(crate) fn freed_with(secret: [u8; 16], call: impl FnOnce()) -> usize {
+    FREED.set(0);
+    SECRET.set(Some(secret));
+    call();
+    SECRET.set(None);
+    FREED.get()
+}
+
+#[test]
+fn a_freed_block_with_a_secret_is_noticed() {
+    let secret = [7; 16];
+    let (bare, longer) = (secret.to_vec(), [7_u8; 40].to_vec());
+    let mut overwritten = secret.to_vec();
+    overwritten[3] = 0;
+    assert_eq!(freed_with(secret, || drop((bare, longer, overwritten))), 2);
 }
 
 #[test]

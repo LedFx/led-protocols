@@ -21,14 +21,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FILE = ROOT / "LICENSE-THIRD-PARTY.txt"
-# Rust's names for the targets in pyproject.toml.
+# Rust's names for the targets in pyproject.toml. The Linux ones with two have a wheel for
+# glibc and one for musl.
 TRIPLES = {
-    "linux-x86_64": "x86_64-unknown-linux-gnu",
-    "linux-aarch64": "aarch64-unknown-linux-gnu",
-    "linux-armv7l": "armv7-unknown-linux-gnueabihf",
-    "windows-amd64": "x86_64-pc-windows-msvc",
-    "macos-x86_64": "x86_64-apple-darwin",
-    "macos-arm64": "aarch64-apple-darwin",
+    "linux-x86_64": ("x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"),
+    "linux-aarch64": ("aarch64-unknown-linux-gnu", "aarch64-unknown-linux-musl"),
+    "linux-armv7l": ("armv7-unknown-linux-gnueabihf",),
+    "windows-amd64": ("x86_64-pc-windows-msvc",),
+    "macos-x86_64": ("x86_64-apple-darwin",),
+    "macos-arm64": ("aarch64-apple-darwin",),
 }
 NAMES = re.compile(r"(un)?licen[cs]e|copying|copyright|notice", re.IGNORECASE)
 # Crates that are published without their license files, and where those are here.
@@ -101,12 +102,14 @@ def linked_crates() -> list[Crate]:
     crates: dict[str, Crate] = {}
     for target in (t["target"] for t in project["tool"]["release-ci"]["targets"]):
         tree = run(
-            *("cargo", "tree", *manifest, "--target", TRIPLES[target]),
+            *("cargo", "tree", *manifest),
+            *(f"--target={triple}" for triple in TRIPLES[target]),
             # Without what only runs during the build.
             *("--edges", "normal,no-proc-macro", "--prefix", "none"),
             *("--format", "{p}"),
         )
-        for line in sorted(set(tree.splitlines())):
+        # An empty line parts the trees of two targets.
+        for line in sorted(set(tree.splitlines()) - {""}):
             name, version = line.split()[:2]
             package = packages[name, version.removeprefix("v")]
             if package["source"] is None:
