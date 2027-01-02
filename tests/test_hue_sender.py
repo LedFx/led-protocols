@@ -700,6 +700,11 @@ def test_broken_datagrams_do_not_end_the_session() -> None:
             sender.send(bytes([number] * 3))
             assert bridge.receive(59 * number, 2)[-6::2] == bytes([number] * 3)
             assert sender.connected
+        # Each send reads only 32 of them. If the rest fills the socket's buffer, the system
+        # drops the bridge's goodbye, which comes only once.
+        for _ in range(300 // 32 + 1):
+            sender.service()
+        assert sender.connected
         bridge.command("close")
         give_up_at = time.monotonic() + 30
         with pytest.raises(ConnectionError, match="the bridge has ended the session"):
