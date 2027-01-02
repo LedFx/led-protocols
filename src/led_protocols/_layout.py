@@ -17,7 +17,8 @@ class _Layout:
     one. 510 are 170 whole LEDs.
     pixels_per_device, pre_amble, post_amble: for a light of several devices in a row.
     The ambles are bytes that stand before and after each group of so many LEDs, or
-    before and after all of them with 0. An incomplete last group is left out.
+    before and after all of them with 0 or with more than there are. An incomplete
+    last group is left out.
     color_order, white_mode: those of DDPSender.
     """
 

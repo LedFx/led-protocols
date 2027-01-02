@@ -38,4 +38,5 @@ channels around each of them:
 - `pixels_per_device` is the number of LEDs in a group. 0 makes all LEDs one group.
 - `pre_amble` and `post_amble` are `bytes` that stand before and after every group.
 
-An incomplete last group is left out.
+An incomplete last group is left out: 3 LEDs with `pixels_per_device=2` are one group, and the third
+LED stays dark. But if there are fewer LEDs than `pixels_per_device`, they are one group of that many.

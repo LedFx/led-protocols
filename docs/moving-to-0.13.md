@@ -83,6 +83,7 @@ lights.close()
 | `packet_type` and `timeout` had to be given | `"DNRGB"` and 2 if they are not |
 | `minimise_traffic=`, had to be given | `skip_unchanged=`, `True` if it is not given |
 | `rgb_order=`, `white_mode=` | `color_order=`, `white_mode=` as in the table for DDP |
+| for HyperHDR an equal frame went out again after half of `timeout` | after 1.5 seconds at most, as HyperHDR waits only 3. `keepalive_interval=` sets another time |
 | `send(frame, now)`, gave nothing | `send(frame)`: the sender has a clock of its own. `False` if it left the frame out |
 | `UDPRealtimeSender.channel_count` | `pixel_count`, LEDs |
 | `SocketDestination` | `led_protocols.Host`, for an address |
@@ -166,12 +167,21 @@ assert sacn.channel_positions == range(521, 821)
 | `ChannelLayout.spans` | none |
 | channels that are not whole LEDs | [`add_universe`](shared_universes.md#channels-that-the-program-sets-itself) |
 | `E131Part` | `led_protocols.Part` |
+| `sync_universe` was 63999 if it was not given | no sync packets. **Pass `sync_universe=63999` to keep them**, see below |
 | `clock=`, `service(now)` | none: the sender has a clock of its own |
 | `close()` | `close(blackout=True)` |
 | `close(False)` | `close()` |
 | `send` gave nothing | it gives `True`, and [sometimes `False`](protocols/e131.md#how-often) |
 | `normalize_frame(frame, channel_count)` | none: `send` and `fill` do it |
 | `SocketDestination` | `led_protocols.Host`, for an address |
+
+In 0.12 a sync packet followed each sACN frame, and a receiver that knows it changed all LEDs at
+once. Without it each universe shows as it comes. On a light with several universes, the picture can
+then tear: where one universe ends and the next begins, one part is a moment ahead of the other, which
+fast effects show as a jump. `sync_universe=63999` keeps it as it was. [The page on
+E1.31](protocols/e131.md#synchronization-discovery-and-the-end) says what speaks against it. Without
+sync packets the data packets have the Force_Synchronization mark, so their options byte is 0x20 and
+not 0.
 
 In 0.12 `service()` of sACN repeated the last frame that went out. Now it sends the newest, also if
 that one failed.
