@@ -14,9 +14,9 @@ class OSCSender(_StatefulSender):
     path: the OSC address. {address} in it becomes the number of the message, which
     begins with first_address.
 
-    arguments: what a message carries. "one" is an array of red, green and blue for one
-    LED, "three" has them as three arguments, "three_addresses" makes a message for each
-    of them, and "all" is one message with an array for every LED.
+    arguments: what a message carries. "three" are red, green and blue of one LED, "one"
+    has them in an array, "three_addresses" makes a message for each of them, and "all"
+    is one message with an array for every LED. Not every program knows arrays.
 
     keepalive_interval: seconds after which an unchanged frame is sent again, so that a
     receiver that missed a packet catches up, and one that is gone is found. None never
@@ -32,7 +32,7 @@ class OSCSender(_StatefulSender):
         path: str = "/led/{address}",
         *,
         port: int = 9000,
-        arguments: Arguments = "one",
+        arguments: Arguments = "three",
         first_address: int = 0,
         keepalive_interval: float | None = 1.0,
     ) -> None:

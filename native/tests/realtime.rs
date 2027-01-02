@@ -39,7 +39,8 @@ fn state(pixels: usize, osc: bool) -> State<Probe> {
             ..Original::default()
         },
         previous: Original::default(),
-        initialized: false,
+        given: false,
+        sent: false,
         bytes: vec![0; pixels * 3],
         mask: vec![false; pixels],
         committed: layout.packets().to_vec(),
@@ -68,13 +69,14 @@ fn partial_frame_never_commits_suppression_or_refresh() {
         let before = s.committed.clone();
         s.output.transport.prefix = 1;
         assert!(s.send(at(0.0)).is_err());
-        assert!(!s.initialized);
+        assert!(!s.sent);
         assert_eq!(s.last, None);
         assert_eq!(s.committed, before);
         assert_eq!(s.output.counters.datagrams, 1);
         s.output.transport.prefix = 1024;
+        s.current.bytes = vec![42; 3000];
         s.send(at(0.1)).unwrap();
-        assert!(s.initialized);
+        assert!(s.sent);
         assert_eq!(s.frames, 1);
         s.current.bytes = vec![42; 3000];
         s.send(at(0.2)).unwrap();
@@ -174,8 +176,9 @@ fn equal_typed_osc_frames_keep_validation_and_signed_zero_contracts() {
         }
         input(&mut s, kind);
         s.output.transport.prefix = 1024;
-        s.send(at(0.4)).unwrap();
-        assert_eq!(s.suppressed, 2);
+        // The light may have a part of it: what it had before counts as new.
+        assert!(s.send(at(0.4)).unwrap());
+        assert_eq!(s.suppressed, 1);
         assert_eq!(s.committed, committed);
     }
 }
@@ -239,26 +242,30 @@ fn a_failed_whole_refresh_stays_due() {
 }
 
 #[test]
-fn service_repeats_every_led_of_the_last_picture_that_went_out() {
+fn service_sends_every_led_of_the_newest_picture() {
     for mode in ["WARLS", "adaptive_smallest", "DNRGB"] {
         let mut s = state(4, false);
         s.layout = Layout::realtime(4, mode, 1, Color::RGB).unwrap();
         assert!(!s.service(at(9.0)).unwrap());
         s.send(at(10.0)).unwrap();
         let whole = s.committed.clone();
-        // One that fails is not repeated, and a repeat that fails stays due.
+        assert!(!s.service(at(10.1)).unwrap());
+        // One that failed is due at once, and until it goes out.
         s.current.bytes = vec![43; 12];
         s.output.transport.prefix = 0;
         assert!(s.send(at(10.1)).is_err());
-        assert!(s.service(at(10.6)).is_err());
+        assert!(s.service(at(10.2)).is_err());
+        assert_eq!((s.last, s.last_whole), (Some(at(10.0)), Some(at(10.0))));
         s.output.transport.prefix = 1024;
-        assert!(s.service(at(10.6)).unwrap());
-        assert_eq!(s.committed, whole, "{mode}");
-        assert_eq!((s.last, s.last_whole), (Some(at(10.6)), Some(at(10.6))));
-        assert!(!s.service(at(11.09)).unwrap());
+        assert!(s.service(at(10.3)).unwrap());
+        assert_eq!(s.committed[0].len(), whole[0].len(), "{mode}");
+        assert!(s.committed[0].ends_with(&[43; 3]), "{mode}");
+        assert_eq!((s.last, s.last_whole), (Some(at(10.3)), Some(at(10.3))));
+        assert!(!s.service(at(10.79)).unwrap());
         // A still picture is left out after it, as after a frame.
-        s.current.bytes = vec![42; 12];
-        assert!(!s.send(at(11.09)).unwrap());
+        s.current.bytes = vec![43; 12];
+        assert!(!s.send(at(10.79)).unwrap());
+        assert!(s.service(at(10.8)).unwrap());
         s.close(false);
         assert!(!s.service(at(20.0)).unwrap());
     }

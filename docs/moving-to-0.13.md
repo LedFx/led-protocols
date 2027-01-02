@@ -81,5 +81,5 @@ lights.close()
 | `sender.send(frame, now)` | `sender.send(frame)`: the sender has a clock of its own |
 | `sender.channel_count` | `sender.pixel_count`, LEDs |
 
-`OSCSender` now sends an equal frame again after 1 second. `keepalive_interval=None` is as before:
-never.
+`OSCSender` sends three arguments and the path `/led/{address}` unless you say something else. It now
+sends an equal frame again after 1 second. `keepalive_interval=None` is as before: never.

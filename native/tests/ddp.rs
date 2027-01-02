@@ -31,6 +31,7 @@ fn state(count: usize) -> State<Probe> {
         ddp: true,
         sequence: 1,
         clock: Clock::new(None),
+        unsent: false,
         last: None,
         service_interval: None,
     }
@@ -100,6 +101,7 @@ fn warmed_ddp_discard_allocates_nothing() {
             ddp: true,
             sequence: 1,
             clock: Clock::new(None),
+            unsent: false,
             last: None,
             service_interval: None,
         };

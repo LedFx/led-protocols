@@ -177,7 +177,10 @@ impl Layout {
 struct State<T: DatagramTransport> {
     current: Original,
     previous: Original,
-    initialized: bool,
+    /// Whether there was a frame: `previous` has the newest valid one.
+    given: bool,
+    /// Whether that went out.
+    sent: bool,
     bytes: Vec<u8>,
     mask: Vec<bool>,
     layout: Layout,
@@ -210,8 +213,8 @@ impl<T: DatagramTransport> State<T> {
     fn changed(&mut self) -> usize {
         if self.layout.sends_changes() {
             self.current
-                .changed(&self.previous, self.initialized, &mut self.mask)
-        } else if self.initialized && self.current.equals(&self.previous) {
+                .changed(&self.previous, self.sent, &mut self.mask)
+        } else if self.sent && self.current.equals(&self.previous) {
             0
         } else {
             self.mask.len()
@@ -238,6 +241,8 @@ impl<T: DatagramTransport> State<T> {
             .encode(&mut self.bytes)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         self.attempts += 1;
+        std::mem::swap(&mut self.current, &mut self.previous);
+        self.given = true;
         if whole_due {
             // With only its changes, a light that lost a packet or restarted would stay
             // wrong. Without any LED, WLED only renews its realtime lock.
@@ -245,19 +250,18 @@ impl<T: DatagramTransport> State<T> {
         } else {
             self.transmit(changed, now)?;
         }
-        std::mem::swap(&mut self.current, &mut self.previous);
-        self.initialized = true;
         Ok(true)
     }
 
-    /// Send the last picture again if that is due. False if not.
+    /// Send the newest picture if that is due: at once if it has not gone out yet.
     fn service(&mut self, now: Instant) -> io::Result<bool> {
-        if !self.initialized || self.output.closed || !self.interval_over(self.last, now) {
+        let due = !self.sent || self.interval_over(self.last, now);
+        if !self.given || self.output.closed || !due {
             return Ok(false);
         }
         self.previous
             .encode(&mut self.bytes)
-            .expect("a picture that went out has no NaN");
+            .expect("send() refuses a frame with NaN");
         self.transmit_whole(now).and(Ok(true))
     }
 
@@ -278,7 +282,10 @@ impl<T: DatagramTransport> State<T> {
     /// Send the bytes, of which so many LEDs are marked as changed.
     fn transmit(&mut self, changed: usize, now: Instant) -> io::Result<()> {
         let whole = self.layout.pack(&self.bytes, &self.mask, changed);
+        // After an error the light has an unknown part of it, so the next has every LED.
+        self.sent = false;
         self.output.send_frame(self.layout.packets())?;
+        self.sent = true;
         // pack() writes all that changes, whatever the packets had before.
         std::mem::swap(&mut self.committed, self.layout.packets_mut());
         self.last = Some(now);
@@ -362,7 +369,8 @@ impl StatefulEngine {
             inner: Mutex::new(State {
                 current: Original::default(),
                 previous: Original::default(),
-                initialized: false,
+                given: false,
+                sent: false,
                 bytes: vec![0; count],
                 mask: vec![false; pixels],
                 committed: layout.packets().to_vec(),
