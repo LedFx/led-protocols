@@ -152,8 +152,8 @@ SHA-256 of each wheel.
 
 The source distribution has the Rust sources, the locked dependencies, the build hook, the
 documentation, the tests with their fixtures, and the CI scripts. It leaves out the simulated
-lights under a copyleft license and their tests, which `excludes` in `pyproject.toml` names. CI
-builds and tests it outside a checkout.
+lights under a copyleft license and their tests, and the program in `native/bench/registered_io`.
+`excludes` in `pyproject.toml` names them. CI builds and tests it outside a checkout.
 
 Which wheels are built is set in `[tool.cibuildwheel]` in `pyproject.toml`, and on which runner
 in `[[tool.release-ci.targets]]`. cibuildwheel's version is pinned once, in the `wheel-build`
@@ -294,6 +294,7 @@ What was found so far:
   before it compares.
 
 `validation/` lists the evidence of earlier measurements, and the commit that has it.
+[`docs/speed-ideas.md`](docs/speed-ideas.md) has ideas that were measured and left out. Add yours there.
 
 ### The recorder
 
