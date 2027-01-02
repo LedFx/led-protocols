@@ -15,17 +15,20 @@ fn fail(number: c_int) -> c_int {
 
 /// The datagrams of one message, read as the kernel reads it.
 unsafe fn read(message: &msghdr) -> (Option<SocketAddrV4>, Vec<Vec<u8>>) {
-    let to = (!message.msg_name.is_null()).then(|| {
+    let to = if message.msg_name.is_null() {
+        None
+    } else {
         assert_eq!(message.msg_namelen as usize, size_of::<sockaddr_in>());
-        // SAFETY: the caller's message says that an address is there.
+        // SAFETY: it isn't null, so the caller's message says that an address is there, and
+        // it has the length of one.
         let address = unsafe { *message.msg_name.cast::<sockaddr_in>() };
         assert_eq!(address.sin_family as c_int, AF_INET);
         assert_eq!(address.sin_zero, [0; 8]);
-        SocketAddrV4::new(
+        Some(SocketAddrV4::new(
             Ipv4Addr::from(address.sin_addr.s_addr.to_ne_bytes()),
             u16::from_be(address.sin_port),
-        )
-    });
+        ))
+    };
     assert_eq!(message.msg_flags, 0);
     // SAFETY: the caller's message says that so many parts are there.
     let parts = unsafe { slice::from_raw_parts(message.msg_iov, message.msg_iovlen as usize) };
@@ -197,14 +200,17 @@ pub unsafe extern "C" fn sendto(
     } as ssize_t;
     if asked && result >= 0 {
         assert_eq!(result as usize, length);
-        let to = (!address.is_null()).then(|| {
-            // SAFETY: the transport has IPv4 sockets only.
+        let to = if address.is_null() {
+            None
+        } else {
+            // SAFETY: it isn't null, as it is from `send`, so the caller says that an address
+            // is there. It is an IPv4 one, since the transport has no other sockets.
             let address = unsafe { ptr::read_unaligned(address.cast::<sockaddr_in>()) };
-            SocketAddrV4::new(
+            Some(SocketAddrV4::new(
                 Ipv4Addr::from(address.sin_addr.s_addr.to_ne_bytes()),
                 u16::from_be(address.sin_port),
-            )
-        });
+            ))
+        };
         took(to, vec![bytes()], false);
     }
     result
