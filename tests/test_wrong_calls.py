@@ -86,7 +86,7 @@ PRIVATE = re.compile(r"(?<!\w)_[A-Za-z]\w*|\w*Engine\w*")
 @pytest.fixture(autouse=True)
 def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
     def looked_up(host: str) -> str:
-        if host not in (HOST, "0.0.0.0"):
+        if host not in (HOST, "0.0.0.0", "127.0.0.1"):
             raise socket.gaierror(f"no address for {host}")
         return host
 
@@ -258,3 +258,67 @@ def test_connect_with_0_does_not_wait(make: Callable[..., Sender]) -> None:
         sender.connect(0)
         assert sender.connected
     sender.close()
+
+
+class Desk(DDPSender):
+    """A program's own sender."""
+
+    def __init__(self, leds: int = 100) -> None:
+        super().__init__(HOST, leds)
+
+
+class Room(SharedE131Sender):
+    def __init__(self) -> None:
+        super().__init__(HOST)
+
+
+class Forgetful(E131Sender):
+    def __init__(self, *_: object) -> None: ...
+
+
+def test_a_class_of_the_program_can_have_a_constructor_of_its_own() -> None:
+    with _on_wire(Wire(mode="capture")):
+        for desk in (Desk(), Desk(5), Desk(leds=5)):
+            assert desk.send(bytes(desk.pixel_count * 3))
+            assert repr(desk).startswith("Desk('192.0.2.10', ")
+            desk.close()
+        with Room() as room:
+            room.add(E131Layout(1)).fill(bytes(3))
+            assert room.send()
+        assert repr(Room.multicast()) == "Room.multicast(0 lights)"
+
+
+def test_a_class_with_the_old_constructor_still_gets_the_good_error() -> None:
+    class Plain(DDPSender):
+        pass
+
+    make: Callable[..., object] = Plain
+    with pytest.raises(TypeError, match="^Plain takes the light's address first: host"):
+        make(300, destination=HOST)
+
+
+def test_a_constructor_that_passes_on_a_wrong_host_gets_a_type_error() -> None:
+    class Old(OSCSender):
+        def __init__(self, leds: int) -> None:
+            super().__init__(leds, 1)  # type: ignore[arg-type]
+
+    with pytest.raises(TypeError, match="^host must be a str or IPv4Address, not int$"):
+        Old(5)
+
+
+def test_a_sender_that_is_only_half_made_says_so() -> None:
+    sender = Forgetful()
+    calls: list[Callable[[], object]] = [
+        lambda: sender.send(bytes(3)),
+        sender.service,
+        sender.connect,
+        sender.close,
+        lambda: sender.connected,
+        lambda: sender.closed,
+        lambda: sender.__enter__(),
+    ]
+    for call in calls:
+        with pytest.raises(RuntimeError, match=r"^Forgetful has to call super\(\)\."):
+            call()
+    assert not hasattr(sender, "other")
+    assert repr(sender) == "<Forgetful without an engine>"
