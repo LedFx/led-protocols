@@ -17,13 +17,14 @@ ROOT = Path(__file__).resolve().parents[1]
 PAGES = [
     ROOT / "README.md",
     ROOT / "CONTRIBUTING.md",
-    ROOT / "BENCHMARKS.md",
+    # Not in a source distribution, which has no scripts.
+    *ROOT.glob("BENCHMARKS.md"),
     *sorted((ROOT / "scripts").glob("*/*.md")),
     *sorted((ROOT / "docs").rglob("*.md")),
 ]
 ON_GITHUB = "https://github.com/LedFx/led-protocols/blob/main/"
-# By "excludes" in pyproject.toml.
-LEFT_OUT = {"adalight", "openrgb", "wled", "registered_io"}
+# By "source-includes" and "excludes" in pyproject.toml.
+LEFT_OUT = {"adalight", "benchmark", "openrgb", "wled", "registered_io"}
 # For documentation (RFC 5737): no light of a reader, or of ours, has one of these.
 EXAMPLE_ADDRESSES = ip_network("192.0.2.0/24")
 
