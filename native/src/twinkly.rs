@@ -180,9 +180,9 @@ pub struct TwinklyEngine {
     each: usize,
 }
 impl TwinklyEngine {
-    fn send_input(&self, py: Python<'_>, input: Input, kind: u8) -> PyResult<()> {
+    fn send_input(&self, py: Python<'_>, mut input: Input, kind: u8) -> PyResult<()> {
         let result = {
-            let mut state = lock(py, &self.inner)?;
+            let mut state = input.lock(py, &self.inner)?;
             state.output.check_open()?;
             state.channels.snapshot(py, &input, kind, self.channels)?;
             let state = &mut *state;

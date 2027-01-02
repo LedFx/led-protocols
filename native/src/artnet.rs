@@ -309,13 +309,13 @@ impl ArtNetEnginePart {
     fn put(
         &self,
         py: Python<'_>,
-        input: Input,
+        mut input: Input,
         kind: u8,
         then: impl FnOnce(&mut State<Transport>) -> PyResult<()> + Send,
     ) -> PyResult<()> {
         let ready = kind == READY;
         let result = {
-            let mut frame = lock(py, &self.frame)?;
+            let mut frame = input.lock(py, &self.frame)?;
             let (kind, count) = if ready {
                 (0, self.sent_count)
             } else {
