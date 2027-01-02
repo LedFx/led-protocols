@@ -1,6 +1,7 @@
 """What a program imports: it is all public, it has a page, and no old name is left."""
 
 import ast
+import builtins
 import importlib
 import inspect
 import re
@@ -158,6 +159,67 @@ def test_every_public_name_has_a_page() -> None:
         names |= _own(module).keys()
     without = {name for name in names if not re.search(rf"\b{name}\b", text)}
     assert not without
+
+
+def _names_of_today() -> set[str]:
+    """Every public name of a module or a class, and every setting."""
+    names = {"led_protocols", *led_protocols.__all__, *MODULES}
+    for module in MODULES.values():
+        names |= {name for name in vars(module) if not name.startswith("_")}
+        for value in _own(module).values():
+            names |= set(inspect.signature(value).parameters)
+            if inspect.isclass(value):
+                names |= {name for name in dir(value) if not name.startswith("_")}
+                for member in vars(value).values():
+                    if inspect.isfunction(member):
+                        names |= set(inspect.signature(member).parameters)
+    return names
+
+
+def _old_names() -> set[str]:
+    """What the page on moving has on the left and the library has no more."""
+    rows = re.findall(r"(?m)^\| (.*?) \| ", MOVING.read_text("utf-8"))
+    code = " ".join(span for row in rows for span in re.findall(r"`([^`]*)`", row))
+    settings = set(re.findall(r"\b([a-z_]+)=", code))
+    words = set(re.findall(r"\b(?:[A-Za-z0-9]+_[a-z_]+|[A-Z]\w*[a-z]\w*)\b", code))
+    values = set(re.findall(r'"[A-Z]\w*[a-z]"', code))
+    words -= {value.strip('"') for value in values}
+    return (settings | words | values) - _names_of_today() - set(dir(builtins))
+
+
+def test_no_old_name_is_left() -> None:
+    old = _old_names()
+    assert old >= {
+        "ArtNetPart",
+        "ChannelLayout",
+        "channel_count",
+        "destination",
+        "minimise_traffic",
+        "packet_senders",
+        "rgb_order",
+        '"Zero"',
+    }
+    texts = {page.name: page.read_text("utf-8") for page in PAGES}
+    for module, tree in _trees():
+        # Docstrings, messages and all other strings.
+        strings = [
+            node.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        ]
+        texts[f"{module}.py"] = "\n".join(strings)
+    for path in sorted((ROOT / "native/src").rglob("*.rs")):
+        strings = re.findall('"[^"\n]*"', path.read_text("utf-8"))
+        texts[path.name] = "\n".join(strings)
+    for name in sorted(old):
+        # A plain word, such as "destination", is only a name where it is used as one.
+        plain = re.fullmatch("[a-z]+", name)
+        pattern = (
+            rf"\b{name}=|`{name}`|(?m:^ *{name}:)" if plain else rf"(?<!\w){name}(?!\w)"
+        )
+        for where, text in texts.items():
+            found = re.search(pattern, text)
+            assert not found, f"{where}: {found and found[0]}"
 
 
 @pytest.mark.parametrize("name", led_protocols.__all__)
