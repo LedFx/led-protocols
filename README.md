@@ -52,9 +52,9 @@ program sends them. So does `DmxUsbProEncoder`, which is in `led_protocols`.
 | --- | --- | --- | --- |
 | [Adalight](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/adalight.md) | `encode_adalight` | Arduino and others on a serial port | 65,536 |
 | [Art-Net](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/artnet.md) | `ArtNetSender`, `SharedArtNetSender` | WLED, Art-Net nodes, stage lights | 5,592,405 |
-| [AWA](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/awa.md) | `encode_awa` | HyperSerial on an ESP32, ESP8266 or Pico. Not tried on a real one yet. | 4,096 |
+| [AWA](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/awa.md) | `encode_awa` | HyperSerial on an ESP32, ESP8266 or Pico | 4,096 |
 | [DDP](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/ddp.md) | `DDPSender` | WLED and other LED controllers | 1,431,655,765 |
-| [DMX USB Pro](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/dmx-usb-pro.md) | `DmxUsbProEncoder` | DMX lights, through a box on a serial port. Not tried on a real one yet. | 170 on a port |
+| [DMX USB Pro](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/dmx-usb-pro.md) | `DmxUsbProEncoder` | DMX lights, through a box on a serial port | 170 on a port |
 | [E1.31 (sACN)](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/e131.md) | `E131Sender`, `SharedE131Sender` | WLED, sACN nodes, stage lights | 10,922,496 |
 | [Govee](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/govee.md) | `encode_govee` | Govee lights with local control | 255 segments |
 | [Hue Entertainment](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/hue.md) | `HueSender`, `encode_hue` | Philips Hue, through the bridge | 256 channels |
@@ -65,11 +65,16 @@ program sends them. So does `DmxUsbProEncoder`, which is in `led_protocols`.
 | [OSC](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/osc.md) | `OSCSender` | Programs that take OSC | 1,000,000 |
 | [Twinkly](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/twinkly.md) | `TwinklySender` | Twinkly | 76,800 RGB, 57,600 RGBW |
 | [UDP realtime](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/udp_realtime.md) | `UDPRealtimeSender` | WLED, HyperHDR | 65,536 |
-| [WiZ](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/wiz.md) | `WizSender` | WiZ lamps and strips with color. Not tried on a real one yet. | 1 color, or 12 runs of segments |
-| [Yeelight](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/yeelight.md) | `YeelightSender`, `encode_yeelight` | Yeelight lamps and back lights, no Cubes. Not tried on a real one yet: [tell us](https://github.com/LedFx/led-protocols/issues) how it goes. | 1 color |
+| [WiZ](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/wiz.md) | `WizSender` | WiZ lamps and strips with color | 1 color, or 12 runs of segments |
+| [Yeelight](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/yeelight.md) | `YeelightSender`, `encode_yeelight` | Yeelight lamps and back lights, no Cubes | 1 color |
 | [The SDK of a maker](https://github.com/LedFx/led-protocols/blob/main/docs/protocols/rgb_gather.md) | `RGBGather` | Lights with a library of their own | 1,000,000 |
 
 The numbers are what the sender takes. Most lights take far fewer.
+
+Art-Net, DDP, E1.31 (sACN) and UDP realtime were
+[shown on a real WLED](https://github.com/LedFx/led-protocols/blob/main/docs/senders.md#on-a-real-light).
+The others were not on a real light yet. If you have a light for one of them,
+[tell us](https://github.com/LedFx/led-protocols/issues) how it goes.
 
 [How every sender works](https://github.com/LedFx/led-protocols/blob/main/docs/senders.md) is the page to begin with.
 

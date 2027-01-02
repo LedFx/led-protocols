@@ -130,13 +130,14 @@ def art_net(
     start: int = 1,
     before: bytes = b"",
     sync: bool = False,
+    universe: int = 1,
 ) -> ArtNetSender:
     return captured(
         lambda: ArtNetSender(
             "127.0.0.1",
             pixels,
             port=ART_NET_PORT,
-            universe=1,
+            universe=universe,
             universe_size=size,
             start_channel=start,
             pre_amble=before,
@@ -502,6 +503,23 @@ def test_art_net_lights_every_led(pixels: int, dtype: str, sync: bool) -> None:
         assert show(light, sent(sender)) == shown(frame, order)
         assert light.mode == MODE_ART_NET
         assert light.refused == ["Art-Net: opcode 0x5200"] * sync
+
+
+def test_art_net_and_wled_have_to_begin_with_the_same_universe() -> None:
+    """As docs/protocols/artnet.md says: WLED's settings page makes it 0 for Art-Net."""
+    frame = frame_of(340, "uint8")
+    packets = {}
+    for universe in (0, 1):
+        sender = art_net(340, universe=universe)
+        sender.send(frame)
+        packets[universe] = sent(sender)
+        light = Wled(340, port=ART_NET_PORT, universe=universe)
+        assert show(light, packets[universe]) == shown(frame)
+
+    # The first half is dropped, and the second stands in its place.
+    light = Wled(340, port=ART_NET_PORT, universe=1)
+    assert show(light, packets[0]) == shown(frame)[170:] + [DARK] * 170
+    assert light.refused == ["universe 0 isn't one of its own"]
 
 
 @pytest.mark.parametrize("pixels", [1, 128, 129, 500])
