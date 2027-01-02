@@ -3,8 +3,8 @@
 How long `led-protocols` needs to send a frame, beside other senders of the same protocols.
 
 These are the numbers of version 0.13.0, measured on 2 January 2027, before its release, at commit `5f3d1e7`.
-What was added after that doesn't change these sends: each needs the same number of instructions in our
-code, within 0.1 %.
+What was added after that doesn't change these sends: with 170 and 1,000 LEDs each needs the same number of
+instructions in our code, within 0.2 %.
 
 What was measured: a virtual machine on a Ryzen 7 5800X with Debian 13, nothing else running, and a
 network card of Linux that throws the packets away. No real network and no light took part. So the
