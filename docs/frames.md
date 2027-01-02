@@ -39,4 +39,7 @@ OSC sends the same whole numbers [divided by 255](protocols/osc.md#levels).
 ## Who owns the frame
 
 `send` copies the frame before it works on it, and keeps no reference to yours. Don't
-change the frame from another thread while `send` runs. After that it is yours again.
+change the frame from another thread while `send` runs. It also has to keep its memory until
+`send` returns: don't call `array.resize(..., refcheck=False)` on it from another thread, and
+don't close or resize what an array made with `numpy.ndarray(buffer=...)` lies over, such as a
+`SharedMemory`. After that it is yours again.

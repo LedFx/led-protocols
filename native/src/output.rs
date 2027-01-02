@@ -5,9 +5,10 @@
 //! them and an `Output`, and a Python class around a `Mutex<State<Transport>>`:
 //!
 //! - its constructor takes `destination.receiver(None)?` and gives it to `Output::open`;
-//! - its `send` copies the frame with the GIL (an `Input`, which outlives the lock, into
-//!   `encoders::Channels` or `Banks`), and then, in `pace::work`, converts it, fills the
-//!   packets and calls `Output::send_frame`. `send_common` does that for `Input::common`;
+//! - its `send` takes the lock with `Input::lock` and copies the frame with the GIL (the
+//!   `Input` outlives the lock, and the copy goes into `encoders::Channels` or `Banks`).
+//!   Then, in `pace::work`, it converts it, fills the packets and calls
+//!   `Output::send_frame`. `send_common` does that for `Input::common`;
 //! - `connect`, `service` and `close(blackout)` are what `Sender` in `_sender.py` calls.
 //!   `ddp.rs` has them all. `lock`, `Output::check_open`, `Output::connected`, `Output::close`,
 //!   `Transport::captures` and `TestLockGate::hold_lock` are all that the methods need.

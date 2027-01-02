@@ -354,6 +354,13 @@ impl ArtNetEnginePart {
         })
         .and(Ok(true))
     }
+    fn _test_hold_lock(
+        &self,
+        py: Python<'_>,
+        gate: &crate::test_gate::TestLockGate,
+    ) -> PyResult<()> {
+        gate.hold_lock(py, &self.frame)
+    }
     /// Take the part out: its channels go dark at once. Gives the error if that failed.
     fn remove(&self, py: Python<'_>) -> PyResult<Option<String>> {
         let mut state = lock(py, &self.engine)?;
@@ -365,7 +372,7 @@ impl ArtNetEnginePart {
     fn put(
         &self,
         py: Python<'_>,
-        input: Input,
+        mut input: Input,
         then: impl FnOnce(&mut State<Transport>) -> PyResult<()> + Send,
     ) -> PyResult<()> {
         let kind = input
@@ -374,7 +381,7 @@ impl ArtNetEnginePart {
         // With white, a frame of red, green and blue is shorter than that.
         let ready = kind == 0 && self.count < self.sent_count && input.len() == self.sent_count;
         let result = {
-            let mut frame = lock(py, &self.frame)?;
+            let mut frame = input.lock(py, &self.frame)?;
             let count = if ready { self.sent_count } else { self.count };
             frame.input.snapshot(py, &input, kind, count)?;
             pace::part_work(

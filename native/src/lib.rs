@@ -158,6 +158,9 @@ impl EnginePart {
         self.put(py, input, |sender| sender.send().map_err(send_error))
             .map(Some)
     }
+    fn _test_hold_lock(&self, py: Python<'_>, gate: &test_gate::TestLockGate) -> PyResult<()> {
+        gate.hold_lock(py, &self.levels)
+    }
     /// Take the part out: its channels go dark at once. `discovery` names the
     /// universes that are left. Gives the error if the dark packets can't go out.
     fn remove(&self, py: Python<'_>, discovery: Vec<Vec<u8>>) -> PyResult<Option<String>> {
@@ -173,11 +176,11 @@ impl EnginePart {
     fn put<R: Send>(
         &self,
         py: Python<'_>,
-        input: Input,
+        mut input: Input,
         then: impl FnOnce(&mut Sender<Transport>) -> PyResult<R> + Send,
     ) -> PyResult<R> {
         let result = {
-            let mut levels = lock(py, &self.levels)?;
+            let mut levels = input.lock(py, &self.levels)?;
             let kind = levels.snapshot(py, &input)?;
             pace::part_work(
                 py,

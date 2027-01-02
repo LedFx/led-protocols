@@ -312,9 +312,9 @@ pub struct StatefulEngine {
     each: usize,
 }
 impl StatefulEngine {
-    fn send_input(&self, py: Python<'_>, input: Input, kind: u8) -> PyResult<bool> {
+    fn send_input(&self, py: Python<'_>, mut input: Input, kind: u8) -> PyResult<bool> {
         let result = {
-            let mut state = lock(py, &self.inner)?;
+            let mut state = input.lock(py, &self.inner)?;
             state.output.check_open()?;
             state.current.snapshot(py, &input, kind, self.count)?;
             let state = &mut *state;

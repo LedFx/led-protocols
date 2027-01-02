@@ -91,9 +91,9 @@ pub struct DmxUsbProEnginePart {
     each: usize,
 }
 impl DmxUsbProEnginePart {
-    fn fill_input(&self, py: Python<'_>, input: Input) -> PyResult<()> {
+    fn fill_input(&self, py: Python<'_>, mut input: Input) -> PyResult<()> {
         let result = {
-            let mut levels = lock(py, &self.levels)?;
+            let mut levels = input.lock(py, &self.levels)?;
             let kind = levels.snapshot(py, &input)?;
             pace::part_work(
                 py,
@@ -130,6 +130,9 @@ impl DmxUsbProEnginePart {
     /// Put a frame into the next picture.
     fn fill(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<()> {
         self.fill_input(py, Input::new(frame)?)
+    }
+    fn _test_hold_lock(&self, py: Python<'_>, gate: &TestLockGate) -> PyResult<()> {
+        gate.hold_lock(py, &self.levels)
     }
     /// Take the part out. The next picture has its channels dark.
     fn remove(&self, py: Python<'_>) -> PyResult<()> {

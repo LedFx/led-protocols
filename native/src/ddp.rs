@@ -132,9 +132,9 @@ pub struct PacketEngine {
     each: Option<usize>,
 }
 impl PacketEngine {
-    fn send_input(&self, py: Python<'_>, input: Input) -> PyResult<()> {
+    fn send_input(&self, py: Python<'_>, mut input: Input) -> PyResult<()> {
         let result = {
-            let mut s = lock(py, &self.inner)?;
+            let mut s = input.lock(py, &self.inner)?;
             s.output.check_open()?;
             let kind = s.banks.snapshot_input(py, &input)?;
             let s = &mut *s;
