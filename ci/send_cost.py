@@ -22,9 +22,9 @@ from typing import TypedDict
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = Path(__file__).with_name("send_cost_cases.py")
-# What is marked. Code that didn't change differs by up to 0.4 %, also when other code did:
-# see CONTRIBUTING.md.
-LIMIT = 0.03
+# What is marked: more than twice the largest difference that was measured without a change
+# in the code of a case, 0.4 %. See CONTRIBUTING.md.
+LIMIT = 0.01
 
 
 class Report(TypedDict):

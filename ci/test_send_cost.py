@@ -32,7 +32,7 @@ def test_a_dump_too_many_is_an_error() -> None:
 
 def test_the_largest_change_comes_first_and_only_large_ones_are_marked() -> None:
     base = {"same": 100.0, "slower": 1_000.0, "a little": 100.0, "faster": 100.0}
-    head = {"same": 100.0, "slower": 1_450.0, "a little": 102.0, "faster": 90.0}
+    head = {"same": 100.0, "slower": 1_450.0, "a little": 100.8, "faster": 90.0}
     lines = table(
         {name: Count(each) for name, each in base.items()},
         {name: Count(each) for name, each in head.items()},
@@ -40,7 +40,7 @@ def test_the_largest_change_comes_first_and_only_large_ones_are_marked() -> None
     assert [line for line in lines if line.startswith("| ")][2:] == [
         "| slower | 1,000 | 1,450 | **+45.0%, more work** |",
         "| faster | 100 | 90 | **-10.0%, less work** |",
-        "| a little | 100 | 102 | +2.0% |",
+        "| a little | 100 | 101 | +0.8% |",
         "| same | 100 | 100 | +0.0% |",
     ]
     assert "1 became more work and 1 less" in "\n".join(lines)
