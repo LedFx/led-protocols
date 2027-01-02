@@ -324,7 +324,8 @@ mise run fuzz kernels --seconds 600      # those of one area, or one target
 This builds the library as a release has it. `--checked` also turns on the checks for overflows
 and those of the standard library. They find some faults earlier and hide others, so CI does both.
 The transport's targets send to loopback and to multicast groups: run them in a network namespace
-(`unshare -rn`, with `lo` up) if others are on your network.
+(`unshare -rn`, with `lo` up) if others are on your network. Under WSL with mirrored networking they
+need one in any case: there 127.0.0.1 leads through Windows, and they can fail.
 
 `native/fuzz/run.py` has more: threads, also on a Python without a GIL, with AddressSanitizer or
 ThreadSanitizer, the library's tests with AddressSanitizer or on an emulated processor, and the
