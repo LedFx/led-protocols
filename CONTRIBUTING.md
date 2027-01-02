@@ -321,8 +321,9 @@ from these.
 
 ### In CI
 
-`memory-safety.yml` runs every week, and by hand. It fuzzes on x86-64 and ARM64, runs the tests
-with AddressSanitizer on Linux, Windows and macOS, and the kernels on emulated processors with and
+Each pull request tries the kernels and the transport with made-up inputs. `memory-safety.yml` does
+the rest, every week and by hand. It fuzzes on x86-64 and ARM64, runs the tests with
+AddressSanitizer on Linux, Windows and macOS, and the kernels on emulated processors with and
 without AVX2 and AVX-512. Its last job compares all that ran with the list of the unsafe code. A
 block that nothing reached fails it, so a new one needs a test or a target. What can't be reached
 stands in `ci/unsafe_exceptions.toml` with the reason.
