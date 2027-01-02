@@ -67,13 +67,11 @@ The tables leave a case out, and say why, when its sender reported an error or c
 packets were lost without `netem`, or when its rounds differ by more than 5 %. Measure such a case
 again with `--into`.
 
-On an AMD Zen 3 processor the tight loop has two speeds for some senders, up to a fifth apart (Ryzen 7
-5800X, Linux 6.12.124, 2 January 2027). The kernel copies a packet with one instruction, `rep movsb`.
-That one is slow when the packet of the program and the buffer of the kernel start at nearly the same
-place in their pages of 4 KiB, and the packet begins at bytes 13 to 43 of a cache line. The
-kernel keeps using one buffer, also for the next process, so a whole round can be slow or
-fast. It hits each sender with other buffers, so no setting is fair to all. Such a case is left out like
-any other.
+On an AMD Zen 3 processor some senders had two speeds in the tight loop, sometimes for a whole round
+(Ryzen 7 5800X, Linux 6.12.124, 2 January 2027). The likely cause is the kernel's copy of a packet. With
+a bare `socket.send` it took longer when the packet lay at some places in memory, and a send then took
+8 to 20 % longer: see [the ideas for speed](../../docs/speed-ideas.md#packets-at-the-start-of-a-cache-line).
+That this is what slowed those senders was not shown. Such a case is left out like any other.
 
 ## What it needs
 
