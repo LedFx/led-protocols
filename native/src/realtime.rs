@@ -6,7 +6,8 @@ use crate::{
     original::Original,
     osc,
     output::{Output, lock},
-    transport::{DatagramTransport, Transport, TransportInfo, send_error},
+    pace::{self, Sends},
+    transport::{DatagramTransport, LetGo, Transport, TransportInfo, send_error},
 };
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::{io, sync::Mutex, time::Instant};
@@ -258,6 +259,12 @@ impl<T: DatagramTransport> State<T> {
         Ok(true)
     }
 }
+impl Sends for State<Transport> {
+    fn keep_gil(&mut self, let_go: Option<LetGo>) {
+        self.output.transport.keep_gil(let_go);
+    }
+}
+
 /// What Python's time.monotonic() says, without a call of it for each frame.
 struct Clock {
     start: Instant,
@@ -295,7 +302,7 @@ impl StatefulEngine {
             state.output.check_open()?;
             state.current.snapshot(py, &input, kind, self.count)?;
             let state = &mut *state;
-            py.detach(|| state.send(now))
+            pace::work(py, state, self.count, |state| state.send(now))
         };
         drop(input);
         result.map_err(send_error)

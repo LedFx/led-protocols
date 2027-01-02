@@ -6,7 +6,8 @@ use crate::{
     encoders::{Channels, SendError, push_base64},
     input::Input,
     output::{Output, lock},
-    transport::{DatagramTransport, Transport},
+    pace::{self, Sends},
+    transport::{DatagramTransport, LetGo, Transport},
 };
 use pyo3::{exceptions::PyValueError, prelude::*};
 use ring::hmac;
@@ -234,6 +235,12 @@ impl<T: DatagramTransport> State<T> {
     }
 }
 
+impl Sends for State<Transport> {
+    fn keep_gil(&mut self, let_go: Option<LetGo>) {
+        self.output.transport.keep_gil(let_go);
+    }
+}
+
 #[pyclass]
 pub struct WizEngine {
     inner: Mutex<State<Transport>>,
@@ -246,7 +253,7 @@ impl WizEngine {
             state.output.check_open()?;
             state.channels.snapshot(py, &input, kind, self.channels)?;
             let state = &mut *state;
-            py.detach(|| {
+            pace::work(py, state, self.channels, |state| {
                 let unix_time = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |since| since.as_secs());

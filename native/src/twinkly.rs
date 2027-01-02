@@ -5,7 +5,8 @@ use crate::{
     encoders::{Channels, SendError},
     input::Input,
     output::{Output, lock},
-    transport::{DatagramTransport, Transport},
+    pace::{self, Sends},
+    transport::{DatagramTransport, LetGo, Transport},
 };
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::{ops::Range, sync::Mutex};
@@ -169,6 +170,12 @@ impl<T: DatagramTransport> State<T> {
     }
 }
 
+impl Sends for State<Transport> {
+    fn keep_gil(&mut self, let_go: Option<LetGo>) {
+        self.output.transport.keep_gil(let_go);
+    }
+}
+
 #[pyclass]
 pub struct TwinklyEngine {
     inner: Mutex<State<Transport>>,
@@ -183,7 +190,7 @@ impl TwinklyEngine {
             state.output.check_open()?;
             state.channels.snapshot(py, &input, kind, self.channels)?;
             let state = &mut *state;
-            py.detach(|| state.send())
+            pace::work(py, state, self.channels, |state| state.send())
         };
         drop(input);
         Ok(result?)

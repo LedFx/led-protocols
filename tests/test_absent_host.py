@@ -49,6 +49,10 @@ made = subprocess.run(
 if made.returncode:
     print(f"no veth pair: {made.stderr}", file=sys.stderr)
     sys.exit(77)
+# What waits for ARP counts as unsent. Have Linux drop the oldest before it fills the
+# send buffer, also where the default is a small one.
+with open("/proc/sys/net/ipv4/neigh/v0/unres_qlen_bytes", "w") as limit:
+    limit.write("32768")
 """
 
 # A DDP sender with a receiver on loopback, and ICMP errors about its datagrams.
@@ -56,6 +60,8 @@ _FORGED = """
 from led_protocols import DDPSender
 
 receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+# Some systems have a default that holds less than the largest frame here.
+receiver.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
 receiver.bind(("127.0.0.1", 0))
 receiver.settimeout(2)
 port = receiver.getsockname()[1]
@@ -320,6 +326,7 @@ source_port = receiver.recvfrom(2048)[1][1]
 # still sees them all.
 receiver.close()
 wire = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_UDP)
+wire.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
 stop = threading.Event()
 
 def flood():
