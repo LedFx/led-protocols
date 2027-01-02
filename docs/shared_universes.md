@@ -1,6 +1,7 @@
 # Several lights in the same universes
 
-Two senders can't share a universe. Each packet has all channels of its universe, so each
+Art-Net and sACN send levels in universes of up to 512 channels, and a light uses some of them. Two
+senders can't share a universe. Each packet has all channels of its universe, so each
 sender would turn the other's lights dark. `SharedArtNetSender` and `SharedE131Sender` are
 one sender for several lights, each with channels of its own:
 
@@ -50,10 +51,10 @@ with SharedE131Sender.multicast(source_name="example") as sender:
 - A universe without another light goes dark three times, as a packet can get lost and some nodes
   show the last levels for good. In sACN that is at once, and then its stream ends. In Art-Net it is
   at once, and with the next two pictures. After an error these three start again. So go on with
-  `send`, or call `service` every `service_interval` for two more seconds, also if no light is left. `close`
-  sends the rest.
-- Lights come and go while the sender stays: sequence numbers go on, and so does the sACN
-  CID.
+  `send`, or call `service` every `service_interval` for two more seconds, also if no light is left.
+  `close` sends the rest.
+- Lights come and go while the sender stays: sequence numbers go on, and in sACN
+  [the sender's own ID](protocols/e131.md#the-same-sender-tomorrow) too.
 
 ## Channels that the program sets itself
 

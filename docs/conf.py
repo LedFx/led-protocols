@@ -32,6 +32,8 @@ myst_heading_anchors = 4
 
 html_theme = "furo"
 html_title = project
+html_logo = "_static/logo/icon.svg"
+html_favicon = "_static/logo/favicon.ico"
 html_baseurl = os.environ.get("READTHEDOCS_CANONICAL_URL", "")
 html_static_path = ["_static"]
 html_css_files = ["site.css"]

@@ -138,6 +138,9 @@ both licenses too, as section 5 of the Apache license has it, without further te
 code of others under another license into the library. Simulated lights may have it, with the
 [rules for them](tests/reference/README.md#rules).
 
+The LedFx logo was designed by Matthew Bowley. It is not under this library's licenses: see
+[Using the logo](https://github.com/LedFx/branding#using-the-logo).
+
 ## Pull requests and CI
 
 The title is a [Conventional Commit](https://www.conventionalcommits.org), since it becomes the
@@ -176,7 +179,8 @@ SHA-256 of each wheel.
 
 The source distribution has the Rust sources, the locked dependencies, the build hook, the
 documentation, the tests with their fixtures, and the CI scripts. It leaves out the simulated
-lights under a copyleft license and their tests, and the program in `native/bench/registered_io`.
+lights under a copyleft license and their tests, the program in `native/bench/registered_io`, and
+the website's font and logo.
 `excludes` in `pyproject.toml` names them. CI builds and tests it outside a checkout.
 
 Which wheels are built is set in `[tool.cibuildwheel]` in `pyproject.toml`, and on which runner
@@ -264,9 +268,9 @@ A release build is one unit with link time optimization (`[profile.release]` in
 
 ## SIMD
 
-Levels become bytes in `native/src/convert.rs`, with one kernel for `float32` and one for
-`float64`. Every kernel looks at every level, and there is no way around the check. Which one runs is decided when the program runs. Nothing is built for the CPU
-of the build computer.
+Levels become bytes in `native/src/convert.rs`, with one kernel for `float32` and one for `float64`.
+Every kernel looks at every level, and there is no way around the check. Which one runs is decided
+when the program runs. Nothing is built for the CPU of the build computer.
 
 | | x86-64 | AArch64 | Others |
 | --- | --- | --- | --- |
@@ -296,11 +300,12 @@ cd native
 cargo test --locked --release --lib convert::tests::benchmark_supported_kernels -- --ignored --exact --nocapture --test-threads=1
 ```
 
-The workflow "Manual SIMD validation and measurements" (`simd-benchmark.yml`) is started by hand.
-On Linux x86-64 and ARM64, macOS Intel and ARM64 and Windows it tests the kernels, measures them
-against the scalar code, and compares whole calls of today's build with the pinned build of
-`12d9030`. Or choose one runner, and another commit to compare with. The wheels, programs, sources and their SHA-256 are frozen before and checked after. It
-releases nothing, and no release waits for it.
+The workflow "Manual SIMD validation and measurements" (`simd-benchmark.yml`) is started by hand. It
+runs on Linux x86-64 and ARM64, macOS Intel and ARM64, and Windows. It tests the kernels and
+measures them against the scalar code. Then it compares whole calls of today's build with the pinned
+build of `12d9030`. Or choose one runner, and another commit to compare with. The wheels, programs,
+sources and their SHA-256 are frozen before and checked after. It releases nothing, and no release
+waits for it.
 
 Say what a number is of. A kernel's time has neither the copy of the frame nor the packing and the
 way through Python. A whole call has them. Neither says how many frames a network or a light takes.
@@ -312,11 +317,10 @@ What was found so far:
   are why the packing routes above are used where they are. 128 LEDs is a careful choice,
   not the measured best. Adalight was measured in BRG, and in RGB separately, when it still had
   code of its own for the order.
-- With 50,000 LEDs in RGB, encoding for Adalight took about as long as LedFx's earlier NumPy
-  code for `uint8`. For `float64` it reached only about 0.38 times its throughput. The old
-  code checked less and did not copy the frame. This is still so.
-- A frame of OSC that doesn't change can cost more than it did in LedFx, as the sender copies it
-  before it compares.
+- With 50,000 LEDs in RGB, encoding for Adalight took about as long as plain NumPy code for `uint8`.
+  For `float64` it reached only about 0.38 times the throughput. The NumPy code checks less and
+  doesn't copy the frame.
+- A frame of OSC that doesn't change still costs a copy, as the sender copies it before it compares.
 
 `validation/` lists the evidence of earlier measurements, and the commit that has it.
 [`docs/speed-ideas.md`](docs/speed-ideas.md) has ideas that were measured and left out. Add yours there.

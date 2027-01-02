@@ -70,8 +70,8 @@ white and 255, 176, 176, 112 for neutral white. On the Pico the neutral one star
 numbers for cold white too: send the calibration above.
 
 **You send it** with [`white_mode`](../colors.md) `"zero"`, `"brighter"` or `"accurate"`, or with
-`"given"` and a fourth value for each LED in the frame. This needs firmware 11 (March 2026) or later: an older one drops the frame. The board doesn't
-calibrate then, so you can't give both.
+`"given"` and a fourth value for each LED in the frame. This needs firmware 11 (March 2026) or
+later: an older one drops the frame. The board doesn't calibrate then, so you can't give both.
 
 Firmware for WS281x and WS2801 refuses a frame with a white mode. Firmware for APA102 takes
 the fourth level as the brightness, so with `"zero"` its strip stays dark. Leave
@@ -171,7 +171,7 @@ the port ([source](https://github.com/awawa-dev/HyperHDR/blob/56912d746cebd3c7fa
 
 ## Sources
 
-We know AWA from the code of its makers:
+Everything here is from the code of its makers:
 
 - HyperHDR, at [56912d7](https://github.com/awawa-dev/HyperHDR/tree/56912d746cebd3c7fa78186991574758554cce7c):
   the packet, and how to open the port.

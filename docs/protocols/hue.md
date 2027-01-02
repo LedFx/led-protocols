@@ -54,8 +54,8 @@ the next session, and overwrites that in `close`.
 
 Making a sender checks its arguments and opens no socket.
 
-- `connect(timeout=5.0)` blocks until the session stands. 0 seconds are never enough for that. Run it in a worker thread if your program
-  has an event loop. It does nothing if the session stands.
+- `connect(timeout=5.0)` blocks until the session stands. 0 seconds are never enough for that. Run
+  it in a worker thread if your program has an event loop. It does nothing if the session stands.
 - `send(frame)` sends one frame, and tries that in any case. `send_timeout` counts from where it has to
   wait: for another thread, or for the system, if that takes no more at the moment. So a computer
   that stands still for a moment loses no frame by it.
@@ -120,7 +120,7 @@ message = encode_hue(
 
 The tests run the sender against a separate DTLS server made with OpenSSL. It was not tried on a
 real bridge: which reason a bridge gives for a refusal, and how it takes an area with more than
-20 channels, we know only from the description.
+20 channels, is known only from the description.
 
 ## Sources
 

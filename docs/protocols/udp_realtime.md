@@ -60,25 +60,17 @@ holds for `WARLS`, and for `adaptive_smallest`, which uses `DRGB` for it.
 Without `skip_unchanged` every frame is sent. With `WARLS` and `adaptive_smallest` a packet
 for an unchanged frame can then be without LEDs: it only keeps the light in realtime mode.
 
-`send` returns `True` when something was sent, also if that was only a repeat, and `False`
-when the frame was left out as unchanged.
-
-If your program has no new frame, call [`service()`](../senders.md#a-picture-that-stands-still)
-every `service_interval` seconds, which is `keepalive_interval`. It sends what an equal frame would
-send, and does so after four fifths of that time already, as a call can come a little early.
+[The page on frames](../frames.md#when-two-frames-are-equal) says which frames are equal. `WARLS`
+finds the changed LEDs in the same way. If your program has no new frame,
+[call `service()`](../senders.md#a-picture-that-stands-still): `service_interval` is
+`keepalive_interval`.
 
 With the default one repeat may get lost: if `service()` comes up to 5% late, the next one arrives
 before the `timeout` is over. Of `timeout=1` only 0.03 seconds are left then, and a Wi-Fi network
 can take longer than that. So give 2 seconds or more, or a `keepalive_interval` of 0.25. If you
 give a longer `keepalive_interval` than the default, a single lost packet can let the light go.
 
-The first frame is always sent. After a `send` that failed, every frame counts as new.
-Frames are compared by their original values, before they become bytes, and `WARLS` finds
-the changed LEDs in the same way. Equal numbers of different types are equal, and so are 0.0
-and -0.0.
-
-A frame has 200 ms to go out. After that `send` raises [`OSError`](../errors.md). After `close`
-WLED shows the last frame until the timeout is over.
+After `close` WLED shows the last frame until the timeout is over.
 
 ## Sources
 

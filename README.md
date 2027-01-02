@@ -34,7 +34,7 @@ with DDPSender("192.0.2.10", 100) as light:
     light.send(frame)
 ```
 
-WLED goes back to its own effect a few seconds after the last frame. So a program sends frames all
+WLED goes back to its own effect 2.5 seconds after the last frame. So a program sends frames all
 the time, or [keeps the last one alive](https://github.com/LedFx/led-protocols/blob/main/docs/senders.md#a-picture-that-stands-still).
 
 ## Protocols
@@ -74,50 +74,30 @@ The numbers are what the sender takes. Most lights take far fewer.
 
 ## Frames and levels
 
-A frame (`led_protocols.Frame`) is one of
-
-- `bytes`, `bytearray` or a `memoryview` of contiguous unsigned bytes: red, green and blue of
-  the first LED, then of the next.
-- a NumPy array of shape `(LEDs, 3)`, of integers, floats or booleans.
-
-Levels go from 0 to 255 in every protocol. What is below becomes 0, what is above becomes 255,
-and floats are cut off, not rounded. NaN raises `ValueError`. OSC sends the level divided by 255.
-[The page on frames](https://github.com/LedFx/led-protocols/blob/main/docs/frames.md) has the details.
-
-`send` copies the frame first. Don't change it in another thread until `send` is back.
+A frame is `bytes` with the red, green and blue of the first LED, then of the next, or a NumPy
+array of shape `(LEDs, 3)`. Levels go from 0 to 255 in every protocol.
+[The page on frames](https://github.com/LedFx/led-protocols/blob/main/docs/frames.md) has the other
+types, what becomes of a level outside, and when you may change a frame again.
 
 ## Errors
 
-- `ValueError` and `TypeError`: the sender doesn't take the frame or a setting, and nothing was
-  sent.
-- `OSError`: the system could not send, or not in time. It is a `ConnectionRefusedError` if
-  nothing listens on the light's port, and has the `errno` `EHOSTUNREACH` or `ENETUNREACH` if
-  there is no way to the light.
-- `RuntimeError`: the sender is closed, or it is for Hue or Yeelight, which have a session, and
-  `connect()` was not called yet.
-
-A `send` that succeeds doesn't prove that the light is there, because UDP has no answer. The
-error often comes with a later `send`. Multicast and broadcast never report a light that is
-gone. Hue and Yeelight do answer: their `connect()` raises `TimeoutError` if none came in time.
-[More about errors](https://github.com/LedFx/led-protocols/blob/main/docs/errors.md).
-
-An address is a `str` or an `ipaddress.IPv4Address`. Strings can be host names, which are
-looked up when the sender is made. Only `HueSender` sends over IPv6, and it takes no host
-names. The others raise `ValueError` for an `IPv6Address`. So do all for an empty address and for
-`0.0.0.0`, which would be your own computer.
+`send` raises `ValueError` or `TypeError` for a frame that it doesn't take, and `OSError` if the
+system could not send it. If it succeeds, that doesn't prove that the light is there, because UDP has
+no answer. [The page on errors](https://github.com/LedFx/led-protocols/blob/main/docs/errors.md) has
+all of them, and how you notice a light that is gone.
 
 ## Threads and the GIL
 
 Threads can share a sender. Its calls wait for each other, so frames never mix. With `HueSender`,
 `send` can raise `TimeoutError` if several threads send without a pause.
 
-`send` blocks until the system has taken the whole frame, for 200 ms at most, and before
-that waits for a call of another thread. Other Python threads run while it waits, and while
-it converts and sends a large frame. A small one, of up to 4,096 LEDs in 8 packets on Linux
-and 4 elsewhere, goes out with the GIL. That takes less than 50 us on a desktop computer, and
-to get the GIL back from a thread that computes in Python takes 5 ms. In an `asyncio` program
-call it in a worker thread if 200 ms are too long for your event loop, and
-`connect()` of Hue and Yeelight always.
+`send` blocks until the system has taken the whole frame, for 200 ms at most, and before that waits
+for a call of another thread. Other Python threads run while it waits, and while it converts and
+sends a large frame. A small one, of up to 4,096 LEDs in 8 packets on Linux and 4 elsewhere, goes
+out with the GIL. That takes less than 50 µs on a desktop computer. To get the GIL back from a
+thread that computes in Python takes up to 5 ms, Python's switch interval ([measured for
+#124](https://github.com/LedFx/led-protocols/pull/124)). In an `asyncio` program call it in a worker
+thread if 200 ms are too long for your event loop, and `connect()` of Hue and Yeelight always.
 
 The library starts no threads. If your program has no new frame, it has to call `service()` from
 time to time, but not for Nanoleaf and Open Pixel Control. For E1.31 call it while frames go out too.

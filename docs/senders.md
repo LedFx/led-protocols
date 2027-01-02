@@ -13,11 +13,16 @@ Every sender works like this: [`ArtNetSender`](protocols/artnet.md),
 [`OPCSender`](protocols/opc.md), [`OSCSender`](protocols/osc.md),
 [`TwinklySender`](protocols/twinkly.md), [`UDPRealtimeSender`](protocols/udp_realtime.md),
 [`WizSender`](protocols/wiz.md) and [`YeelightSender`](protocols/yeelight.md). So do the
-[shared senders](shared_universes.md), but for `pixel_count` and `send`.
+[shared senders](shared_universes.md), but they have no `pixel_count`, and their `send` takes no
+frame.
 
-The light's address comes first, a host name, an IPv4 address or an `IPv4Address`, and then the
-number of LEDs. All other settings have names and defaults. `led_protocols.Sender` is the type of
+The light's address comes first, and then the number of LEDs. All other settings have names and
+defaults. `led_protocols.Sender` is the type of
 all senders for one light. The shared senders have their own.
+
+The address is a host name, an IPv4 address or an `ipaddress.IPv4Address`. A host name is looked up
+once, when the sender is made. An empty address and `0.0.0.0`, which would be your own computer, raise
+`ValueError`. So does an `IPv6Address`: only `HueSender` sends over IPv6, and it takes no host names.
 
 Some lights need more, or something else:
 
@@ -32,12 +37,13 @@ Some lights need more, or something else:
 
 | | |
 | --- | --- |
-| `send(frame)` | Sends a [frame](frames.md). Gives `True` if something went out, and `False` if the sender left the frame out, as unchanged or as too early. |
+| `send(frame)` | Sends a [frame](frames.md). Gives `True` if something went out, and `False` if the sender left the frame out, as unchanged or as too early. If the system takes no more packets, it waits [200 ms at most](sending.md) and then raises [`OSError`](errors.md). |
 | `connect(timeout=5.0)` | Opens the way to the light. `with` does it, and so does the first `send`, but [not for Hue and Yeelight](#lights-with-a-session). |
 | `service()` | Sends the newest frame again if that is due. See below. |
 | `service_interval` | How often to call `service()` at least, in seconds, or `None` if never. |
 | `close(blackout=False)` | Ends the sender for good. `with` does it. The light keeps what it shows, but sACN [ends its stream](protocols/e131.md#synchronization-discovery-and-the-end). |
-| `connected`, `closed` | |
+| `connected` | Whether the way to the light is open. With Hue and Yeelight that is a session. With the others it doesn't say that the light is there. |
+| `closed` | Whether `close` was called. |
 | `pixel_count` | The LEDs in a frame. |
 
 ## A picture that stands still
@@ -57,14 +63,19 @@ with DDPSender("192.0.2.10", 100) as light:
         light.service()
 ```
 
-If you do that, one lost packet does no harm with any light that is known to let go after some
-seconds, also if your calls come up to 5% late. It sends the newest frame that you gave to
-`send`, and only if none went out for four fifths of
-`service_interval`, or 0.8 seconds in sACN: so a call that comes a little early is not in vain. If that frame could not go
-out, `service` tries again at once: because `send` raised an `OSError`, or because it gave `False`
-for a frame that came too soon, as LIFX, WiZ and Yeelight lights don't take every one. A frame that
-`send` refused with a `ValueError` doesn't count. Before the first frame and after `close()`
-`service` does nothing. It raises [the errors of `send`](errors.md).
+Then one lost packet does no harm, also if your calls come up to 5% late. That holds for every light
+that is known to let go after some seconds.
+
+`service` sends the newest frame that you gave to `send`, and only if nothing went out for four fifths
+of `service_interval`, or 0.8 seconds in sACN. So a call that comes a little early is not in vain. It
+doesn't wait for that if the newest frame has not gone out yet:
+
+- `send` raised an `OSError`.
+- `send` gave `False` because the frame came too soon. LIFX, WiZ and Yeelight lights don't take every
+  one.
+
+A frame that `send` refused with a `ValueError` doesn't count. Before the first frame and after
+`close()` `service` does nothing. It raises [the errors of `send`](errors.md).
 
 Two protocols differ. LIFX lights keep their picture, so `service` only sends them a frame that they
 have not had yet. And sACN needs the calls also while frames go out, to

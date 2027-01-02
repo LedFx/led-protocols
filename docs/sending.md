@@ -6,10 +6,11 @@ when the system takes no more.
 
 ## One send for many packets
 
-Most of the time of a large frame is the system's, which handles each packet by itself. So on
-Linux and Windows a sender gives it the packets of one size together, up to 64 in one piece
-(`UDP_SEGMENT`, in Linux since 4.18, and `UDP_SEND_MSG_SIZE`, in Windows since 10 version 2004).
-The network card cuts the piece into the packets, or the system does if the card can't. The light gets the same packets in the same order.
+Most of the time of a large frame is the system's, which handles each packet by itself. So on Linux
+and Windows a sender gives it the packets of one size together, up to 64 in one piece. Linux has
+that since 4.18 (`UDP_SEGMENT`), and Windows since 10 version 2004 (`UDP_SEND_MSG_SIZE`). The
+network card cuts the piece into the packets, or the system does if the card can't. The light gets
+the same packets in the same order.
 
 This is done for a sender to one address. It isn't
 

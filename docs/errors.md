@@ -31,8 +31,9 @@ Multicast and broadcast have no one receiver, so nothing reports that one is gon
 **Linux.** An absent host is reported every few seconds, each time ARP gives up on it, and
 the sends in between succeed. Treat one `EHOSTUNREACH` as the host being gone, and don't
 take the next success as its return. A host that goes away while frames are sent to it
-takes longer to be reported the first time, up to about 50 seconds with the kernel's
-default settings, because Linux trusts the address it has cached until that expires. Only
+takes longer to be reported the first time. Linux trusts the address that it has cached for up to 45
+seconds, waits 5 more and asks three times, so it can take about 50 seconds with the default settings
+([arp(7)](https://man7.org/linux/man-pages/man7/arp.7.html)). Only
 an ICMP "destination unreachable" counts as a receiver that is gone. An expired TTL, or a
 datagram that needs fragmenting, fails nothing.
 

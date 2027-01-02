@@ -38,28 +38,18 @@ short path that is enough for 3,852 LEDs.
 
 ## Frames that don't change
 
-A frame equal to the last one is not sent, until `keepalive_interval` seconds have passed. Then it is sent again, so that a receiver that missed a packet catches up, and one that is
-gone is found. `None` never repeats a frame.
+A frame equal to the last one is not sent, until `keepalive_interval` seconds have passed. Then it
+is sent again, so that a receiver that missed a packet catches up, and one that is gone is found.
+`None` never repeats a frame.
 
-`send` returns `True` when something was sent, also if that was only a repeat, and `False`
-when the frame was left out as unchanged.
-
-If your program has no new frame, call [`service()`](../senders.md#a-picture-that-stands-still)
-every `service_interval` seconds, which is `keepalive_interval`. It sends what an equal frame would
-send, and does so after four fifths of that time already, as a call can come a little early.
-
-The first frame is always sent. After a `send` that failed, every frame counts as new.
-Frames are compared by their original values: 7.2 after 7.1 is a change, although both are sent
-as 7. Equal levels of different types are equal, and so are 0.0 and -0.0. Wider integers than
-`uint8`, and a `longdouble` frame that `float64` can't hold exactly, are compared by what they
-are sent as.
+[The page on frames](../frames.md#when-two-frames-are-equal) says which frames are equal. If your
+program has no new one, [call `service()`](../senders.md#a-picture-that-stands-still):
+`service_interval` is `keepalive_interval`.
 
 ## Levels
 
 A level is [cut off and clamped](../frames.md#what-becomes-of-a-level) to a whole number from 0
 to 255, divided by 255 and sent as a big-endian `float32`. 255 becomes 1.0, and so does 300.
-
-A frame has 200 ms to go out. After that `send` raises [`OSError`](../errors.md).
 
 ## Sources
 
