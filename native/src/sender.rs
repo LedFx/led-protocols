@@ -1,7 +1,7 @@
 //! E1.31 (sACN), after ANSI E1.31-2025: the streams of one sender and their end.
 use crate::clock::Clock;
 use crate::output::{Counters, with_descriptors};
-use crate::transport::{Datagram, DatagramTransport, Deadline, FRAME_TIMEOUT};
+use crate::transport::{Datagram, DatagramTransport, Deadline};
 use crate::universes::{Bank, Universe, Universes};
 use std::{
     io,
@@ -25,6 +25,8 @@ const REFRESH: Duration = Duration::from_millis(800);
 /// picture that doesn't change, and in 6.2.6.
 const GOODBYES: usize = 3;
 const DISCOVERY: Duration = Duration::from_secs(10);
+/// How long the end of streams waits for the OS to take its datagrams, all together.
+const GOODBYE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Where a frame's sync packet goes. A unicast sender sends it to its receiver,
 /// after the data and on the same connected socket, so a host with no route to
@@ -39,15 +41,6 @@ fn sync_destination(receiver: Option<SocketAddrV4>, sync: &[u8]) -> SocketAddrV4
         let [high, low] = address.map_or([0, 0], |a| [a[0], a[1]]);
         SocketAddrV4::new(Ipv4Addr::new(239, 255, high, low), E131_PORT)
     })
-}
-/// Whether a deadline is over. Never in memory, where nothing waits: a test on a computer
-/// that stands still for a moment must not lose its frame.
-fn late(
-    transport: &impl DatagramTransport,
-    clock: impl Fn() -> Instant,
-    deadline: &Deadline,
-) -> bool {
-    transport.can_wait() && deadline.is_over(clock)
 }
 pub struct Sender<T: DatagramTransport> {
     pub universes: Universes,
@@ -170,10 +163,6 @@ impl<T: DatagramTransport> Sender<T> {
             }
             let mut offset = 0;
             while offset < count {
-                if late(&self.transport, &self.native_clock, deadline) {
-                    self.counters.errors += 1;
-                    return Err(io::Error::new(io::ErrorKind::TimedOut, "sender deadline"));
-                }
                 match self
                     .transport
                     .send_batch(&datagrams[offset..count], deadline)
@@ -217,10 +206,6 @@ impl<T: DatagramTransport> Sender<T> {
         }
     }
     fn send_sync(&mut self, deadline: &mut Deadline) -> io::Result<()> {
-        if late(&self.transport, &self.native_clock, deadline) {
-            self.counters.errors += 1;
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "sync deadline"));
-        }
         self.sync[44] = self.sync_sequence;
         let d = Datagram {
             bytes: &self.sync,
@@ -274,13 +259,6 @@ impl<T: DatagramTransport> Sender<T> {
         let packets = &storage[..self.discovery.len()];
         let mut offset = 0;
         while offset < packets.len() {
-            if late(&self.transport, &self.native_clock, deadline) {
-                self.counters.errors += 1;
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "discovery deadline",
-                ));
-            }
             match self.transport.send_batch(&packets[offset..], deadline) {
                 Ok(n) if n > 0 && n <= packets.len() - offset => {
                     self.counters.datagrams += n as u64;
@@ -345,7 +323,7 @@ impl<T: DatagramTransport> Sender<T> {
             return Ok(false);
         }
         let now = (self.native_clock)();
-        let deadline = &mut Deadline::at(now + FRAME_TIMEOUT);
+        let deadline = &mut Deadline::of_frame();
         let time = self.clock.at(now);
         // Maintenance never advertises or refreshes an uninitialized source.
         if self.universes.all().iter().any(|u| u.used) {
@@ -375,7 +353,7 @@ impl<T: DatagramTransport> Sender<T> {
         if self.closed || !self.universes.all().iter().any(dark) {
             return None;
         }
-        let deadline = &mut Deadline::at((self.native_clock)() + Duration::from_secs(1));
+        let deadline = &mut Deadline::of_waiting(GOODBYE_TIMEOUT);
         self.transmit(Bank::Committed, false, deadline, dark)
             .and_then(|()| self.darken(GOODBYES - 1, deadline, Universe::left))
             .and_then(|()| self.end(deadline, Universe::left))
@@ -389,7 +367,7 @@ impl<T: DatagramTransport> Sender<T> {
             return None;
         }
         self.closed = true;
-        let deadline = &mut Deadline::at((self.native_clock)() + Duration::from_secs(1));
+        let deadline = &mut Deadline::of_waiting(GOODBYE_TIMEOUT);
         let mut result = Ok(());
         let dark = |u: &Universe| u.taken() || u.left();
         if blackout && self.universes.all().iter().any(dark) {
@@ -434,11 +412,6 @@ impl<T: DatagramTransport> Sender<T> {
             return result;
         }
         for _ in 0..GOODBYES {
-            if late(&self.transport, &self.native_clock, deadline) {
-                let late = io::Error::new(io::ErrorKind::TimedOut, "shutdown deadline");
-                result = result.and(Err(late));
-                break;
-            }
             result = result.and(self.transmit(Bank::Committed, true, deadline, &which));
         }
         if result.is_ok() {
