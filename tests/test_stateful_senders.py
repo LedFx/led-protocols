@@ -597,7 +597,7 @@ def test_service_never_repeats_without_an_interval() -> None:
 
 @pytest.mark.parametrize(
     "packet_type,timeout,interval",
-    [("DNRGB", 2, 1.0), ("WARLS", 255, 127.5), ("RGB (HyperHDR)", 60, 1.5)],
+    [("DNRGB", 2, 2 / 3), ("WARLS", 255, 85), ("RGB (HyperHDR)", 60, 2.5 / 3)],
 )
 def test_the_service_comes_in_time_for_the_timeout(
     packet_type: PacketType, timeout: int, interval: float

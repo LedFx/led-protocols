@@ -1049,10 +1049,11 @@ def test_a_shared_sender_is_used_like_every_other(make: Callable[[], Output]) ->
         interval = sender.service_interval
         assert interval is not None
         light.fill(b"new")  # It waits for send().
-        service_at(sender, interval * 0.8 - 0.01)
+        due = interval * 0.8 if make is art_net else 0.8
+        service_at(sender, due - 0.01)
         assert [levels[:3] for _, levels in output.levels()] == [b"abc"]
         for _ in range(3):
-            service_at(sender, interval)
+            service_at(sender, due + 0.01)
         assert [levels[:3] for _, levels in output.levels()] == [b"abc"]
         assert repr(sender).endswith("(1 light)") or repr(sender).endswith(", 1 light)")
     assert sender.closed and not sender.connected
@@ -1067,12 +1068,10 @@ def test_a_light_that_goes_puts_no_service_off(make: Callable[[], Output]) -> No
     goes.fill(b"def")
     CLOCK.now = 0.0
     output.sender.send()
-    interval = output.sender.service_interval
-    assert interval is not None
-    CLOCK.now = interval / 2
+    CLOCK.now = 0.5
     goes.remove()
     output.levels()
-    service_at(output.sender, interval)
+    service_at(output.sender, 0.8)
     sent = [(u, levels[:3]) for u, levels in output.levels()]
     assert [levels for levels in sent if levels != (2, bytes(3))] == [(1, b"abc")]
 

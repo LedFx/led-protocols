@@ -169,6 +169,7 @@ def udp_realtime() -> Iterator[tuple[str, str]]:
                 pixels,
                 packet_type=packet_type,
                 skip_unchanged=skip_unchanged,
+                keepalive_interval=1.0,
             )
         for number, frame in enumerate([*frames(pixels, dtype), bytes(pixels * 3)]):
             clock.now = number * 0.7

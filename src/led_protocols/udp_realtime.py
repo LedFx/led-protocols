@@ -15,9 +15,12 @@ PacketType = Literal[
     "DRGB", "WARLS", "DRGBW", "DNRGB", "adaptive_smallest", "RGB (HyperHDR)"
 ]
 
-# HyperHDR gives the LEDs back after this many seconds without a packet, whatever the
-# timeout, which its packets have no room for.
-_HYPERHDR_WAITS = 3
+# The packets for HyperHDR have no room for a timeout. After so many seconds without one WLED,
+# which takes them too, goes back to its own effect. HyperHDR does after 3.
+_HYPERHDR_WAITS = 2.5
+# So often a frame goes out in the timeout: then one may get lost, also if service() comes a
+# little late and the picture stood still just after the last call.
+_IN_A_TIMEOUT = 3
 
 
 class UDPRealtimeSender(_StatefulSender):
@@ -35,8 +38,8 @@ class UDPRealtimeSender(_StatefulSender):
     realtime mode.
 
     keepalive_interval: seconds after which an unchanged frame is sent again. None, the
-    default, is half the timeout, and 1.5 at most for "RGB (HyperHDR)". In WARLS and
-    adaptive_smallest a frame has only its changed LEDs, but once per interval it has
+    default, is a third of the timeout, so that one packet may get lost. For "RGB
+    (HyperHDR)" it is a third of 2.5 seconds at most. In WARLS and adaptive_smallest a frame has only its changed LEDs, but once per interval it has
     every LED, so that a light that lost a packet or restarted catches up, also while
     the picture changes.
 
@@ -69,7 +72,7 @@ class UDPRealtimeSender(_StatefulSender):
             hyperhdr = packet_type == "RGB (HyperHDR)"
             keepalive_interval = (
                 min(timeout, _HYPERHDR_WAITS) if hyperhdr else timeout
-            ) / 2
+            ) / _IN_A_TIMEOUT
         self._open(
             host,
             pixel_count,

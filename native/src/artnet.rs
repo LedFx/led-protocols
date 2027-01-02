@@ -2,7 +2,7 @@
 //! Wire padding never changes the logical stride.
 //! After the specification of Art-Net 4, document revision 1.4dp of 23 October 2025.
 use crate::{
-    clock::{Clock, python_clock},
+    clock::{Clock, due_after, python_clock},
     color::{self, Color, White},
     convert::Level,
     destination::SocketDestination,
@@ -28,9 +28,9 @@ use std::{
 
 /// Where the levels begin in an ArtDmx packet.
 const LEVELS: usize = 18;
-/// A picture that stands still is repeated after 0.8 to 1.0 s, as the specification
-/// recommends.
-const REFRESH: Duration = Duration::from_millis(800);
+/// How often `service` is to be called. The specification recommends to repeat a picture
+/// every 0.8 to 1.0 s, and WLED lets go after 2.5 s.
+const SERVICE_INTERVAL: Duration = Duration::from_millis(800);
 /// A node shows the last levels of a universe for good, and a packet can get lost. So the
 /// last of a universe, which are dark, go out this often.
 const GOODBYES: u8 = 3;
@@ -198,7 +198,8 @@ impl<T: DatagramTransport> State<T> {
             return self.transmit_staging(now);
         }
         let time = self.clock.at(now);
-        if self.last.is_none_or(|last| time - last < REFRESH) {
+        let is_early = |last| time - last < due_after(SERVICE_INTERVAL);
+        if self.last.is_none_or(is_early) {
             return Ok(false);
         }
         let picture = self.show(Bank::Committed, |u| u.used)?;

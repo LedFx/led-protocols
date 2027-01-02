@@ -92,7 +92,7 @@ class SharedE131Sender(_SharedSender):
     settings are those of E131Sender.
     """
 
-    service_interval: float | None = 1.0
+    service_interval: float | None = 0.5
     _engine: _e131.Engine
     # The layout and the priority of each light.
     _lights: dict[_e131.EnginePart, tuple[UniverseLayout, int]]
@@ -284,7 +284,7 @@ class E131Sender(Sender):
     For several lights in the same universes there is SharedE131Sender.
     """
 
-    service_interval: float | None = 1.0
+    service_interval: float | None = 0.5
     layout: E131Layout
     _engine: _e131.Engine
 

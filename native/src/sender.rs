@@ -16,8 +16,9 @@ const E131_PORT: u16 = 5568;
 const LEVELS: usize = 126;
 /// A picture goes out this often before the same one is left out (ANSI E1.31-2025, 6.6.2).
 const REPEATS: u8 = 3;
-/// It is then repeated after 0.8 to 1.0 s, and the universes are announced every ten
-/// seconds. A source that is silent for 2.5 s is dropped.
+/// It is then repeated after 0.8 s or, on time, 1.0 s: `service` is to be called twice a
+/// second. The universes are announced every ten seconds. A source that is silent for 2.5 s
+/// is dropped.
 const REFRESH: Duration = Duration::from_millis(800);
 /// How often a dark picture, and the mark that ends a stream, go out: one can get lost.
 /// ANSI E1.31-2025 asks for three of both, in 6.6.2 before a source falls silent with a

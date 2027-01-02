@@ -50,7 +50,7 @@ with SharedE131Sender.multicast(source_name="example") as sender:
 - A universe without another light goes dark three times, as a packet can get lost and some nodes
   show the last levels for good. In sACN that is at once, and then its stream ends. In Art-Net it is
   at once, and with the next two pictures. After an error these three start again. So go on with
-  `send`, or call `service` once a second for two more seconds, also if no light is left. `close`
+  `send`, or call `service` every `service_interval` for two more seconds, also if no light is left. `close`
   sends the rest.
 - Lights come and go while the sender stays: sequence numbers go on, and so does the sACN
   CID.

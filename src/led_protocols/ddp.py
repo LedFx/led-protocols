@@ -17,7 +17,7 @@ class DDPSender(_PacketSender):
     """
 
     _protocol = "ddp"
-    service_interval: float | None = 1.0
+    service_interval: float | None = 0.8
 
     def __init__(
         self,
