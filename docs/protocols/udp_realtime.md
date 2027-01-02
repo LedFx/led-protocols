@@ -34,7 +34,8 @@ It is used [like every sender](../senders.md).
 With more LEDs than that, the sender uses `DRGB` up to 486 LEDs and `DNRGB` above. Only
 `RGB (HyperHDR)` raises `ValueError`, as HyperHDR reads none of the others.
 
-WLED on an ESP32 reads only the first 1460 bytes of a realtime packet, and the limits keep
+WLED on an ESP32 reads only the first 1460 bytes of a realtime packet. WLED's documentation doesn't
+say so, the code of its UDP library does. The limits keep
 to that, except for `RGB (HyperHDR)`. 500 LEDs make 1500 bytes there, so keep to 486 LEDs if
 WLED is what receives them. WLED takes these packets on its Hyperion port, 19446.
 
@@ -73,3 +74,14 @@ and -0.0.
 
 A frame has 200 ms to go out. After that `send` raises [`OSError`](../errors.md). After `close`
 WLED shows the last frame until the timeout is over.
+
+## Sources
+
+- WLED's [documentation of UDP realtime](https://kno.wled.ge/interfaces/udp-realtime/), which has no
+  version, as it was on 2 January 2027: the packets, the port and the timeout.
+- [WLED](https://github.com/wled/WLED/blob/3104d5cc867b157d5836928af32085ca66786e32/wled00/udp.cpp) 16.1.0: what it does with them, and its Hyperion port. The 1460 bytes are
+  in [WiFiUdp.cpp](https://github.com/espressif/arduino-esp32/blob/5e19e086c43d0fa5e5a596497ff8f11a0a43f6c2/libraries/WiFi/src/WiFiUdp.cpp)
+  of arduino-esp32 2.0.17. The tests have a [simulator](../../tests/reference/wled/SOURCE.md).
+- HyperHDR's [server for raw UDP](https://github.com/awawa-dev/HyperHDR/blob/56912d746cebd3c7fa78186991574758554cce7c/sources/base/RawUdpServer.cpp):
+  500 LEDs and 3 seconds. These are known from its code only. The tests have a
+  [simulator](../../tests/reference/hyperhdr/SOURCE.md) of it too.

@@ -1,4 +1,5 @@
 //! Stateful OSC and WLED realtime submission over the shared deadline transport.
+//! The realtime packets are after the documentation and the code of WLED 16.1.0.
 use crate::{
     clock::{Clock, due_after, python_clock},
     color::{Color, White},

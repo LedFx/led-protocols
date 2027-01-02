@@ -59,3 +59,11 @@ A level is [cut off and clamped](../frames.md#what-becomes-of-a-level) to a whol
 to 255, divided by 255 and sent as a big-endian `float32`. 255 becomes 1.0, and so does 300.
 
 A frame has 200 ms to go out. After that `send` raises [`OSError`](../errors.md).
+
+## Sources
+
+- The [specification of OSC 1.0](https://opensoundcontrol.stanford.edu/spec-1_0.html) of 26 March
+  2002: messages, their types, and that arrays are optional. The tests read the messages with a
+  [server made from it](../../tests/reference/osc/SOURCE.md).
+- OSC knows nothing of LEDs. The addresses, the order of the arguments and levels from 0 to 1 are
+  LedFx's own.

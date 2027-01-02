@@ -27,7 +27,8 @@ An array can have any shape with the right number of values.
 
 ## Keeping the light awake
 
-WLED goes back to its own effect 2.5 seconds after the last frame. `service_interval` is 1 second:
+DDP's description names no time after which a light lets go. WLED's code goes back to its own
+effect 2.5 seconds after the last frame. `service_interval` is 1 second:
 call `service()` that often, and [a picture stays](../senders.md#a-picture-that-stands-still).
 
 ## White LEDs
@@ -52,9 +53,19 @@ first, and the white comes out of these bytes.
 ## On the wire
 
 A frame is cut into packets of 1440 bytes, and the last one has the PUSH flag, which tells
-the light to show the frame. All packets of a frame have the same sequence number. It starts
+the light to show the frame. All packets of a frame have the same sequence number, where DDP's
+description counts every packet. It starts
 at 2 and goes around from 15 to 1. It goes up by one for each `send` with a valid frame,
 also when the system then fails to send, and for each frame that `service` repeats. A frame that
 is refused doesn't count.
 
 A frame has 200 ms to go out. After that `send` raises [`OSError`](../errors.md).
+
+## Sources
+
+- 3waylabs' [description of DDP](http://www.3waylabs.com/ddp/), as updated on 5 September 2022: the
+  header, the data types, the sequence numbers, the PUSH flag, the port and 1440 bytes in a packet.
+- WLED's code, for the 2.5 seconds and for white: [16.1.0](https://github.com/wled/WLED/blob/3104d5cc867b157d5836928af32085ca66786e32/wled00/e131.cpp), and the first with
+  RGBW, [0.14.0](https://github.com/wled/WLED/blob/3847bfc41aa66af8b7268f685e53429109d8baae/wled00/e131.cpp),
+  beside [0.13.3](https://github.com/wled/WLED/blob/102a28aef49371a989fcfb35966cd2133d609a55/wled00/e131.cpp).
+  The tests have a [simulator](../../tests/reference/wled/SOURCE.md) of 16.1.0.

@@ -1,5 +1,6 @@
 //! DMX USB Pro: a message with a whole universe for each port of a box. The caller
 //! writes them to the serial port.
+//! After Enttec's DMX USB Pro API 1.44.
 use crate::{
     buffer::Levels,
     color::Color,

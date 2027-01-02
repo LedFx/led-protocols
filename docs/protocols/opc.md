@@ -33,3 +33,12 @@ An array must have the shape `(pixel_count, 3)`. Levels outside 0 to 255
 [are clamped](../frames.md#what-becomes-of-a-level).
 
 A frame has 200 ms to go out. After that `send` raises [`OSError`](../errors.md).
+
+## Sources
+
+- The [description of Open Pixel Control](http://openpixelcontrol.org), which has no version, as it
+  was on 2 January 2027: the header, the command and the port. It speaks of TCP, so UDP is this
+  library's own.
+- The project's [server](https://github.com/zestyping/openpixelcontrol/blob/f97b10278a13efe835030e12c2392fe2eccbe09f/src/opc_server.c):
+  that it takes only TCP, and what it does with a message. The tests have a
+  [simulator](../../tests/reference/opc/SOURCE.md) of it.

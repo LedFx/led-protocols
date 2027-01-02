@@ -120,3 +120,19 @@ box until the next picture.
 0 for as often as the box can. It needs the two times as well: ask for the parameters, and
 give back those that the box has. The box keeps the settings without power, so send this
 only to change them. It gives no answer, and ends the output like a question.
+
+## Sources
+
+The firmware of these boxes is not public.
+
+- Enttec's [DMX USB Pro API 1.44](https://cdn.enttec.com/pdf/assets/70304/70304_DMX_USB_PRO_API.pdf):
+  the messages, the output and its rate, and the baud rate.
+- DMXking's [manual of the ultraDMX Pro](https://dmxking.com/downloads/ultraDMX%20Pro%20User%20Manual%20%28EN%29.pdf),
+  0080-700-1.1: the messages for two ports.
+- The Open Lighting Project's [USB Protocol Extensions](https://wiki.openlighting.org/index.php/USB_Protocol_Extensions):
+  the questions for the maker and the device.
+- [OLA](https://github.com/OpenLightingProject/ola/tree/3f870a79b69e08a8553df360c82635113c192504/plugins/usbpro) and
+  [QLC+](https://github.com/mcallegari/qlcplus/tree/20e54a5145d404cf7f98718255ba75ab2b681367/plugins/dmxusb/src),
+  which are not by the makers: the wait of 200 ms, 250,000 baud, and which other boxes take the same
+  messages. The tests have a [simulated box](../../tests/reference/dmx_usb_pro/SOURCE.md), checked
+  with both.

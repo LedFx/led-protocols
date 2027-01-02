@@ -1,4 +1,5 @@
 //! Whole-frame DDP/OPC engine sharing owned banks and deadline UDP transport.
+//! DDP is after the description of 3waylabs, as updated on 5 September 2022.
 use crate::buffer::{Banks, Levels};
 use crate::clock::{Clock, due_after, python_clock};
 use crate::color::{Color, White};

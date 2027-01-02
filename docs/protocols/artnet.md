@@ -57,8 +57,8 @@ to the broadcast address with `broadcast`. The
 [specification](https://art-net.org.uk/downloads/art-net.pdf) wants a broadcast, but that
 would reach the lights of other senders on this computer too, in the middle of their frames.
 
-Not every receiver knows ArtSync, and WLED ignores it. One that does waits for it from then
-on, until none has come for four seconds.
+Not every receiver knows ArtSync: WLED and OLA ignore it, as their code shows. One that does waits
+for it from then on, until none has come for four seconds.
 
 ## Levels
 
@@ -81,3 +81,13 @@ A frame has 200 ms to go out. After that `send` raises [`OSError`](../errors.md)
 `close()` leaves the lights as they are. `close(blackout=True)` has 200 ms of its own to set
 **every** channel of the sender's universes to 0 first, also those around the groups and the
 padding. If that fails, the error is logged.
+
+## Sources
+
+- Artistic Licence's [specification of Art-Net 4](https://art-net.org.uk/downloads/art-net.pdf),
+  document revision 1.4dp of 23 October 2025: the packets, their numbers, even lengths, ArtSync and
+  its four seconds, and how often to repeat a picture.
+- [WLED](https://github.com/wled/WLED/blob/3104d5cc867b157d5836928af32085ca66786e32/wled00/e131.cpp) 16.1.0, [OLA](https://github.com/OpenLightingProject/ola/blob/3f870a79b69e08a8553df360c82635113c192504/plugins/artnet/ArtNetNode.cpp) and
+  [rpidmx512](https://github.com/vanvught/rpidmx512/blob/f734c20cb2ef9ea3206a3124a0361b49606dd217/lib-artnet/src/node/artnetnode.cpp): what a receiver does with these
+  packets. The tests have simulators of [WLED](../../tests/reference/wled/SOURCE.md) and of
+  [an rpidmx512 node](../../tests/reference/dmx_node/SOURCE.md).

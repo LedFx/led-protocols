@@ -6,7 +6,7 @@
 - Checked by: `art_net.bin` and `sacn.bin`, over a thousand packets and pauses each, and in the `.txt` files what the node's own code showed after each of them. `record.py` made them: it builds that code with `record.cpp` in place of the hardware. The packets are its own, after the tables of the specifications.
 - Leaves out: lowest takes precedence, RDM, DMX input, ArtAddress, ArtPoll, the failsafe colors, and what the pixel driver does after the sync
 
-The specifications are [Art-Net 4](https://art-net.org.uk/downloads/art-net.pdf) and [ANSI E1.31-2018](https://tsp.esta.org/tsp/documents/docs/ANSI_E1-31-2018.pdf). OLA and ESPixelStick, which this library is also used with, ignore both sync packets, as WLED does.
+The specifications are [Art-Net 4](https://art-net.org.uk/downloads/art-net.pdf) and [ANSI E1.31-2018](https://tsp.esta.org/tsp/documents/published_docs.php), which that of 2025 replaced. OLA and ESPixelStick, which this library is also used with, ignore both sync packets, as WLED does.
 
 A universe has 170 LEDs of three channels or 128 of four, as in the node's `lib-pixeldmx`.
 

@@ -1,5 +1,6 @@
 //! Art-Net: ArtDmx packets of universes that several parts can share, and ArtSync.
 //! Wire padding never changes the logical stride.
+//! After the specification of Art-Net 4, document revision 1.4dp of 23 October 2025.
 use crate::{
     clock::{Clock, python_clock},
     color::{self, Color, White},

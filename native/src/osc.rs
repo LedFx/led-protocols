@@ -1,4 +1,5 @@
 //! OSC packet layout. Setup paths are already Python str.format-expanded UTF-8.
+//! After the specification of OSC 1.0 of 26 March 2002.
 
 /// What goes out for each byte: 0 to 1, as a big-endian float.
 const LEVELS: [[u8; 4]; 256] = {

@@ -1,4 +1,4 @@
-//! One synchronous state machine for recording, discard and real UDP backends.
+//! E1.31 (sACN), after ANSI E1.31-2025: the streams of one sender and their end.
 use crate::clock::Clock;
 use crate::output::{Counters, with_descriptors};
 use crate::transport::{Datagram, DatagramTransport, FRAME_TIMEOUT};
