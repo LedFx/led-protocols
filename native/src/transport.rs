@@ -833,6 +833,32 @@ struct BatchStorage {
 // that it gives. So a thread that gets the storage never follows a pointer of another.
 #[cfg(target_os = "linux")]
 unsafe impl Send for BatchStorage {}
+#[cfg(target_os = "linux")]
+impl BatchStorage {
+    fn new(batch_size: usize) -> Self {
+        // SAFETY: zero is valid for the integers and pointers of all three types.
+        // linux_batch fills what it uses.
+        Self {
+            iovecs: (0..batch_size)
+                .map(|_| unsafe { std::mem::zeroed() })
+                .collect(),
+            addresses: (0..batch_size)
+                .map(|_| unsafe { std::mem::zeroed() })
+                .collect(),
+            controls: (0..batch_size)
+                .map(|_| linux_segmentation::Control::new(0))
+                .collect(),
+            headers: (0..batch_size)
+                .map(|_| unsafe { std::mem::zeroed() })
+                .collect(),
+        }
+    }
+}
+#[cfg(all(target_os = "linux", not(all(test, miri))))]
+use libc::sendmmsg;
+/// Miri has no sendmmsg. This one reads what the kernel would.
+#[cfg(all(target_os = "linux", test, miri))]
+use tests::sendmmsg;
 
 pub struct SocketTransport {
     receiver: Option<ReceiverSocket>,
@@ -902,22 +928,7 @@ impl SocketTransport {
             readiness_waits: std::cell::Cell::new(0),
             let_go: None,
             #[cfg(target_os = "linux")]
-            storage: std::cell::RefCell::new(BatchStorage {
-                // SAFETY: zero is valid for the integers and pointers of all three types.
-                // linux_batch fills what it uses.
-                iovecs: (0..batch_size)
-                    .map(|_| unsafe { std::mem::zeroed() })
-                    .collect(),
-                addresses: (0..batch_size)
-                    .map(|_| unsafe { std::mem::zeroed() })
-                    .collect(),
-                controls: (0..batch_size)
-                    .map(|_| linux_segmentation::Control::new(0))
-                    .collect(),
-                headers: (0..batch_size)
-                    .map(|_| unsafe { std::mem::zeroed() })
-                    .collect(),
-            }),
+            storage: std::cell::RefCell::new(BatchStorage::new(batch_size)),
         })
     }
     fn closed(&self) -> bool {
@@ -982,6 +993,7 @@ impl SocketTransport {
             controls,
             headers,
         } = &mut *storage;
+        let iovecs = &mut iovecs[..packets.len()];
         for (iovec, packet) in iovecs.iter_mut().zip(packets) {
             *iovec = libc::iovec {
                 iov_base: packet.bytes.as_ptr() as *mut _,
@@ -994,6 +1006,10 @@ impl SocketTransport {
             // programs too, which segmentation spares.
             Route::Groups(_) => 1,
         };
+        // Taken once: a borrow of a vector later on would end a pointer that came from an
+        // earlier one.
+        let first_iovec = iovecs.as_mut_ptr();
+        let (first_address, first_control) = (addresses.as_mut_ptr(), controls.as_mut_ptr());
         let (mut sends, mut start) = (0, 0);
         while start < packets.len() {
             let count = in_one_send(&packets[start..]);
@@ -1011,15 +1027,15 @@ impl SocketTransport {
                     },
                     sin_zero: [0; 8],
                 };
-                header.msg_name = (&raw mut addresses[sends]).cast();
+                header.msg_name = first_address.wrapping_add(sends).cast();
                 header.msg_namelen = std::mem::size_of::<libc::sockaddr_in>() as _;
             }
             if count > 1 {
                 controls[sends] = linux_segmentation::Control::new(packets[start].bytes.len());
-                header.msg_control = (&raw mut controls[sends]).cast();
+                header.msg_control = first_control.wrapping_add(sends).cast();
                 header.msg_controllen = std::mem::size_of::<linux_segmentation::Control>() as _;
             }
-            header.msg_iov = iovecs[start..].as_mut_ptr();
+            header.msg_iov = first_iovec.wrapping_add(start);
             header.msg_iovlen = count as _;
             start += count;
             sends += 1;
@@ -1030,7 +1046,7 @@ impl SocketTransport {
         // at most so many packets. The vectors don't grow, and the packets' bytes are
         // borrowed, until the call is back. The kernel writes only to the headers.
         let result = unsafe {
-            libc::sendmmsg(
+            sendmmsg(
                 route.socket().as_raw_fd(),
                 headers.as_mut_ptr(),
                 sends as _,
@@ -1043,7 +1059,7 @@ impl SocketTransport {
             None
         };
         // Do not retain borrowed payload addresses or self-relative pointers.
-        for iovec in &mut iovecs[..packets.len()] {
+        for iovec in iovecs {
             iovec.iov_base = std::ptr::null_mut();
         }
         for header in headers.iter_mut() {
