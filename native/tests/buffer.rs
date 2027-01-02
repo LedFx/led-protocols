@@ -3,16 +3,21 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 struct Counting;
 thread_local! { static ALLOCATIONS: Cell<usize> = const { Cell::new(0) }; }
+// SAFETY: the system's allocator keeps the rules, and gets every call as it came. To count
+// allocates nothing, so it can't come back here: the counter is there from the thread's start.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         ALLOCATIONS.with(|n| n.set(n.get() + 1));
+        // SAFETY: the caller keeps the rules, which are the same.
         unsafe { System.alloc(layout) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: as above, and what it frees came from System.
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         ALLOCATIONS.with(|n| n.set(n.get() + 1));
+        // SAFETY: as for dealloc.
         unsafe { System.realloc(ptr, layout, size) }
     }
 }
