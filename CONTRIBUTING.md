@@ -281,9 +281,10 @@ uv run --frozen --only-group dev --python 3.12 python ci/send_cost.py origin/mai
 ```
 
 It compares that commit with your files as they are. What changed by more than 1 % is marked. The
-1 % comes from a measurement (2 January 2027, x86-64): two builds of the same commit differed by at most
-0.2 %, and a change in code that no case calls made at most 0.4 %. A DDP sender that was made 2 % slower
-on purpose was 2 % slower in the table.
+1 % comes from measurements of 2 January 2027 on x86-64. Two builds of the same commit differed by at most
+0.2 %, and a DDP sender that was made 2 % slower on purpose was 2 % slower in the table. A change in code
+that no case calls made at most 0.4 % once, and another one moved OpenRGB by 1.6 %, probably
+because the compiler then builds the rest a little differently too. So a mark says where to look, not that something is wrong.
 
 It sees only our own code, from the call in Python to the finished packets. It doesn't see:
 

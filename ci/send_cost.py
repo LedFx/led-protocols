@@ -22,8 +22,7 @@ from typing import TypedDict
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = Path(__file__).with_name("send_cost_cases.py")
-# What is marked: more than twice the largest difference that was measured without a change
-# in the code of a case, 0.4 %. See CONTRIBUTING.md.
+# What is marked. A change elsewhere can move a case by more: see CONTRIBUTING.md.
 LIMIT = 0.01
 
 
@@ -155,7 +154,7 @@ def table(base: dict[str, Count], head: dict[str, Count]) -> str:
         f"Of {len(head)} cases {more} became more work and {less} less, by more than"
         f" {LIMIT:.0%}."
         + (f" {len(others)} can't be compared." if others else "")
-        + " Without a change it is up to 0.4%. The system's share is not in it.",
+        + " A change elsewhere can move a case by 1 or 2%. The system's share is not in it.",
         "",
         "| Case | Before | After | Change |",
         "| --- | ---: | ---: | ---: |",
