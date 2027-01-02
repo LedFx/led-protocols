@@ -7,6 +7,7 @@ mod clock;
 pub mod color;
 mod convert;
 pub mod ddp;
+mod deadline;
 mod destination;
 mod dmx_usb_pro;
 mod encoders;
@@ -197,7 +198,7 @@ impl EnginePart {
                 },
             )
         };
-        drop(input); // The exporter's release may send again; the locks are free.
+        input.release(py); // The exporter's release may send again; the locks are free.
         result
     }
 }

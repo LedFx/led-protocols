@@ -194,6 +194,9 @@ for light, channels in ((panels, 3), (string, 4), (strip, 3)):
 `service()` is new for LIFX and Twinkly. Call it once a second
 [if your program has no new frame](senders.md#a-picture-that-stands-still).
 
+LIFX gets hue and saturation rounded to the nearest number, where they were rounded down. The hue
+grows by up to 2 of 65536 and the saturation by up to 1 of 65535. Brightness stays.
+
 New defaults: Nanoleaf's `port` 60222 and `version` 2, Twinkly's `version` 3. They are
 [not right for older Light Panels](protocols/nanoleaf.md) and
 [for older Twinklys](protocols/twinkly.md#versions).
@@ -259,3 +262,8 @@ encode_hue(frame, (7,), entertainment_id="12345678-1234-1234-1234-123456789abc")
 | `encode_nanoleaf_anim_data(frame, version, panel_ids)` | `encode_nanoleaf_anim_data(frame, panel_ids)`, or `version=1`. The default is 2. |
 
 `RGBGather` can also put the colors of each LED in another order, with `color_order`.
+
+## License
+
+From 0.13 on the library is under [MIT](../LICENSE-MIT) or [Apache-2.0](../LICENSE-APACHE), as you
+like. Versions up to 0.12.0 are under GPL-3.0.

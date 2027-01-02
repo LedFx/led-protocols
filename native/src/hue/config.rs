@@ -2,7 +2,7 @@ use rtc_crypto::SecretVec;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use std::{fmt, io};
 
 pub enum HueError {
@@ -65,36 +65,6 @@ impl HueConfig {
             peer,
             identity,
             key,
-        })
-    }
-}
-
-/// When a call gives up.
-pub struct Limit {
-    time: Duration,
-    end: Option<Instant>,
-}
-
-impl Limit {
-    /// At this moment, whatever happens before.
-    pub fn at(end: Instant) -> Self {
-        Self {
-            time: Duration::ZERO,
-            end: Some(end),
-        }
-    }
-
-    /// So long after the call first has to wait. A computer that stands still for a moment
-    /// takes nothing from it.
-    pub fn of_waiting(time: Duration) -> Self {
-        Self { time, end: None }
-    }
-
-    /// When it ends. Its time begins now if it hasn't yet.
-    pub fn end(&mut self) -> Instant {
-        *self.end.get_or_insert_with(|| {
-            let now = Instant::now();
-            now.checked_add(self.time).unwrap_or(now)
         })
     }
 }

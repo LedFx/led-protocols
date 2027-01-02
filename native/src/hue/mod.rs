@@ -7,13 +7,14 @@ mod session;
 
 use crate::{
     clock::{Clock, due_after, python_clock},
+    deadline::Deadline,
     destination::IpDestination,
     encoders,
     input::Input,
     test_gate,
     transport::os_error,
 };
-use config::{Cancellation, HueConfig, HueError, Limit};
+use config::{Cancellation, HueConfig, HueError};
 use io::Client;
 use pyo3::{
     exceptions::{PyConnectionError, PyRuntimeError, PyTimeoutError, PyValueError},
@@ -141,7 +142,7 @@ impl Inner {
         self.config = None;
     }
 
-    fn transmit(&mut self, limit: &mut Limit, cancel: &Cancellation) -> Result<(), HueError> {
+    fn transmit(&mut self, limit: &mut Deadline, cancel: &Cancellation) -> Result<(), HueError> {
         let client = self.client.as_mut().ok_or(HueError::Lost)?;
         for message in &self.newest {
             client.send(message, limit, cancel)?;
@@ -283,7 +284,7 @@ impl HueEngine {
 
     /// Wait for a call of another thread. That it takes too long says nothing about the
     /// session. Without another thread the limit isn't looked at.
-    fn lock(&self, limit: &mut Limit, closing: bool) -> Result<MutexGuard<'_, Inner>, HueError> {
+    fn lock(&self, limit: &mut Deadline, closing: bool) -> Result<MutexGuard<'_, Inner>, HueError> {
         loop {
             if !closing && self.cancel.cancelled() {
                 return Err(HueError::Closed);
@@ -292,7 +293,7 @@ impl HueEngine {
                 Ok(guard) => return Ok(guard),
                 Err(TryLockError::Poisoned(_)) => return Err(HueError::Closed),
                 Err(TryLockError::WouldBlock) => {
-                    let deadline = limit.end();
+                    let deadline = limit.end(Instant::now);
                     let now = Instant::now();
                     if now >= deadline {
                         return Err(HueError::Timeout);
@@ -320,7 +321,7 @@ impl HueEngine {
 
     fn connect_before(&self, deadline: Instant) -> Result<(), HueError> {
         self.with_cleanup(|| {
-            let inner = &mut *self.lock(&mut Limit::at(deadline), false)?;
+            let inner = &mut *self.lock(&mut Deadline::at(deadline), false)?;
             if self.state() == CONNECTED {
                 return Ok(());
             }
@@ -336,7 +337,7 @@ impl HueEngine {
 
     fn send_messages(&self, messages: Vec<Vec<u8>>) -> Result<(), HueError> {
         self.with_cleanup(|| {
-            let limit = &mut Limit::of_waiting(self.send_timeout);
+            let limit = &mut Deadline::of_waiting(self.send_timeout);
             let inner = &mut *self.lock(limit, false)?;
             if self.state() == NEW {
                 return Err(HueError::Unconnected);
@@ -364,7 +365,7 @@ impl HueEngine {
                 if !inner.is_due() {
                     return Ok(false);
                 }
-                let limit = &mut Limit::of_waiting(self.send_timeout);
+                let limit = &mut Deadline::of_waiting(self.send_timeout);
                 inner.transmit(limit, &self.cancel).and(Ok(true))
             })();
             match self.finish(inner, result) {
@@ -379,7 +380,7 @@ impl HueEngine {
     fn close_before(&self, deadline: Instant, blackout: bool) {
         self.with_cleanup(|| {
             self.end();
-            let limit = &mut Limit::at(deadline);
+            let limit = &mut Deadline::at(deadline);
             let Ok(mut inner) = self.lock(limit, true) else {
                 self.abandoned.store(true, Ordering::SeqCst);
                 return;
@@ -405,7 +406,7 @@ impl HueEngine {
             Ok(messages.map(|(layout, rgb)| layout.pack(rgb)).collect())
         });
         // Release exporter while attached, before any engine/session mutex.
-        drop(input);
+        input.release(py);
         messages.map_err(PyValueError::new_err)
     }
 
@@ -731,7 +732,7 @@ mod binding_tests {
         let (result_tx, result_rx) = mpsc::channel();
         let worker = thread::spawn(move || {
             started_tx.send(()).unwrap();
-            let limit = &mut Limit::of_waiting(Duration::from_secs(5));
+            let limit = &mut Deadline::of_waiting(Duration::from_secs(5));
             let result = worker_engine.lock(limit, false);
             result_tx
                 .send(matches!(result, Err(HueError::Closed)))
@@ -745,7 +746,7 @@ mod binding_tests {
         assert!(outcome.unwrap(), "lock waiter ignored cancellation");
         assert!(
             engine
-                .lock(&mut Limit::of_waiting(Duration::ZERO), true)
+                .lock(&mut Deadline::of_waiting(Duration::ZERO), true)
                 .is_ok()
         );
     }

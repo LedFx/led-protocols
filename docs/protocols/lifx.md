@@ -65,8 +65,8 @@ A strip gets `SetExtendedColorZones`, with 82 zones each. A tile of up to 64 pix
 `Set64`. A larger one, such as a Ceiling, is drawn out of sight in several and shown by
 `CopyFrameBuffer`.
 
-The tests compare the packets with recorded ones of lifx-async, and every RGB color with the formula
-that LedFx used before.
+The tests compare the packets with recorded ones of lifx-async, and the colors with the
+[maker's description](https://lan.developer.lifx.com/docs/representing-color-with-hsbk).
 
 Your program finds the light and its layout, and turns it on. The light's answer to `GetService`
 has its port, which LIFX says is usually 56700 but need not be. Whether a light takes these

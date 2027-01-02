@@ -1,5 +1,6 @@
-use super::config::{Cancellation, HueConfig, HueError, Limit};
+use super::config::{Cancellation, HueConfig, HueError};
 use super::session::Session;
+use crate::deadline::Deadline;
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
@@ -88,7 +89,7 @@ impl<I: DatagramIo> Client<I> {
             queued_bytes: 0,
             handshake_inputs: 0,
         };
-        let limit = &mut Limit::at(deadline);
+        let limit = &mut Deadline::at(deadline);
         let result = (|| {
             check(deadline, cancel)?;
             let mut session = Session::new(config, local)?;
@@ -167,8 +168,8 @@ impl<I: DatagramIo> Client<I> {
         Ok(())
     }
 
-    fn wait(&self, limit: &mut Limit, cancel: &Cancellation) -> Result<(), HueError> {
-        let deadline = limit.end();
+    fn wait(&self, limit: &mut Deadline, cancel: &Cancellation) -> Result<(), HueError> {
+        let deadline = limit.end(Instant::now);
         check(deadline, cancel)?;
         let now = Instant::now();
         let until = self
@@ -182,7 +183,7 @@ impl<I: DatagramIo> Client<I> {
     }
 
     /// Send everything. The time counts only once the system doesn't take it.
-    fn flush(&mut self, limit: &mut Limit, cancel: &Cancellation) -> Result<(), HueError> {
+    fn flush(&mut self, limit: &mut Deadline, cancel: &Cancellation) -> Result<(), HueError> {
         self.collect_output()?;
         while !self.pending.is_empty() {
             let now = Instant::now();
@@ -269,7 +270,7 @@ impl<I: DatagramIo> Client<I> {
     pub fn send(
         &mut self,
         payload: &[u8],
-        limit: &mut Limit,
+        limit: &mut Deadline,
         cancel: &Cancellation,
     ) -> Result<(), HueError> {
         let result = (|| {
@@ -292,7 +293,7 @@ impl<I: DatagramIo> Client<I> {
                 .as_mut()
                 .ok_or(HueError::Lost)?
                 .close(Instant::now())?;
-            self.flush(&mut Limit::at(deadline), &Cancellation::new())
+            self.flush(&mut Deadline::at(deadline), &Cancellation::new())
         })();
         self.dispose();
         result

@@ -1,5 +1,5 @@
 use super::*;
-use crate::transport::Datagram;
+use crate::transport::{Datagram, Deadline};
 use std::{collections::VecDeque, hint::black_box, io};
 
 const SERIAL: Serial = [0xd0, 0x73, 0xd5, 1, 2, 3];
@@ -18,7 +18,7 @@ struct Light {
     is_gone: bool,
 }
 impl DatagramTransport for Light {
-    fn send_batch(&mut self, packets: &[Datagram<'_>], _: Instant) -> io::Result<usize> {
+    fn send_batch(&mut self, packets: &[Datagram<'_>], _: &mut Deadline) -> io::Result<usize> {
         if self.is_gone {
             return Err(io::ErrorKind::ConnectionRefused.into());
         }

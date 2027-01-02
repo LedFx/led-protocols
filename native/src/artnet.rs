@@ -11,7 +11,7 @@ use crate::{
     output::{Output, lock, with_descriptors},
     pace::{self, Sends},
     transport::{
-        Datagram, DatagramTransport, Destinations, FRAME_TIMEOUT, LetGo, Transport, TransportInfo,
+        Datagram, DatagramTransport, Deadline, Destinations, LetGo, Transport, TransportInfo,
         os_error,
     },
     universes::{Bank, Placement, Universe, Universes},
@@ -177,7 +177,7 @@ impl<T: DatagramTransport> State<T> {
     }
     fn transmit_staging(&mut self, now: Instant) -> io::Result<bool> {
         // Also what a remove() that failed could not turn dark.
-        let picture = self.show(Bank::Staging, now, |u| u.live() || u.left())?;
+        let picture = self.show(Bank::Staging, |u| u.live() || u.left())?;
         self.universes.commit();
         self.unsent = false;
         if picture {
@@ -198,19 +198,14 @@ impl<T: DatagramTransport> State<T> {
         if self.last.is_none_or(|last| time - last < REFRESH) {
             return Ok(false);
         }
-        let picture = self.show(Bank::Committed, now, |u| u.used && u.whole())?;
+        let picture = self.show(Bank::Committed, |u| u.used && u.whole())?;
         self.last = Some(time);
         Ok(picture)
     }
     /// Send the universes that `which` picks. Those without a part are dark then, and
     /// need no more packets. Says whether it picked one.
-    fn show(
-        &mut self,
-        bank: Bank,
-        now: Instant,
-        which: impl Fn(&Universe) -> bool,
-    ) -> io::Result<bool> {
-        let picked = self.transmit(bank, now, which)?;
+    fn show(&mut self, bank: Bank, which: impl Fn(&Universe) -> bool) -> io::Result<bool> {
+        let picked = self.transmit(bank, which)?;
         for universe in self.universes.all() {
             universe.used &= universe.live();
         }
@@ -218,24 +213,16 @@ impl<T: DatagramTransport> State<T> {
     }
     /// Send the packets of the universes that `which` picks, and then an ArtSync if it
     /// is on. Says whether it picked one.
-    fn transmit(
-        &mut self,
-        bank: Bank,
-        now: Instant,
-        which: impl Fn(&Universe) -> bool,
-    ) -> io::Result<bool> {
-        with_descriptors!(self.universes.all().len(), |N| self.transmit_chunks::<N>(
-            bank,
-            now + FRAME_TIMEOUT,
-            which
-        ))
+    fn transmit(&mut self, bank: Bank, which: impl Fn(&Universe) -> bool) -> io::Result<bool> {
+        with_descriptors!(self.universes.all().len(), |N| self
+            .transmit_chunks::<N>(bank, which))
     }
     fn transmit_chunks<const N: usize>(
         &mut self,
         bank: Bank,
-        deadline: Instant,
         which: impl Fn(&Universe) -> bool,
     ) -> io::Result<bool> {
+        let deadline = &mut Deadline::of_frame();
         let output = &mut self.output;
         let (universes, packets) = self.universes.packets(bank);
         for (universe, p) in universes.iter().zip(packets.iter_mut()) {
@@ -294,7 +281,7 @@ impl<T: DatagramTransport> State<T> {
             return None;
         }
         let of_part = |u: &Universe| u.used && numbers.contains(&usize::from(u.number));
-        self.show(Bank::Committed, Instant::now(), |u| of_part(u) || u.left())
+        self.show(Bank::Committed, |u| of_part(u) || u.left())
             .err()
             .map(|e| e.to_string())
     }
@@ -308,7 +295,7 @@ impl<T: DatagramTransport> State<T> {
         if blackout {
             self.universes.clear();
             let which = |u: &Universe| u.taken() || u.left();
-            dark = self.transmit(Bank::Staging, Instant::now(), which);
+            dark = self.transmit(Bank::Staging, which);
         }
         self.output.close();
         dark.err().map(|e| e.to_string())
@@ -407,7 +394,7 @@ impl ArtNetEnginePart {
                 },
             )
         };
-        drop(input);
+        input.release(py);
         result
     }
 }

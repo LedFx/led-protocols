@@ -1,5 +1,5 @@
 use super::*;
-use crate::transport::Datagram;
+use crate::transport::{Datagram, Deadline};
 use std::{
     sync::LazyLock,
     time::{Duration, Instant},
@@ -9,8 +9,12 @@ struct Probe {
     deadlines: Vec<Instant>,
 }
 impl DatagramTransport for Probe {
-    fn send_batch(&mut self, packets: &[Datagram<'_>], deadline: Instant) -> io::Result<usize> {
-        self.deadlines.push(deadline);
+    fn send_batch(
+        &mut self,
+        packets: &[Datagram<'_>],
+        deadline: &mut Deadline,
+    ) -> io::Result<usize> {
+        self.deadlines.push(deadline.end(Instant::now));
         Ok(self.prefix.min(packets.len()))
     }
     fn close(&mut self) {}

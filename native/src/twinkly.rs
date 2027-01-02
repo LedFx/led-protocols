@@ -7,7 +7,7 @@ use crate::{
     input::Input,
     output::{Output, lock},
     pace::{self, Sends},
-    transport::{DatagramTransport, FRAME_TIMEOUT, LetGo, Transport, os_error},
+    transport::{DatagramTransport, LetGo, Transport, os_error},
 };
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::{
@@ -176,10 +176,8 @@ impl<T: DatagramTransport> State<T> {
     }
 
     fn transmit(&mut self) -> io::Result<()> {
-        let now = Instant::now();
-        self.output
-            .send_before(now + FRAME_TIMEOUT, &self.datagrams.packets)?;
-        self.last = Some(self.clock.at(now));
+        self.output.send_frame(&self.datagrams.packets)?;
+        self.last = Some(self.clock.at(Instant::now()));
         self.unsent = false;
         Ok(())
     }
@@ -229,7 +227,7 @@ impl TwinklyEngine {
             let state = &mut *state;
             pace::work(py, state, self.channels, |state| state.send())
         };
-        drop(input);
+        input.release(py);
         Ok(result?)
     }
 }

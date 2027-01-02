@@ -3,6 +3,10 @@ use crate::output::Output;
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::time::Duration;
+
+fn a_second() -> Deadline {
+    Deadline::at(Instant::now() + Duration::from_secs(1))
+}
 #[test]
 fn accepted_prefixes_and_no_duplicate_retry() {
     for prefix in 0..=4 {
@@ -103,6 +107,40 @@ fn what_goes_out_at_once_reads_no_clock() {
     assert_eq!(sent.unwrap(), 3);
 }
 #[test]
+fn the_time_of_a_frame_begins_when_the_os_takes_no_more() {
+    for refusal in [io::ErrorKind::WouldBlock, io::ErrorKind::Interrupted] {
+        let start = Instant::now();
+        let time = Cell::new(start);
+        let mut deadline = Deadline::of_frame();
+        let result = drive_batch_from(
+            0,
+            3,
+            1,
+            &mut deadline,
+            || time.get(),
+            |offset, _| {
+                // Each takes 150 ms. The third is refused, again and again.
+                time.set(time.get() + Duration::from_millis(150));
+                if offset < 2 {
+                    Ok(1)
+                } else {
+                    Err(refusal.into())
+                }
+            },
+            |end| {
+                assert_eq!(end, start + Duration::from_millis(3 * 150 + 200));
+                Ok(())
+            },
+        );
+        assert_eq!(result.unwrap(), 2);
+        assert_eq!(time.get(), start + Duration::from_millis(5 * 150));
+        // What is left of the frame has no time of its own.
+        let end = start + Duration::from_millis(3 * 150 + 200);
+        assert_eq!(deadline.end(|| time.get()), end);
+        assert!(deadline.is_over(|| time.get()));
+    }
+}
+#[test]
 fn impossible_short_udp_write_is_rejected() {
     assert_eq!(
         complete_datagram(2, 3).unwrap_err().kind(),
@@ -143,9 +181,7 @@ fn real_socket_backends_preserve_batch_payloads() {
         let mut transport = SocketTransport::new(destinations, batched, 64).unwrap();
         let allocations = crate::buffer::test_allocation_count();
         assert_eq!(
-            transport
-                .send_batch(&packets, Instant::now() + Duration::from_secs(1))
-                .unwrap(),
+            transport.send_batch(&packets, &mut a_second()).unwrap(),
             130
         );
         assert_eq!(crate::buffer::test_allocation_count(), allocations);
@@ -164,11 +200,7 @@ fn real_socket_backends_preserve_batch_payloads() {
             assert_eq!(&bytes[..n], &[i; 20]);
         }
         transport.close();
-        assert!(
-            transport
-                .send_batch(&packets, Instant::now() + Duration::from_secs(1))
-                .is_err()
-        );
+        assert!(transport.send_batch(&packets, &mut a_second()).is_err());
     }
 }
 
@@ -248,7 +280,7 @@ fn ipv4(address: std::net::SocketAddr) -> SocketAddrV4 {
 /// answers one send is reported by a later one.
 fn refused(transport: &mut SocketTransport, packets: &[Datagram<'_>]) -> io::Error {
     for _ in 0..200 {
-        match transport.send_batch(packets, Instant::now() + Duration::from_secs(1)) {
+        match transport.send_batch(packets, &mut a_second()) {
             Ok(_) => std::thread::sleep(Duration::from_millis(10)),
             Err(error) => return error,
         }
@@ -269,8 +301,7 @@ fn closed_receiver_is_refused_and_a_receiver_bound_again_receives() {
                 destination,
             })
             .collect();
-        let deadline = || Instant::now() + Duration::from_secs(1);
-        assert_eq!(transport.send_batch(&frame, deadline()).unwrap(), 3);
+        assert_eq!(transport.send_batch(&frame, &mut a_second()).unwrap(), 3);
         drop(receiver);
 
         let error = refused(&mut transport, &frame);
@@ -284,7 +315,7 @@ fn closed_receiver_is_refused_and_a_receiver_bound_again_receives() {
         receiver
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
-        assert_eq!(transport.send_batch(&frame, deadline()).unwrap(), 3);
+        assert_eq!(transport.send_batch(&frame, &mut a_second()).unwrap(), 3);
         for expected in [&[1][..], &[1, 2], &[1, 2, 3]] {
             let mut bytes = [0; 8];
             let n = receiver.recv(&mut bytes).unwrap();
@@ -299,6 +330,18 @@ fn receiver_output(receiver: SocketAddrV4) -> Output<SocketTransport> {
         SocketTransport::new(destinations, true, 4).unwrap(),
         receiver,
     )
+}
+
+#[test]
+fn a_wait_ends_when_the_socket_has_room_and_never_after_the_deadline() {
+    let transport = SocketTransport::new(Destinations::Groups, true, 1).unwrap();
+    let socket = transport.groups.as_ref().unwrap();
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(5);
+    transport.wait(socket, deadline).unwrap();
+    assert!(Instant::now() < deadline);
+    let error = transport.wait(socket, start).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
 }
 
 /// Reads until there are `count` datagrams, or a report.
@@ -394,12 +437,7 @@ fn groups_socket_never_reports_a_closed_port() {
             destination,
         }];
         for _ in 0..20 {
-            assert_eq!(
-                transport
-                    .send_batch(&packet, Instant::now() + Duration::from_secs(1))
-                    .unwrap(),
-                1
-            );
+            assert_eq!(transport.send_batch(&packet, &mut a_second()).unwrap(), 1);
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -501,6 +539,93 @@ fn a_send_joins_datagrams_of_one_size_and_address() {
     assert_eq!(joined(&packets), 2);
 }
 
+#[cfg(all(target_os = "linux", miri))]
+thread_local! {
+    /// What the kernel would have been given: where to, and the datagrams of each message.
+    static GIVEN: std::cell::RefCell<Vec<(Option<SocketAddrV4>, Vec<Vec<u8>>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Follows every pointer that the kernel follows, for Miri, and takes all.
+#[cfg(all(target_os = "linux", miri))]
+pub(super) unsafe fn sendmmsg(
+    _: libc::c_int,
+    headers: *mut libc::mmsghdr,
+    count: libc::c_uint,
+    _: libc::c_int,
+) -> libc::c_int {
+    // SAFETY: the caller says that so many headers are there.
+    for header in unsafe { std::slice::from_raw_parts_mut(headers, count as usize) } {
+        let message = &header.msg_hdr;
+        // SAFETY: the caller says so of what a header points to.
+        let (to, parts, size) = unsafe {
+            let address = message.msg_name.cast::<libc::sockaddr_in>().as_ref();
+            let parts = std::slice::from_raw_parts(message.msg_iov, message.msg_iovlen as usize);
+            let bytes = |part: &libc::iovec| {
+                std::slice::from_raw_parts(part.iov_base.cast::<u8>(), part.iov_len).to_vec()
+            };
+            let control = libc::CMSG_FIRSTHDR(message);
+            let size = (!control.is_null()).then(|| *libc::CMSG_DATA(control).cast::<u16>());
+            (address, parts.iter().map(bytes).collect::<Vec<_>>(), size)
+        };
+        assert_eq!(size.is_some(), parts.len() > 1);
+        assert!(size.is_none_or(|size| usize::from(size) == parts[0].len()));
+        header.msg_len = parts.iter().map(Vec::len).sum::<usize>() as _;
+        let to = to.map(|to| {
+            let address = Ipv4Addr::from(to.sin_addr.s_addr.to_ne_bytes());
+            SocketAddrV4::new(address, u16::from_be(to.sin_port))
+        });
+        GIVEN.with_borrow_mut(|given| given.push((to, parts)));
+    }
+    count as _
+}
+
+/// For Miri: `cargo +nightly miri test --lib the_kernel_can_follow`, with
+/// MIRIFLAGS=-Zmiri-disable-isolation for the sockets. They send nothing.
+#[cfg(all(target_os = "linux", miri))]
+#[test]
+fn the_kernel_can_follow_every_pointer_of_a_batch() {
+    let here: SocketAddrV4 = "127.0.0.1:1".parse().unwrap();
+    let there: SocketAddrV4 = "127.0.0.2:2".parse().unwrap();
+    let socket = || UdpSocket::bind("127.0.0.1:0").unwrap();
+    // Miri doesn't know all options that the constructors set.
+    let receiver = ReceiverSocket {
+        socket: socket(),
+        address: here,
+        connected: Cell::new(true),
+        segmentation: Cell::new(true),
+        spares_this_computer: Cell::new(false),
+        reported: Cell::new(None),
+        unexplained: Cell::new(0),
+    };
+    let transport = SocketTransport {
+        receiver: Some(receiver),
+        groups: Some(socket()),
+        batched: true,
+        batch_size: 9,
+        syscalls: Cell::new(0),
+        readiness_waits: Cell::new(0),
+        let_go: None,
+        storage: std::cell::RefCell::new(BatchStorage::new(9)),
+    };
+    let payloads = datagrams(&[5, 6, 6, 2, 0, 7, 7, 7, 9]);
+    let mut packets = to(there, &payloads);
+    packets[3].destination = here;
+    // Each alone, with its address, and then those of one size together.
+    let groups = Route::Groups(transport.groups.as_ref().unwrap());
+    assert_eq!(transport.linux_batch(groups, &packets).unwrap(), 9);
+    let alone = packets
+        .iter()
+        .map(|p| (Some(p.destination), vec![p.bytes.to_vec()]));
+    assert_eq!(GIVEN.take(), alone.collect::<Vec<_>>());
+
+    let packets = to(here, &payloads);
+    let receiver = Route::Receiver(transport.receiver.as_ref().unwrap());
+    assert_eq!(transport.linux_batch(receiver, &packets).unwrap(), 9);
+    let joined = [0..1, 1..4, 4..5, 5..8, 8..9].map(|range| (None, payloads[range].to_vec()));
+    assert_eq!(GIVEN.take(), joined);
+}
+
 /// Linux refuses segmentation without checksums. So a send of several datagrams fails as
 /// with a card that has no checksum offload, and one of a single datagram goes out.
 #[cfg(target_os = "linux")]
@@ -567,9 +692,7 @@ fn every_way_to_send_delivers_the_same_datagrams_in_order() {
             let payloads = datagrams(&sizes);
             let packets = to(destination, &payloads);
             let allocations = crate::buffer::test_allocation_count();
-            let sent = transport
-                .send_batch(&packets, Instant::now() + Duration::from_secs(1))
-                .unwrap();
+            let sent = transport.send_batch(&packets, &mut a_second()).unwrap();
             assert_eq!(crate::buffer::test_allocation_count(), allocations);
             assert_eq!(sent, sizes.len(), "{way}: {sizes:?}");
             for payload in &payloads {

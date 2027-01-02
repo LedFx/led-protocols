@@ -1,12 +1,15 @@
 #![allow(dead_code)]
 #[path = "../../src/hue/config.rs"]
 mod config;
+#[path = "../../src/deadline.rs"]
+mod deadline;
 #[path = "../../src/hue/io.rs"]
 mod io;
 #[path = "../../src/hue/session.rs"]
 mod session;
 
-use config::{Cancellation, HueConfig, HueError, Limit};
+use config::{Cancellation, HueConfig, HueError};
+use deadline::Deadline;
 use io::Client;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
@@ -57,7 +60,7 @@ fn run() -> Result<(), HueError> {
         .checked_add(budget)
         .ok_or(HueError::Configuration("invalid probe argument"))?;
     let mut client = Client::connect(&config, &cancel, deadline)?;
-    client.send(&payload, &mut Limit::at(deadline), &cancel)
+    client.send(&payload, &mut Deadline::at(deadline), &cancel)
 }
 
 fn main() {

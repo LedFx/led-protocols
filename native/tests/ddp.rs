@@ -1,5 +1,5 @@
 use super::*;
-use crate::transport::{Datagram, MemoryTransport};
+use crate::transport::{Datagram, Deadline, MemoryTransport};
 use std::time::{Duration, Instant};
 
 struct Probe {
@@ -8,8 +8,12 @@ struct Probe {
     deadlines: Vec<Instant>,
 }
 impl DatagramTransport for Probe {
-    fn send_batch(&mut self, packets: &[Datagram<'_>], deadline: Instant) -> io::Result<usize> {
-        self.deadlines.push(deadline);
+    fn send_batch(
+        &mut self,
+        packets: &[Datagram<'_>],
+        deadline: &mut Deadline,
+    ) -> io::Result<usize> {
+        self.deadlines.push(deadline.end(Instant::now));
         if self.fail {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "injected"));
         }

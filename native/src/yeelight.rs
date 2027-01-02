@@ -454,7 +454,7 @@ impl YeelightEngine {
             engine.state.channels.snapshot(py, &input, kind, 3)?;
             pace::work(py, engine, 3, |engine| engine.state.send(engine.now()))
         };
-        drop(input);
+        input.release(py);
         Ok(result?)
     }
 }

@@ -7,9 +7,7 @@ use crate::destination::SocketDestination;
 use crate::input::Input;
 use crate::output::{Output, lock};
 use crate::pace::{self, Sends};
-use crate::transport::{
-    DatagramTransport, FRAME_TIMEOUT, LetGo, Transport, TransportInfo, send_error,
-};
+use crate::transport::{DatagramTransport, LetGo, Transport, TransportInfo, send_error};
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::{
     io,
@@ -85,9 +83,9 @@ impl<T: DatagramTransport> State<T> {
                 packet[1] = self.sequence;
             }
         }
-        let now = Instant::now();
-        self.output.send_before(now + FRAME_TIMEOUT, packets)?;
-        self.last = Some(self.clock.at(now));
+        self.output.send_frame(packets)?;
+        // Without a service nobody asks for it.
+        self.last = self.service_interval.map(|_| self.clock.at(Instant::now()));
         if self.unsent {
             self.banks.commit();
             self.unsent = false;
@@ -142,7 +140,7 @@ impl PacketEngine {
             let s = &mut *s;
             pace::work(py, s, self.channels, |s| s.send(kind))
         };
-        drop(input);
+        input.release(py);
         result.map_err(send_error)
     }
 }

@@ -15,7 +15,7 @@
 //! A sender that waits for answers, as `lifx.rs` does, reads them with
 //! `output.transport.receive`. What only makes bytes, for a serial port or a session of the
 //! caller, needs none of this: it is a function in `encoders.rs` around `encoders::encode`.
-use crate::transport::{Datagram, DatagramTransport, Destinations, FRAME_TIMEOUT, Transport};
+use crate::transport::{Datagram, DatagramTransport, Deadline, Destinations, Transport};
 use pyo3::{
     exceptions::{PyOSError, PyRuntimeError},
     prelude::*,
@@ -25,7 +25,6 @@ use std::{
     io,
     net::SocketAddrV4,
     sync::{Mutex, MutexGuard},
-    time::Instant,
 };
 
 /// Evaluates a call with a constant: how many descriptors it puts on the stack for so many
@@ -56,6 +55,7 @@ macro_rules! with_descriptors {
 pub(crate) use with_descriptors;
 
 /// Wait for an engine's state. Python goes on meanwhile.
+#[inline]
 pub fn lock<'a, S>(py: Python<'_>, state: &'a Mutex<S>) -> PyResult<MutexGuard<'a, S>> {
     state.lock_py_attached(py).map_err(poisoned)
 }
@@ -127,13 +127,13 @@ impl<T: DatagramTransport> Output<T> {
 
     /// Send every packet of one frame, or fail.
     pub fn send_frame<P: AsRef<[u8]>>(&mut self, packets: &[P]) -> io::Result<()> {
-        self.send_before(Instant::now() + FRAME_TIMEOUT, packets)
+        self.send_before(&mut Deadline::of_frame(), packets)
     }
 
     /// Send every packet, or fail. Allocates nothing: the descriptors are on the stack.
     pub fn send_before<P: AsRef<[u8]>>(
         &mut self,
-        deadline: Instant,
+        deadline: &mut Deadline,
         packets: &[P],
     ) -> io::Result<()> {
         let sent = with_descriptors!(packets.len(), |N| self
@@ -146,7 +146,7 @@ impl<T: DatagramTransport> Output<T> {
 
     fn send_chunks<const N: usize, P: AsRef<[u8]>>(
         &mut self,
-        deadline: Instant,
+        deadline: &mut Deadline,
         packets: &[P],
     ) -> io::Result<()> {
         let mut datagrams: [Datagram<'_>; N] = std::array::from_fn(|_| Datagram {

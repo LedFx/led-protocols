@@ -156,6 +156,12 @@ by side. `ledfx-senders` stays on PyPI for what already uses it, and new version
 
 [CONTRIBUTING.md](https://github.com/LedFx/led-protocols/blob/main/CONTRIBUTING.md) has how to build and test it, and how releases are made.
 [CHANGELOG.md](https://github.com/LedFx/led-protocols/blob/main/CHANGELOG.md) has what changed, and
-[PROVENANCE.md](https://github.com/LedFx/led-protocols/blob/main/PROVENANCE.md) where the code comes from. The license is
-[GPL-3.0](https://github.com/LedFx/led-protocols/blob/main/LICENSE.txt). The Rust crates in the
-wheels have [licenses of their own](https://github.com/LedFx/led-protocols/blob/main/LICENSE-THIRD-PARTY.txt).
+[PROVENANCE.md](https://github.com/LedFx/led-protocols/blob/main/PROVENANCE.md) where the code comes from.
+
+## License
+
+[MIT](https://github.com/LedFx/led-protocols/blob/main/LICENSE-MIT) or
+[Apache-2.0](https://github.com/LedFx/led-protocols/blob/main/LICENSE-APACHE), as you like. Versions
+up to 0.12.0 are under GPL-3.0. The Rust crates in the wheels have
+[licenses of their own](https://github.com/LedFx/led-protocols/blob/main/LICENSE-THIRD-PARTY.txt), and so
+do [some of the tests](https://github.com/LedFx/led-protocols/blob/main/PROVENANCE.md#licenses).

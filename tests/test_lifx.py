@@ -1,5 +1,7 @@
 """LIFX's datagrams, its colours, the pacing by acknowledgements and UDP ownership."""
 
+import colorsys
+import itertools
 import socket
 import struct
 import time
@@ -67,40 +69,38 @@ def test_a_frame_is_what_lifx_async_sends(
 ) -> None:
     sender = lamp(leds, tile_size)
     assert sender.send(numbered(leds))
-    assert b"".join(packets(sender)) == (RECORDED / f"{name}.bin").read_bytes()
+    recorded = (RECORDED / f"{name}.bin").read_bytes()
+    for packet in packets(sender):
+        other, recorded = recorded[: len(packet)], recorded[len(packet) :]
+        start = {510: 44, 715: 46}.get(int.from_bytes(packet[32:34], "little"))
+        assert packet[:start] == other[:start]
+        if start is not None:
+            count = (len(packet) - start) // 8
+            ours, theirs = (colors(data, start, count) for data in (packet, other))
+            # The recorded colors were made with another formula, which rounds down.
+            assert np.abs(np.subtract(ours, theirs)).max() <= 1
+    assert not recorded
 
 
-def ledfx_colors(rgb: NDArray[np.uint8]) -> NDArray[np.uint16]:
-    """How LedFx computed colours before this sender (numpy_rgb_to_hsbk)."""
-    levels = rgb.astype(np.float32) / 255.0
-    r, g, b = levels[:, 0], levels[:, 1], levels[:, 2]
-    maxc = np.maximum(np.maximum(r, g), b)
-    delta = maxc - np.minimum(np.minimum(r, g), b)
-    s = np.zeros_like(maxc)
-    np.divide(delta, maxc, out=s, where=maxc > 0)
-    h = np.zeros_like(r)
-    red, green, blue = ((delta > 0) & (maxc == channel) for channel in (r, g, b))
-    h[red] = ((g[red] - b[red]) / delta[red]) % 6
-    h[green] = (b[green] - r[green]) / delta[green] + 2
-    h[blue] = (r[blue] - g[blue]) / delta[blue] + 4
-    protocol = [(share * 65535).astype(np.uint16) for share in (h / 6, s, maxc)]
-    return np.stack([*protocol, np.full(len(rgb), 3500, np.uint16)], axis=1)
-
-
-@pytest.mark.parametrize(
-    "reds", [range(first, first + 16) for first in range(0, 256, 16)]
-)
-def test_every_colour_is_the_one_ledfx_sent_before(reds: range) -> None:
-    zones = 65535
-    for red in reds:
-        green, blue = np.divmod(np.arange(65536), 256)
-        rgb = np.stack([np.full(65536, red), green, blue], axis=1).astype(np.uint8)
-        # A strip has one zone fewer than there are colours with this red.
-        for part in (rgb[:zones], rgb[1:]):
-            sender = lamp(zones)
-            assert sender.send(part)
-            sent = b"".join(packet[44:] for packet in packets(sender))
-            assert sent[: zones * 8] == ledfx_colors(part).tobytes()
+def test_colors_follow_the_makers_description() -> None:
+    """https://lan.developer.lifx.com/docs/representing-color-with-hsbk, for the hue,
+    saturation and brightness that Python's colorsys has."""
+    levels = range(0, 256, 5)
+    rgb = list(itertools.product(levels, repeat=3))
+    hsb = np.array([colorsys.rgb_to_hsv(r / 255, g / 255, b / 255) for r, g, b in rgb])
+    exact = hsb * (0x10000, 0xFFFF, 0xFFFF)
+    got: list[tuple[int, ...]] = []
+    for start in range(0, len(rgb), 65535):
+        part = np.array(rgb[start : start + 65535], np.uint8)
+        sender = lamp(len(part))
+        assert sender.send(part)
+        sent = b"".join(packet[44:] for packet in packets(sender))
+        got += colors(sent, 0, len(part))
+    off = np.array(got)[:, :3] - exact
+    off[:, 0] = (off[:, 0] + 0x8000) % 0x10000 - 0x8000  # the hue is a circle
+    # Each is the nearest whole number. 1e-6 is for what colorsys rounds itself.
+    assert np.abs(off).max() <= 0.5 + 1e-6
+    assert {color[3] for color in got} == {3500}
 
 
 def test_leds_take_their_own_pixel_or_stay_dark() -> None:
@@ -108,10 +108,10 @@ def test_leds_take_their_own_pixel_or_stay_dark() -> None:
     red, green, blue = [255, 0, 0], [0, 255, 0], [0, 0, 255]
     sender.send(np.array([red, green, blue, red], np.uint8))
     assert colors(packets(sender)[0], 44, 4) == [
-        (43690, 65535, 65535, 3500),
+        (43691, 65535, 65535, 3500),
         (0, 0, 0, 3500),
         (0, 65535, 65535, 3500),
-        (43690, 65535, 65535, 3500),
+        (43691, 65535, 65535, 3500),
     ]
 
 

@@ -301,7 +301,7 @@ impl WizEngine {
                 state.send(state.clock.at(Instant::now()), unix_time())
             })
         };
-        drop(input);
+        input.release(py);
         Ok(result?)
     }
 }

@@ -247,10 +247,10 @@ fn parser_error_is_fatal() {
 
 /// Limits that are over when the first datagram is tried: as if the computer had stood still
 /// since the call began, or in the wait for another thread.
-fn over() -> [Limit; 2] {
+fn over() -> [Deadline; 2] {
     [
-        Limit::of_waiting(Duration::ZERO),
-        Limit::at(Instant::now() - Duration::from_secs(1)),
+        Deadline::of_waiting(Duration::ZERO),
+        Deadline::at(Instant::now() - Duration::from_secs(1)),
     ]
 }
 
@@ -273,7 +273,7 @@ fn a_refused_datagram_ends_the_session_when_the_time_is_over() {
         .into_iter()
         .map(|limit| (limit, Duration::ZERO))
         .chain([(
-            Limit::of_waiting(Duration::from_millis(30)),
+            Deadline::of_waiting(Duration::from_millis(30)),
             Duration::from_millis(30),
         )])
     {
@@ -547,7 +547,7 @@ fn a_send_that_close_interrupts_leaves_the_session_to_it() {
     assert!(matches!(
         client.send(
             b"frame",
-            &mut Limit::of_waiting(Duration::from_secs(1)),
+            &mut Deadline::of_waiting(Duration::from_secs(1)),
             &cancel
         ),
         Err(HueError::Closed)
@@ -603,7 +603,7 @@ fn blocked_flush_drives_due_timer_with_original_deadline() {
     let (done_tx, done_rx) = mpsc::channel();
     thread::spawn(move || {
         let result = client.flush(
-            &mut Limit::at(Instant::now() + Duration::from_millis(30)),
+            &mut Deadline::at(Instant::now() + Duration::from_millis(30)),
             &Cancellation::new(),
         );
         done_tx.send((result, client)).unwrap();
