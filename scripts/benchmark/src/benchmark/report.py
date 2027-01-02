@@ -192,9 +192,7 @@ class _Calls:
     def __init__(self, case: Case, rounds: Sequence[Calls], spread: float) -> None:
         self.case = case
         self._seconds = [second for one in rounds for second in one["seconds"]]
-        medians = [statistics.median(one["seconds"]) for one in rounds]
-        # A single call has more luck in it than the mean of many.
-        self._unsure = faults.differ(medians) > 2 * spread
+        self._unsure = faults.calls_differ([one["seconds"] for one in rounds], spread)
         self._mark = _mark(one["load"] for one in rounds)
 
     def median(self) -> float:
@@ -559,6 +557,7 @@ def compare(results: Sequence[Results], spread: float = faults.SPREAD) -> str:
     if first is None:
         raise SystemExit("Nothing to show")
     lines += [_computer(first[0]), ""]
+    unsure = False
     for name, title in RELEASES.items():
         lines += [
             *(title, ""),
@@ -573,9 +572,21 @@ def compare(results: Sequence[Results], spread: float = faults.SPREAD) -> str:
             named = PROTOCOLS[case.protocol].title
             if case.sender == OURS_SYNC:
                 named += ", with sync packets"
-            factor = f"{times[0] / times[-1]:.2f}"
-            lines.append(_row(named, f"{case.leds:,}", *map(_time, times), factor))
+            cells = [*map(_time, times), f"{times[0] / times[-1]:.2f}"]
+            if name == "calls":
+                for column, one in enumerate(results):
+                    rounds = [each["seconds"] for each in one.calls(case)]
+                    if faults.calls_differ(rounds, spread):
+                        cells[column] = cells[-1] = "(1)"
+                        unsure = True
+            lines.append(_row(named, f"{case.leds:,}", *cells))
         lines.append("")
+    if unsure:
+        percent = f"{2 * spread * 100:g}"
+        lines += [
+            f"(1) The rounds differ by more than {percent} %, too much to give a number.",
+            "",
+        ]
     if wrong:
         lines += ["Left out:", ""]
         lines += [f"- {case.name}: {reason}" for case, reason in wrong.items()]
