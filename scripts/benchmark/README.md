@@ -68,10 +68,10 @@ packets were lost without `netem`, or when its rounds differ by more than 5 %. M
 again with `--into`.
 
 On an AMD Zen 3 processor some senders had two speeds in the tight loop, sometimes for a whole round
-(Ryzen 7 5800X, Linux 6.12.124, 2 January 2027). We don't know why. The kernel's copy of a packet can
-have two speeds there: with a bare `socket.send` a send took 8 to 20 % longer when the packet lay at some
-places in memory. See [the ideas for speed](../../docs/speed-ideas.md#packets-at-the-start-of-a-cache-line).
-That this slowed those senders was not shown. Such a case is left out like any other.
+(Ryzen 7 5800X, Linux 6.12.124, 2 January 2027). For our own frames of 50,000 LEDs we know where: one process
+was fast and the next one slow, and 52 to 71 % of the difference was in the C library's copying, inside our
+process. We don't know why it is slower there. For the other senders we don't know either: when we looked,
+they had one speed. Such a case is left out like any other.
 
 ## What it needs
 

@@ -232,8 +232,9 @@ network card, one send right after another.
 - The exception above, in many more processes.
 - Many packets in one piece. The kernel copies them one behind the other, so each has another place in
   a line there. One fixed place of ours may then help only some of them.
-- Our own senders, at 60 frames a second. There a send takes more than 10 µs, and it may not show.
+- Our own senders, at 60 frames a second. There a send takes more than 10 µs, and it may not show. One right
+  after another, frames of 50,000 LEDs did have two speeds, but the kernel's copy had only 9 to 18 % of the
+  difference. Most of it was in the copies that the library makes itself.
 - Other processors, above all a Raspberry Pi, and other sizes and kernels.
 
-**Look again if** this shows a gain for more than single packets. It may also be why a
-[benchmark](../scripts/benchmark/README.md) of the same code can have two results.
+**Look again if** this shows a gain for more than single packets.
