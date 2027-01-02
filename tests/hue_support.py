@@ -506,6 +506,8 @@ def _lifecycle_scenario(case: str, port: int) -> None:
         # A slow CI machine can stand still for longer than the default. This is
         # still well under the time of connect, so close has to interrupt that.
         close_timeout=2 if case == "cancel" else 0.2,
+        # There, close has to end the wait, and not this.
+        send_timeout=30 if case in {"busy", "simultaneous"} else 0.2,
     )
 
     def connect() -> None:

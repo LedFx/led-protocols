@@ -17,6 +17,7 @@ typedef int socket_type;
 #define BAD_SOCKET (-1)
 #endif
 #include <openssl/ssl.h>
+#include <openssl/err.h>
 #include <openssl/rand.h>
 #include <openssl/crypto.h>
 #include <errno.h>
@@ -46,6 +47,15 @@ static int waiting(void) {
     return error == WSAEWOULDBLOCK || error == WSAEINTR;
 #else
     return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+#endif
+}
+/* The sender closed its socket before this server's last packet came. The system says so
+   once, with the next call, and what the sender sent before is still to be read. */
+static int peer_is_gone(void) {
+#ifdef _WIN32
+    return WSAGetLastError() == WSAECONNRESET;
+#else
+    return errno == ECONNREFUSED;
 #endif
 }
 static int control_ready(void) {
@@ -154,7 +164,12 @@ static unsigned int psk_cb(SSL *ssl, const char *identity,
 
 static int retry(SSL *ssl, int result, socket_type fd) {
     watchdog();
+    int is_gone = peer_is_gone();
     int error = SSL_get_error(ssl, result);
+    if (error == SSL_ERROR_SYSCALL && is_gone) {
+        ERR_clear_error();
+        return 1;
+    }
     if (error != SSL_ERROR_WANT_READ && error != SSL_ERROR_WANT_WRITE) return 0;
     struct timeval timeout = {0, 20000};
     struct timeval timer;
