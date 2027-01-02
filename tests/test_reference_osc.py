@@ -82,6 +82,34 @@ def test_an_address_of_any_length(length: int) -> None:
     ]
 
 
+@pytest.mark.parametrize("letter", ["x", "ü", "灯", "💡"])
+@pytest.mark.parametrize("length", range(1, 10))
+def test_an_address_with_any_letters(letter: str, length: int) -> None:
+    """Its zeros fill it to four bytes, and not to four letters."""
+    path = "/" + letter * length + "/{address}"
+    server = OscServer([path.format(address=5 + i) for i in range(2)], "utf-8")
+    sender = osc(2, "three", path)
+    sender.send(bytes([0, 51, 255, 1, 2, 3]))
+    for packet in sent(sender):
+        server.receive(packet)
+    assert not server.refused
+    assert server.leds == [(0, 51, 255), (1, 2, 3)]
+
+
+def test_a_server_that_keeps_to_ascii_drops_other_letters() -> None:
+    server, sender = OscServer(["/küche/5"]), osc(1, "three", "/küche/{address}")
+    sender.send(bytes(3))
+    server.receive(sent(sender)[0])
+    assert server.refused == ["a string that isn't ascii"]
+
+
+def test_an_address_with_an_umlaut_has_these_bytes() -> None:
+    """Those that python-osc 1.10.3 makes of it."""
+    sender = osc(1, "three", "/küche/{address}")
+    sender.send(bytes([255, 0, 0]))
+    assert sent(sender) == [b"/k\xc3\xbcche/5\0\0\0,fff\0\0\0\0\x3f\x80\0\0" + bytes(8)]
+
+
 def test_the_simulator_reads_the_examples_of_the_specification() -> None:
     server = OscServer(["/oscillator/4/frequency", "/foo"])
     server.receive(

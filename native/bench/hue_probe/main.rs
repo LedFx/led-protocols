@@ -5,6 +5,8 @@ mod config;
 mod deadline;
 #[path = "../../src/hue/io.rs"]
 mod io;
+#[path = "../../src/refused.rs"]
+mod refused;
 #[path = "../../src/hue/session.rs"]
 mod session;
 

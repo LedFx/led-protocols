@@ -1,0 +1,34 @@
+@font-face {
+    font-family: 'Geist Variable';
+    font-weight: 100 900;
+    font-display: swap;
+    src: url('fonts/geist-latin-wght-normal.woff2') format('woff2');
+}
+
+/* Furo sets these in capitals, which would change names. */
+.sidebar-tree .caption,
+.toc-title,
+p.rubric {
+    text-transform: none;
+    font-size: var(--font-size--small);
+}
+
+/* A small logo beside the name. Around it an eighth of its width or more stays free, as
+   https://github.com/LedFx/branding asks. */
+.sidebar-brand {
+    flex-flow: row;
+    align-items: center;
+    column-gap: 0.75rem;
+}
+.sidebar-logo-container {
+    margin: 0;
+}
+.sidebar-logo {
+    width: 2.75rem;
+}
+.sidebar-brand-text {
+    margin: 0;
+    font-size: 1.3rem;
+    font-weight: 600;
+    white-space: nowrap;
+}

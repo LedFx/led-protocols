@@ -46,23 +46,30 @@ Only one program at a time can stream to an area.
 | `close_timeout` | 0.2 | Seconds, more than 0. |
 
 A message to the bridge has at most 20 channels. An area with more gets several messages for each
-frame, one after the other. Keep the identity and the key
-of logs and reports. The sender puts them in no error and no `repr`. It has a copy of the key, for
-the next session, and overwrites that in `close`.
+frame, one after the other.
+
+Keep the identity and the key out of logs and reports. The sender puts them in no error and no
+`repr`.
+
+## The key in memory
+
+The sender has copies of the key, also for the next session, and `close` overwrites them. The
+encryption library, [rtc-dtls](https://crates.io/crates/rtc-dtls), frees memory from the handshake
+without overwriting it, so a copy can stay in your program's memory until that is used again.
 
 ## The session
 
 Making a sender checks its arguments and opens no socket.
 
-- `connect(timeout=5.0)` blocks until the session stands. 0 seconds are never enough for that. Run it in a worker thread if your program
-  has an event loop. It does nothing if the session stands.
+- `connect(timeout=5.0)` blocks until the session stands. 0 seconds are never enough for that. Run
+  it in a worker thread if your program has an event loop. It does nothing if the session stands.
 - `send(frame)` sends one frame, and tries that in any case. `send_timeout` counts from where it has to
   wait: for another thread, or for the system, if that takes no more at the moment. So a computer
   that stands still for a moment loses no frame by it.
 - `service()` reads what the bridge has sent, such as the end of the session, and sends the last frame
   again if none went out for 0.032 seconds. That is four fifths of `service_interval`, which is 0.04
   seconds, so a call that comes a little early is not in vain. It does nothing while another
-  thread uses the sender.
+  thread uses the sender, also with `now=True`.
 - `close(blackout=False)` ends the session, and also a `connect` or `send` that waits in another
   thread. It takes `close_timeout` at most, and raises nothing if the bridge is gone.
 
@@ -120,7 +127,7 @@ message = encode_hue(
 
 The tests run the sender against a separate DTLS server made with OpenSSL. It was not tried on a
 real bridge: which reason a bridge gives for a refusal, and how it takes an area with more than
-20 channels, we know only from the description.
+20 channels, is known only from the description.
 
 ## Sources
 

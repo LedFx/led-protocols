@@ -1,7 +1,8 @@
 """An OSC server whose methods are the levels of LEDs.
 
 After the OpenSound Control 1.0 specification: the types and the strings of "OSC
-Syntax", bundles, and the patterns of "OSC Message Dispatching and Pattern Matching".
+Syntax", bundles, and the patterns of "OSC Message Dispatching and Pattern Matching". With
+encoding="utf-8" it reads strings as python-osc does, in get_string().
 """
 
 import re
@@ -15,16 +16,16 @@ class Discard(Exception):
     """Why the server drops a packet."""
 
 
-def osc_string(data: bytes, at: int) -> tuple[str, int]:
-    """ASCII, a zero, and up to three more zeros to a multiple of four bytes."""
+def osc_string(data: bytes, at: int, encoding: str = "ascii") -> tuple[str, int]:
+    """ASCII, or what the server takes instead, a zero, and up to three more zeros to a multiple of four bytes."""
     end = data.find(0, at)
     after = (end + 4) & ~3
     if end < 0 or after > len(data) or any(data[end:after]):
         raise Discard("a string without its zeros")
     try:
-        return data[at:end].decode("ascii"), after
+        return data[at:end].decode(encoding), after
     except UnicodeDecodeError:
-        raise Discard("a string that isn't ASCII") from None
+        raise Discard(f"a string that isn't {encoding}") from None
 
 
 def arguments_of(tags: str, data: bytes, at: int) -> list[Argument]:
@@ -96,7 +97,8 @@ def expression(pattern: str) -> re.Pattern[str]:
 class OscServer:
     """Each address has a method that keeps the arguments of its last message."""
 
-    def __init__(self, addresses: Sequence[str]) -> None:
+    def __init__(self, addresses: Sequence[str], encoding: str = "ascii") -> None:
+        self.encoding = encoding
         self.refused: list[str] = []
         self.invoked: list[str] = []
         self.methods: dict[str, list[Argument]] = {name: [] for name in addresses}
@@ -132,7 +134,7 @@ class OscServer:
                 self._packet(data[at + 4 : at + 4 + size])
                 at += 4 + size
             return
-        address, at = osc_string(data, 0)
+        address, at = osc_string(data, 0, self.encoding)
         if not address.startswith("/"):
             raise Discard("an address without its slash")
         tags, at = osc_string(data, at) if at < len(data) else ("", at)

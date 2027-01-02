@@ -11,13 +11,12 @@ packet = encode_adalight(frame, color_order="GRB")
 assert packet[:3] == b"Ada"
 ```
 
-A frame has 1 to 65,536 LEDs. `color_order` is one of `RGB`, `RBG`, `GRB`, `GBR`, `BRG` and
-`BGR`. Levels outside 0 to 255
-[are clamped](../frames.md#what-becomes-of-a-level).
+A frame has 1 to 65,536 LEDs. `color_order` is one of [the six orders](../colors.md). Levels outside
+0 to 255 [are clamped](../frames.md#what-becomes-of-a-level).
 
 The header has the number of LEDs less one, as
 [Adafruit's original receiver](https://github.com/adafruit/Adalight/blob/b9d88f8a05e5a3099e9b855cea88b3b29351652c/Arduino/LEDstream/LEDstream.pde#L183-L189)
-reads it. LedFx wrote the number itself there before it used this library.
+reads it.
 
 How many frames a second arrive depends on the baud rate of the port. HyperSerial boards take
 [AWA](awa.md) instead, which has check bytes.

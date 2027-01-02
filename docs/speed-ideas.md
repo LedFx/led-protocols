@@ -199,6 +199,24 @@ time, so there is nothing left to save.
 
 **Look again if** the clock is read more than once for a frame.
 
+## Our own copy and system call on Alpine
+
+Alpine's C library, musl, copies memory more slowly than glibc: that takes about 1,200 more instructions
+for a packet of 1,440 bytes. Its `sendmmsg` is a loop, with 21 system calls instead of 1 for 10,000 LEDs
+in DDP. How many more instructions one `send` takes:
+
+| | DDP, 170 LEDs | sACN, 170 | DDP, 10,000 | sACN, 10,000 |
+| --- | --- | --- | --- | --- |
+| Outside the kernel | 14 % | 9 % | 251 % | 117 % |
+| With the kernel | 4 % | 3 % | 20 % | 10 % |
+
+A copy and a system call of our own could take most of that away. For small frames it is little, so
+we left both as they are. Measured on 2 January 2027 at `a787a2f`, on a Ryzen 9 9900X with Linux 6.18
+and Python 3.14, over loopback, with musl 1.2.6 and glibc 2.41.
+
+**Look again if** somebody sends 10,000 LEDs or more from Alpine, and the time in `send` is what limits
+them.
+
 ## Packets at the start of a cache line
 
 On an AMD Zen 3 processor the kernel sometimes needs longer to copy a packet, and where the packet lies

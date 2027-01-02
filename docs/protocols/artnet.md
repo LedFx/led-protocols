@@ -29,8 +29,6 @@ It is used [like every sender](../senders.md). For several lights in the same un
 
 Many programs count universes from 1. Art-Net begins with 0.
 
-An array must have the shape `(pixel_count, 3)`, or 4 in place of 3 with `white_mode="given"`.
-
 The whole light has to fit below universe 32768. That is 5,570,560 RGB LEDs with 510
 channels in each universe, or 5,592,405 with 512.
 
@@ -45,8 +43,7 @@ the next universe. Art-Net asks for an even length. `even_packet_size=False` wit
 
 The packets of a universe are numbered from 1 to 255, then from 1 again: 0 would say that a
 packet has no number. Each universe has numbers of its own, because a receiver looks for
-late packets in one universe at a time. Before version 0.10.0 they went from 0 to 255, with
-one count for all universes. Packets that did not go out don't use up a number.
+late packets in one universe at a time. Packets that did not go out don't use up a number.
 
 ## ArtSync
 
@@ -75,9 +72,7 @@ A node may let go of the lights if it hears nothing for a while, and a packet ca
 specification repeats a picture about every 4 seconds, and recommends 0.8 to 1 second. WLED goes back
 to its own effect after 2.5 seconds, and with these 0.8 seconds one repeat may get lost.
 
-## Time and closing
-
-A frame has 200 ms to go out. After that `send` raises [`OSError`](../errors.md).
+## Closing
 
 `close()` leaves the lights as they are. `close(blackout=True)` has 200 ms of its own to set
 **every** channel of the sender's universes to 0 first, also those around the groups and the

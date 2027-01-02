@@ -11,8 +11,9 @@ OSCArguments = Literal["one", "three", "three_addresses", "all"]
 class OSCSender(_StatefulSender):
     """OSC messages with levels from 0.0 to 1.0. No frame goes out twice in a row.
 
-    path: the OSC address, in ASCII as OSC asks. {address} in it becomes the number of the message, which
-    begins with first_address.
+    path: the OSC address. {address} in it becomes the number of the message, which begins
+    with first_address. It goes out as UTF-8, but OSC asks for ASCII, so a receiver may
+    drop other letters.
 
     arguments: what a message carries. "three" are red, green and blue of one LED, "one"
     has them in an array, "three_addresses" makes a message for each of them, and "all"
@@ -46,11 +47,11 @@ class OSCSender(_StatefulSender):
         )
         try:
             paths = [
-                path.format(address=first_address + number).encode("ascii")
+                path.format(address=first_address + number).encode()
                 for number in range(messages)
             ]
         except (ValueError, LookupError, AttributeError) as error:
             raise ValueError(
-                "path must be ASCII text, with no placeholder but {address}"
+                "path must be Unicode text, with no placeholder but {address}"
             ) from error
         self._open(host, pixel_count, port, arguments, keepalive_interval, paths=paths)

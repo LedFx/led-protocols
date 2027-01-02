@@ -25,7 +25,7 @@ pub fn compare(a: &[f64], b: &[f64], mask: &mut [bool]) -> usize {
 }
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn avx2(a: &[f64], b: &[f64], mask: &mut [bool]) -> usize {
+pub(crate) unsafe fn avx2(a: &[f64], b: &[f64], mask: &mut [bool]) -> usize {
     use std::arch::x86_64::*;
     let mut count = 0;
     let (left, left_tail) = a.as_chunks::<12>();
@@ -52,7 +52,7 @@ unsafe fn avx2(a: &[f64], b: &[f64], mask: &mut [bool]) -> usize {
 }
 #[cfg(all(test, target_arch = "aarch64"))]
 #[target_feature(enable = "neon")]
-unsafe fn neon(a: &[f64], b: &[f64], mask: &mut [bool]) -> usize {
+pub(crate) unsafe fn neon(a: &[f64], b: &[f64], mask: &mut [bool]) -> usize {
     use std::arch::aarch64::*;
     let mut count = 0;
     let (left, left_tail) = a.as_chunks::<6>();

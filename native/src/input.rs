@@ -138,8 +138,11 @@ impl<'a, 'py> Input<'a, 'py> {
         {
             let levels = self.buffer.buf_ptr().cast_const().cast::<T>();
             // SAFETY: `plain` found as many elements of this size as the output has, aligned
-            // and without gaps. T is a number, and any bytes are one. The exporter keeps them
-            // until the buffer is released. The output is ours, so the two don't overlap.
+            // and without gaps. T is a number, and any bytes are one: callers take it from
+            // kind(). The exporter keeps them until the buffer is released. The output is ours,
+            // so the two don't overlap. Another thread may write the levels meanwhile. Rust
+            // has no word for that, but no level is used as an index or a length, so it can
+            // only mix old and new ones.
             unsafe { levels.copy_to_nonoverlapping(output.as_mut_ptr(), output.len()) };
             return Ok(());
         }
