@@ -703,9 +703,9 @@ mod linux_errors {
                 return None;
             }
         }
-        // SAFETY: the kernel filled control with msg_controllen bytes of whole
-        // headers, which the CMSG macros walk. An IP_RECVERR header's data
-        // starts with a sock_extended_err, read unaligned.
+        // SAFETY: the kernel filled control with msg_controllen bytes of messages,
+        // which the CMSG macros walk. It cuts none short: an IP_RECVERR message, a
+        // sock_extended_err and an address, takes at most 48 of the 128 bytes. Read unaligned.
         unsafe {
             let mut header = libc::CMSG_FIRSTHDR(&message);
             while !header.is_null() {
@@ -829,9 +829,8 @@ struct BatchStorage {
     controls: Vec<linux_segmentation::Control>,
     headers: Vec<libc::mmsghdr>,
 }
-// SAFETY: pointer fields are cleared after each synchronous syscall. Access is
-// exclusive through RefCell under the engine mutex; nothing dereferences stored
-// descriptors outside linux_batch, and no descriptor escapes this module.
+// SAFETY: only linux_batch gives the pointers to the kernel, and it first sets every one
+// that it gives. So a thread that gets the storage never follows a pointer of another.
 #[cfg(target_os = "linux")]
 unsafe impl Send for BatchStorage {}
 
@@ -904,8 +903,8 @@ impl SocketTransport {
             let_go: None,
             #[cfg(target_os = "linux")]
             storage: std::cell::RefCell::new(BatchStorage {
-                // SAFETY: all-zero sockaddr/iovec/msghdr have valid scalar and
-                // null pointer representations. Fields are filled before use.
+                // SAFETY: zero is valid for the integers and pointers of all three types.
+                // linux_batch fills what it uses.
                 iovecs: (0..batch_size)
                     .map(|_| unsafe { std::mem::zeroed() })
                     .collect(),
@@ -1026,8 +1025,10 @@ impl SocketTransport {
             sends += 1;
         }
         let headers = &mut headers[..sends];
-        // SAFETY: headers, addresses, controls, iovecs and borrowed packet bytes are
-        // stable through this synchronous call; kernel only reads borrowed payload bytes.
+        // SAFETY: a header points to one address, one control message and its datagrams'
+        // iovecs. They are all there: each vector has batch_size entries, and submit gives
+        // at most so many packets. The vectors don't grow, and the packets' bytes are
+        // borrowed, until the call is back. The kernel writes only to the headers.
         let result = unsafe {
             libc::sendmmsg(
                 route.socket().as_raw_fd(),
