@@ -80,6 +80,8 @@ lights.close()
 | `led_protocols.udp_realtime` in 0.12 | 0.13 |
 | --- | --- |
 | `UDPRealtimeSender(destination=..., pixel_count=...)` | `UDPRealtimeSender(host, pixel_count)` |
+| more than 500 LEDs for HyperHDR went out as `DNRGB` | `ValueError`: HyperHDR doesn't read that |
+| packets with only the LEDs that changed, as long as the picture changed | with `WARLS` and `adaptive_smallest`, once in `keepalive_interval` a packet has every LED |
 | `packet_type` and `timeout` had to be given | `"DNRGB"` and 2 if they are not |
 | `minimise_traffic=`, had to be given | `skip_unchanged=`, `True` if it is not given |
 | `rgb_order=`, `white_mode=` | `color_order=`, `white_mode=` as in the table for DDP |
