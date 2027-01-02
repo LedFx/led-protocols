@@ -6,7 +6,7 @@
 | `OverflowError` | The frame has an infinite level (OPC and Hue only). |
 | `ConnectionRefusedError` | Nothing listens on the port of the light. |
 | other `OSError` | The system could not send. `errno` says why, for example `EHOSTUNREACH` or `ENETUNREACH`. |
-| `OSError` without `errno` | The frame did not go out within 200 ms. |
+| `OSError` without `errno` | The system took no more packets for 200 ms, and the frame did not go out. |
 | `socket.gaierror` | The host name is unknown. Raised when the sender is made. |
 | `RuntimeError` | The sender is closed. |
 

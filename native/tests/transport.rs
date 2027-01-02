@@ -3,6 +3,10 @@ use crate::output::Output;
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::time::Duration;
+
+fn a_second() -> Deadline {
+    Deadline::at(Instant::now() + Duration::from_secs(1))
+}
 #[test]
 fn accepted_prefixes_and_no_duplicate_retry() {
     for prefix in 0..=4 {
@@ -103,6 +107,40 @@ fn what_goes_out_at_once_reads_no_clock() {
     assert_eq!(sent.unwrap(), 3);
 }
 #[test]
+fn the_time_of_a_frame_begins_when_the_os_takes_no_more() {
+    for refusal in [io::ErrorKind::WouldBlock, io::ErrorKind::Interrupted] {
+        let start = Instant::now();
+        let time = Cell::new(start);
+        let mut deadline = Deadline::of_frame();
+        let result = drive_batch_from(
+            0,
+            3,
+            1,
+            &mut deadline,
+            || time.get(),
+            |offset, _| {
+                // Each takes 150 ms. The third is refused, again and again.
+                time.set(time.get() + Duration::from_millis(150));
+                if offset < 2 {
+                    Ok(1)
+                } else {
+                    Err(refusal.into())
+                }
+            },
+            |end| {
+                assert_eq!(end, start + Duration::from_millis(3 * 150 + 200));
+                Ok(())
+            },
+        );
+        assert_eq!(result.unwrap(), 2);
+        assert_eq!(time.get(), start + Duration::from_millis(5 * 150));
+        // What is left of the frame has no time of its own.
+        let end = start + Duration::from_millis(3 * 150 + 200);
+        assert_eq!(deadline.end(|| time.get()), end);
+        assert!(deadline.is_over(|| time.get()));
+    }
+}
+#[test]
 fn impossible_short_udp_write_is_rejected() {
     assert_eq!(
         complete_datagram(2, 3).unwrap_err().kind(),
@@ -143,9 +181,7 @@ fn real_socket_backends_preserve_batch_payloads() {
         let mut transport = SocketTransport::new(destinations, batched, 64).unwrap();
         let allocations = crate::buffer::test_allocation_count();
         assert_eq!(
-            transport
-                .send_batch(&packets, Instant::now() + Duration::from_secs(1))
-                .unwrap(),
+            transport.send_batch(&packets, &mut a_second()).unwrap(),
             130
         );
         assert_eq!(crate::buffer::test_allocation_count(), allocations);
@@ -164,11 +200,7 @@ fn real_socket_backends_preserve_batch_payloads() {
             assert_eq!(&bytes[..n], &[i; 20]);
         }
         transport.close();
-        assert!(
-            transport
-                .send_batch(&packets, Instant::now() + Duration::from_secs(1))
-                .is_err()
-        );
+        assert!(transport.send_batch(&packets, &mut a_second()).is_err());
     }
 }
 
@@ -248,7 +280,7 @@ fn ipv4(address: std::net::SocketAddr) -> SocketAddrV4 {
 /// answers one send is reported by a later one.
 fn refused(transport: &mut SocketTransport, packets: &[Datagram<'_>]) -> io::Error {
     for _ in 0..200 {
-        match transport.send_batch(packets, Instant::now() + Duration::from_secs(1)) {
+        match transport.send_batch(packets, &mut a_second()) {
             Ok(_) => std::thread::sleep(Duration::from_millis(10)),
             Err(error) => return error,
         }
@@ -269,8 +301,7 @@ fn closed_receiver_is_refused_and_a_receiver_bound_again_receives() {
                 destination,
             })
             .collect();
-        let deadline = || Instant::now() + Duration::from_secs(1);
-        assert_eq!(transport.send_batch(&frame, deadline()).unwrap(), 3);
+        assert_eq!(transport.send_batch(&frame, &mut a_second()).unwrap(), 3);
         drop(receiver);
 
         let error = refused(&mut transport, &frame);
@@ -284,7 +315,7 @@ fn closed_receiver_is_refused_and_a_receiver_bound_again_receives() {
         receiver
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
-        assert_eq!(transport.send_batch(&frame, deadline()).unwrap(), 3);
+        assert_eq!(transport.send_batch(&frame, &mut a_second()).unwrap(), 3);
         for expected in [&[1][..], &[1, 2], &[1, 2, 3]] {
             let mut bytes = [0; 8];
             let n = receiver.recv(&mut bytes).unwrap();
@@ -394,12 +425,7 @@ fn groups_socket_never_reports_a_closed_port() {
             destination,
         }];
         for _ in 0..20 {
-            assert_eq!(
-                transport
-                    .send_batch(&packet, Instant::now() + Duration::from_secs(1))
-                    .unwrap(),
-                1
-            );
+            assert_eq!(transport.send_batch(&packet, &mut a_second()).unwrap(), 1);
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -567,9 +593,7 @@ fn every_way_to_send_delivers_the_same_datagrams_in_order() {
             let payloads = datagrams(&sizes);
             let packets = to(destination, &payloads);
             let allocations = crate::buffer::test_allocation_count();
-            let sent = transport
-                .send_batch(&packets, Instant::now() + Duration::from_secs(1))
-                .unwrap();
+            let sent = transport.send_batch(&packets, &mut a_second()).unwrap();
             assert_eq!(crate::buffer::test_allocation_count(), allocations);
             assert_eq!(sent, sizes.len(), "{way}: {sizes:?}");
             for payload in &payloads {

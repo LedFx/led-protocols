@@ -1,6 +1,7 @@
 use super::*;
 use crate::transport::MemoryTransport;
 use std::collections::VecDeque;
+use std::time::Instant;
 
 /// Takes as many datagrams as each step says, and then all.
 #[derive(Default)]
@@ -10,9 +11,13 @@ struct Steps {
     deadlines: Vec<Instant>,
 }
 impl DatagramTransport for Steps {
-    fn send_batch(&mut self, packets: &[Datagram<'_>], deadline: Instant) -> io::Result<usize> {
+    fn send_batch(
+        &mut self,
+        packets: &[Datagram<'_>],
+        deadline: &mut Deadline,
+    ) -> io::Result<usize> {
         self.batches.push(packets.len());
-        self.deadlines.push(deadline);
+        self.deadlines.push(deadline.end(Instant::now));
         self.steps.pop_front().unwrap_or(Ok(packets.len()))
     }
     fn close(&mut self) {}

@@ -1,6 +1,6 @@
 //! One synchronous state machine for recording, discard and real UDP backends.
 use crate::output::{Counters, with_descriptors};
-use crate::transport::{Datagram, DatagramTransport, FRAME_TIMEOUT};
+use crate::transport::{Datagram, DatagramTransport, Deadline, FRAME_TIMEOUT};
 use crate::universes::{Bank, Universe, Universes};
 use std::{
     io,
@@ -33,9 +33,9 @@ fn sync_destination(receiver: Option<SocketAddrV4>, sync: &[u8]) -> SocketAddrV4
 fn late(
     transport: &impl DatagramTransport,
     clock: impl Fn() -> Instant,
-    deadline: Instant,
+    deadline: &Deadline,
 ) -> bool {
-    transport.can_wait() && clock() >= deadline
+    transport.can_wait() && deadline.is_over(clock)
 }
 pub struct Sender<T: DatagramTransport> {
     pub universes: Universes,
@@ -100,7 +100,7 @@ impl<T: DatagramTransport> Sender<T> {
         &mut self,
         bank: Bank,
         termination: bool,
-        deadline: Instant,
+        deadline: &mut Deadline,
         which: impl Fn(&Universe) -> bool,
     ) -> io::Result<()> {
         with_descriptors!(self.universes.all().len(), |N| {
@@ -111,7 +111,7 @@ impl<T: DatagramTransport> Sender<T> {
         &mut self,
         bank: Bank,
         termination: bool,
-        deadline: Instant,
+        deadline: &mut Deadline,
         which: impl Fn(&Universe) -> bool,
     ) -> io::Result<()> {
         let (universes, packets) = self.universes.packets(bank);
@@ -197,7 +197,7 @@ impl<T: DatagramTransport> Sender<T> {
             result => result,
         }
     }
-    fn send_sync(&mut self, deadline: Instant) -> io::Result<()> {
+    fn send_sync(&mut self, deadline: &mut Deadline) -> io::Result<()> {
         if late(&self.transport, &self.native_clock, deadline) {
             self.counters.errors += 1;
             return Err(io::Error::new(io::ErrorKind::TimedOut, "sync deadline"));
@@ -230,7 +230,7 @@ impl<T: DatagramTransport> Sender<T> {
     /// Send universe discovery when it is due. Discovery goes only to its
     /// multicast group, and is not frame data, so it never fails a frame: a
     /// failure is counted in `errors` and tried again at the next interval.
-    fn announce(&mut self, now: f64, deadline: Instant) {
+    fn announce(&mut self, now: f64, deadline: &mut Deadline) {
         if self.last_discovery.is_some_and(|last| now - last < 10.0) {
             return;
         }
@@ -238,7 +238,7 @@ impl<T: DatagramTransport> Sender<T> {
         // send_discovery counts its failure, and nothing else can take it.
         let _ = self.send_discovery(deadline);
     }
-    fn send_discovery(&mut self, deadline: Instant) -> io::Result<()> {
+    fn send_discovery(&mut self, deadline: &mut Deadline) -> io::Result<()> {
         let mut storage: [Datagram<'_>; 128] = std::array::from_fn(|_| Datagram {
             bytes: &[],
             destination: self.discovery_destination,
@@ -291,7 +291,7 @@ impl<T: DatagramTransport> Sender<T> {
             return Ok(());
         }
         self.universes.stage();
-        let deadline = (self.native_clock)() + FRAME_TIMEOUT;
+        let deadline = &mut Deadline::of_frame();
         self.transmit(Bank::Staging, false, deadline, sending)?;
         self.universes.commit();
         self.last_data = Some(now);
@@ -304,7 +304,7 @@ impl<T: DatagramTransport> Sender<T> {
         if self.closed || !self.universes.all().iter().any(sending) {
             return Ok(());
         }
-        let deadline = (self.native_clock)() + FRAME_TIMEOUT;
+        let deadline = &mut Deadline::at((self.native_clock)() + FRAME_TIMEOUT);
         self.announce(now, deadline);
         if self.last_data.is_none_or(|last| now - last >= 0.8) {
             self.transmit(Bank::Committed, false, deadline, sending)?;
@@ -322,7 +322,7 @@ impl<T: DatagramTransport> Sender<T> {
         if self.closed || !self.universes.all().iter().any(dark) {
             return None;
         }
-        let deadline = (self.native_clock)() + Duration::from_secs(1);
+        let deadline = &mut Deadline::at((self.native_clock)() + Duration::from_secs(1));
         self.transmit(Bank::Committed, false, deadline, dark)
             .and_then(|()| self.end(deadline, Universe::left))
             .err()
@@ -333,7 +333,7 @@ impl<T: DatagramTransport> Sender<T> {
             return;
         }
         self.closed = true;
-        let deadline = (self.native_clock)() + Duration::from_secs(1);
+        let deadline = &mut Deadline::at((self.native_clock)() + Duration::from_secs(1));
         let used = |u: &Universe| u.used;
         let mut result = Ok(());
         if blackout && self.universes.all().iter().any(used) {
@@ -347,11 +347,15 @@ impl<T: DatagramTransport> Sender<T> {
     /// End the streams of the universes whose last part is gone, after they went dark.
     /// It isn't frame data, so a failure is counted, not raised: they stay `left`, and
     /// the next picture tries it again.
-    fn end_left(&mut self, deadline: Instant) {
+    fn end_left(&mut self, deadline: &mut Deadline) {
         let _ = self.end(deadline, Universe::left);
     }
     /// End the streams of the universes that `which` picks. Gives the first error.
-    fn end(&mut self, deadline: Instant, which: impl Fn(&Universe) -> bool) -> io::Result<()> {
+    fn end(
+        &mut self,
+        deadline: &mut Deadline,
+        which: impl Fn(&Universe) -> bool,
+    ) -> io::Result<()> {
         let mut result = Ok(());
         if !self.universes.all().iter().any(&which) {
             return result;

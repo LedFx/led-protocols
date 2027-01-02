@@ -8,8 +8,27 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::time::{Duration, Instant};
 
-/// How long the datagrams of one frame may take to go out.
+/// How long a frame waits for the OS to take its datagrams.
 pub const FRAME_TIMEOUT: Duration = Duration::from_millis(200);
+
+/// When to give up. The time of a frame begins when the OS doesn't take a datagram: most
+/// frames go out without that, and then nobody has to read the clock.
+pub struct Deadline(Option<Instant>);
+impl Deadline {
+    pub fn of_frame() -> Self {
+        Self(None)
+    }
+    pub fn at(end: Instant) -> Self {
+        Self(Some(end))
+    }
+    /// Its end, which is set now if the time hasn't begun yet.
+    pub fn end(&mut self, now: impl Fn() -> Instant) -> Instant {
+        *self.0.get_or_insert_with(|| now() + FRAME_TIMEOUT)
+    }
+    pub fn is_over(&self, now: impl Fn() -> Instant) -> bool {
+        self.0.is_some_and(|end| now() >= end)
+    }
+}
 
 pub struct Datagram<'a> {
     pub bytes: &'a [u8],
@@ -18,7 +37,11 @@ pub struct Datagram<'a> {
 pub trait DatagramTransport: Send {
     /// Errors accept zero; a failure after progress returns the accepted prefix,
     /// except an unreachable receiver, which this batch or the next reports.
-    fn send_batch(&mut self, packets: &[Datagram<'_>], deadline: Instant) -> io::Result<usize>;
+    fn send_batch(
+        &mut self,
+        packets: &[Datagram<'_>],
+        deadline: &mut Deadline,
+    ) -> io::Result<usize>;
     /// Hand every datagram the receiver has sent to `each`, without waiting.
     /// An error is the OS's report that the receiver is gone.
     fn receive(&mut self, _each: &mut dyn FnMut(&[u8])) -> io::Result<()> {
@@ -122,7 +145,11 @@ impl Transport {
     }
 }
 impl DatagramTransport for Transport {
-    fn send_batch(&mut self, packets: &[Datagram<'_>], deadline: Instant) -> io::Result<usize> {
+    fn send_batch(
+        &mut self,
+        packets: &[Datagram<'_>],
+        deadline: &mut Deadline,
+    ) -> io::Result<usize> {
         match self {
             Self::Socket(socket) => socket.send_batch(packets, deadline),
             Self::Memory(memory) => memory.send_batch(packets, deadline),
@@ -1103,7 +1130,7 @@ impl SocketTransport {
     fn send_rest(
         &mut self,
         packets: &[Datagram<'_>],
-        deadline: Instant,
+        deadline: &mut Deadline,
         accepted: usize,
         mut tried: Option<io::Result<usize>>,
     ) -> io::Result<usize> {
@@ -1136,7 +1163,11 @@ impl SocketTransport {
     }
 }
 impl DatagramTransport for SocketTransport {
-    fn send_batch(&mut self, packets: &[Datagram<'_>], deadline: Instant) -> io::Result<usize> {
+    fn send_batch(
+        &mut self,
+        packets: &[Datagram<'_>],
+        deadline: &mut Deadline,
+    ) -> io::Result<usize> {
         if self.closed() {
             return Err(io::Error::new(io::ErrorKind::NotConnected, "closed socket"));
         }
@@ -1192,7 +1223,7 @@ pub struct MemoryTransport {
     pub packets: Vec<(Vec<u8>, String)>,
 }
 impl DatagramTransport for MemoryTransport {
-    fn send_batch(&mut self, packets: &[Datagram<'_>], _: Instant) -> io::Result<usize> {
+    fn send_batch(&mut self, packets: &[Datagram<'_>], _: &mut Deadline) -> io::Result<usize> {
         if self.capture {
             self.packets.extend(
                 packets
@@ -1228,6 +1259,7 @@ fn drive_batch(
     submit: impl FnMut(usize, usize) -> io::Result<usize>,
     wait: impl FnMut(Instant) -> io::Result<()>,
 ) -> io::Result<usize> {
+    let deadline = &mut Deadline::at(deadline);
     drive_batch_from(0, count, batch_size, deadline, now, submit, wait)
 }
 /// The same after the `accepted` first datagrams.
@@ -1235,7 +1267,7 @@ fn drive_batch_from(
     mut accepted: usize,
     count: usize,
     batch_size: usize,
-    deadline: Instant,
+    deadline: &mut Deadline,
     now: impl Fn() -> Instant,
     mut submit: impl FnMut(usize, usize) -> io::Result<usize>,
     mut wait: impl FnMut(Instant) -> io::Result<()>,
@@ -1243,7 +1275,7 @@ fn drive_batch_from(
     // A submission never waits, so the first needs no look at the clock.
     let mut first = true;
     while accepted < count {
-        if !std::mem::take(&mut first) && now() >= deadline {
+        if !std::mem::take(&mut first) && deadline.is_over(&now) {
             return if accepted > 0 {
                 Ok(accepted)
             } else {
@@ -1252,8 +1284,11 @@ fn drive_batch_from(
         }
         let end = (accepted + batch_size).min(count);
         let result = match submit(accepted, end) {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => match wait(deadline) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                deadline.end(&now);
+                continue;
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => match wait(deadline.end(&now)) {
                 Ok(()) => continue,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => Err(e),
