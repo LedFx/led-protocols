@@ -1,7 +1,9 @@
 """Public owned Hue sender; strict independent oracle uses dummy credentials."""
 
+import contextlib
 import errno
 import os
+import random
 import socket
 import subprocess
 import sys
@@ -197,8 +199,13 @@ def test_connect_without_time_gives_up_at_once_and_may_be_tried_again() -> None:
 
 
 def test_a_bridge_that_is_off_is_refused_with_the_number_of_the_error() -> None:
+    # The sender opens its socket only in connect(). So this is a port that no system gives
+    # to a socket by itself: one that is connected to itself is never refused.
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as closed:
-        closed.bind(("127.0.0.1", 0))
+        for port in random.sample(range(20000, 30000), 100):
+            with contextlib.suppress(OSError):  # Somebody has it.
+                closed.bind(("127.0.0.1", port))
+                break
         port = closed.getsockname()[1]
     with pytest.raises(ConnectionRefusedError) as error, make_sender(port) as sender:
         raise AssertionError("the block ran")

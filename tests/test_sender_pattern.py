@@ -103,8 +103,10 @@ def gone(name: str, clock: Clock) -> Iterator[Sender]:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as closed:
         closed.bind(("127.0.0.1", 0))
         receiver = f"127.0.0.1:{closed.getsockname()[1]}"
-    with _on_wire(Wire(receiver=receiver, clock=clock)):
-        sender = SENDERS[name](HOST)
+        # It gets a port of its own while this one is taken. Later the system could give it
+        # this one, and a sender that is connected to itself is never refused.
+        with _on_wire(Wire(receiver=receiver, clock=clock)):
+            sender = SENDERS[name](HOST)
     yield sender
     sender.close()
 
@@ -416,7 +418,7 @@ def test_service_raises_what_send_raises(
         pytest.skip("nothing to send")
     gone.send(FRAME)
     with pytest.raises(ConnectionRefusedError):
-        for _ in range(SECONDS * 100):
+        for _ in range(500):
             clock.now += gone.service_interval or 1
             gone.service(now=now)
             time.sleep(0.01)
