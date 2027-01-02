@@ -1,15 +1,18 @@
 //! Frames for LIFX strips and tiles over UDP, paced by the light's acknowledgements.
 //! Finding the light, its power and its layout stay outside.
+//! By the maker's https://lan.developer.lifx.com/docs/introduction, and the pace by lifx-async.
 use crate::{
+    clock::{Clock, due_after, python_clock},
     destination::SocketDestination,
     encoders::{Channels, SendError},
     input::Input,
     output::{Output, lock},
     pace::{self, Sends},
-    transport::{DatagramTransport, LetGo, Transport},
+    transport::{DatagramTransport, LetGo, Transport, os_error},
 };
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::{
+    io,
     ops::Range,
     sync::Mutex,
     time::{Duration, Instant},
@@ -36,7 +39,8 @@ const PIXELS_PER_PACKET: usize = 64;
 const KELVIN: u16 = 3500;
 
 /// How many frames may wait for their acknowledgement, and for how long one
-/// counts as waiting. A light that never answers gets two frames a second.
+/// counts as waiting. A light that never answers gets two frames a second. `service` is
+/// to be called as often.
 const FRAMES_IN_FLIGHT: usize = 2;
 const ACKNOWLEDGEMENT_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -218,6 +222,17 @@ impl Packets {
         }
     }
 
+    fn darken(&mut self) {
+        for (packet, leds) in self.bytes.iter_mut().zip(&self.leds) {
+            if !leds.is_empty() {
+                for led in packet[self.colors_at..].as_chunks_mut::<COLOR_BYTES>().0 {
+                    // All but the color temperature.
+                    led[..6].fill(0);
+                }
+            }
+        }
+    }
+
     /// Number the packets on from `next`. Returns the acknowledged one's number.
     fn number(&mut self, next: &mut u8) -> u8 {
         for packet in &mut self.bytes {
@@ -244,8 +259,8 @@ fn header(serial: Serial, source: u32, message_type: u16) -> Vec<u8> {
     header
 }
 
-/// The frames whose acknowledgement is still to come. A frame is dropped, never
-/// kept for later, while too many are: the light is behind.
+/// The frames whose acknowledgement is still to come. While too many are, the light is
+/// behind, and only the newest frame is kept for later.
 struct InFlight {
     source: [u8; 4],
     frames: Vec<(u8, Instant)>,
@@ -259,9 +274,9 @@ impl InFlight {
             self.frames.retain(|frame| frame.0 != datagram[SEQUENCE]);
         }
     }
-    fn is_full(&mut self, now: Instant) -> bool {
+    fn is_full(&mut self, now: Instant, timeout: Duration) -> bool {
         self.frames
-            .retain(|frame| now.duration_since(frame.1) <= ACKNOWLEDGEMENT_TIMEOUT);
+            .retain(|frame| now.duration_since(frame.1) <= timeout);
         self.frames.len() >= FRAMES_IN_FLIGHT
     }
     fn add(&mut self, sequence: u8, now: Instant) {
@@ -276,31 +291,62 @@ struct State<T: DatagramTransport> {
     in_flight: InFlight,
     next_sequence: u8,
     channels: Channels,
+    /// The newest frame, and whether it did not go out.
+    newest: Vec<u8>,
+    waiting: bool,
     output: Output<T>,
+    clock: Clock,
 }
 impl<T: DatagramTransport> State<T> {
     /// Send the snapshot in `channels`, or drop it and return false if the light
     /// is behind.
     fn send(&mut self, now: Instant) -> Result<bool, SendError> {
         let pixels = self.channels.convert().map_err(SendError::Frame)?;
+        self.newest.clear();
+        self.newest.extend_from_slice(pixels);
+        self.waiting = true;
+        self.send_newest(now, ACKNOWLEDGEMENT_TIMEOUT)
+            .map_err(SendError::Transport)
+    }
+
+    fn send_newest(&mut self, now: Instant, timeout: Duration) -> io::Result<bool> {
         self.output
             .transport
             .receive(&mut |datagram| self.in_flight.take_answer(datagram))
-            .inspect_err(|_| self.in_flight.frames.clear())
-            .map_err(SendError::Transport)?;
-        if self.in_flight.is_full(now) {
+            .inspect_err(|_| self.in_flight.frames.clear())?;
+        if self.in_flight.is_full(now, timeout) {
             return Ok(false);
         }
-        self.packets.fill(pixels);
+        self.packets.fill(&self.newest);
         let acknowledged = self.packets.number(&mut self.next_sequence);
         self.output
             .send_frame(&self.packets.bytes)
             // A light that is gone answers no more: the first frame after it is
             // back must not wait for those before.
-            .inspect_err(|_| self.in_flight.frames.clear())
-            .map_err(SendError::Transport)?;
+            .inspect_err(|_| self.in_flight.frames.clear())?;
         self.in_flight.add(acknowledged, now);
+        self.waiting = false;
         Ok(true)
+    }
+
+    /// Send the newest frame if it did not go out, because the light was behind or gone. It
+    /// keeps a picture without being told again.
+    fn service(&mut self, now: Instant) -> io::Result<bool> {
+        if !self.waiting || self.output.closed {
+            return Ok(false);
+        }
+        self.send_newest(now, due_after(ACKNOWLEDGEMENT_TIMEOUT))
+    }
+
+    /// The dark picture goes out also to a light that is behind.
+    fn close(&mut self, blackout: bool) {
+        if blackout && !self.output.closed {
+            self.packets.darken();
+            self.packets.number(&mut self.next_sequence);
+            // The light may be off already. The counters have the error.
+            let _ = self.output.send_frame(&self.packets.bytes);
+        }
+        self.output.close();
     }
 }
 
@@ -322,7 +368,9 @@ impl LifxEngine {
             state.output.check_open()?;
             state.channels.snapshot(py, &input, kind, self.channels)?;
             let state = &mut *state;
-            pace::work(py, state, self.channels, |state| state.send(Instant::now()))
+            pace::work(py, state, self.channels, |state| {
+                state.send(state.clock.at(Instant::now()))
+            })
         };
         input.release(py);
         Ok(result?)
@@ -331,25 +379,30 @@ impl LifxEngine {
 #[pymethods]
 impl LifxEngine {
     #[new]
-    #[pyo3(signature=(destination, serial, source, tile_size, pixel_count, source_pixels, mode="socket"))]
+    #[pyo3(signature=(destination, serial, source, tile_size, pixel_count, source_pixels, mode="socket", backend="batched", batch_size=64, override_destination=None, clock=None))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         destination: SocketDestination,
         serial: Serial,
         source: u32,
         tile_size: Option<(u8, u8)>,
         pixel_count: usize,
-        source_pixels: Vec<Option<usize>>,
+        source_pixels: Option<Vec<Option<usize>>>,
         mode: &str,
+        backend: &str,
+        batch_size: usize,
+        override_destination: Option<SocketDestination>,
+        clock: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
-        let receiver = destination.receiver(None)?;
+        let receiver = destination.receiver(override_destination)?;
+        let sources = source_pixels.unwrap_or_else(|| (0..pixel_count).map(Some).collect());
         let shape = tile_size.map_or(Shape::Strip, |(width, height)| Shape::Tiles {
             width,
             height,
         });
-        let packets = Packets::new(serial, source, shape, pixel_count, source_pixels)
+        let packets = Packets::new(serial, source, shape, pixel_count, sources)
             .map_err(PyValueError::new_err)?;
-        let batch_size = packets.bytes.len().min(1024);
-        let output = Output::open(receiver, mode, "batched", batch_size)?;
+        let output = Output::open(receiver, mode, backend, batch_size)?;
         Ok(Self {
             channels: pixel_count * 3,
             inner: Mutex::new(State {
@@ -360,7 +413,10 @@ impl LifxEngine {
                 },
                 next_sequence: 0,
                 channels: Channels::default(),
+                newest: Vec::new(),
+                waiting: false,
                 output,
+                clock: Clock::new(clock.map(python_clock)),
             }),
         })
     }
@@ -371,13 +427,31 @@ impl LifxEngine {
         };
         self.send_input(py, input, kind).map(Some)
     }
-    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<bool> {
-        self.send_input(py, Input::new(frame)?, kind)
+    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let input = Input::new(frame)?;
+        let kind = input.kind().unwrap_or(2);
+        self.send_input(py, input, kind)
     }
-    fn close(&self, py: Python<'_>) -> PyResult<()> {
+    fn connect(&self, py: Python<'_>) -> PyResult<()> {
         let output = &mut lock(py, &self.inner)?.output;
-        py.detach(|| output.close());
+        output.check_open()?;
+        py.detach(|| output.transport.connect()).map_err(os_error)
+    }
+    fn service(&self, py: Python<'_>) -> PyResult<bool> {
+        let state = &mut *lock(py, &self.inner)?;
+        pace::work(py, state, self.channels, |state| {
+            state.service(state.clock.at(Instant::now()))
+        })
+        .map_err(os_error)
+    }
+    fn close(&self, py: Python<'_>, blackout: bool) -> PyResult<()> {
+        let state = &mut *lock(py, &self.inner)?;
+        py.detach(|| state.close(blackout));
         Ok(())
+    }
+    #[getter]
+    fn connected(&self, py: Python<'_>) -> PyResult<bool> {
+        Ok(lock(py, &self.inner)?.output.connected())
     }
     #[getter]
     fn closed(&self, py: Python<'_>) -> PyResult<bool> {

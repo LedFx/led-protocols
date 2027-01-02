@@ -4,7 +4,7 @@ from itertools import pairwise
 
 import numpy as np
 import pytest
-from colors import DTYPES, ORDERS, WHITES, frame_of, shown
+from colors import DTYPES, ORDERS, WHITE_MODES, WHITES, frame_of, shown
 from hypothesis import given
 from hypothesis import strategies as st
 from numpy.typing import NDArray
@@ -213,6 +213,7 @@ def test_label_6_goes_to_both_ports_of_an_ultradmx_pro() -> None:
 
 # The encoder, through the box and its lights.
 
+NAMES = {mode: name for name, mode in WHITE_MODES.items()}
 Leds = list[tuple[int, ...]]
 
 
@@ -221,26 +222,26 @@ def chart_of(layout: DmxUsbProLayout) -> str:
     group = layout.pixels_per_device
     if not 0 < group <= layout.pixel_count:
         group = layout.pixel_count
-    led = layout.rgb_order + ("" if layout.white_mode == "None" else "W")
+    led = layout.color_order + ("" if layout.white_mode is None else "W")
     device = "." * len(layout.pre_amble) + led * group + "." * len(layout.post_amble)
     return device * (layout.pixel_count // group)
 
 
 def light_of(layout: DmxUsbProLayout) -> Fixture:
-    return Fixture(layout.dmx_start_address, chart_of(layout))
+    return Fixture(layout.start_channel, chart_of(layout))
 
 
 def lit(layout: DmxUsbProLayout, frame: NDArray[np.generic]) -> Leds:
     """What the light has to show. LEDs of an incomplete last group aren't there."""
-    leds = shown(frame, white=layout.white_mode)
-    channels = 3 if layout.white_mode == "None" else 4
+    leds = shown(frame, white=NAMES[layout.white_mode])
+    channels = 3 if layout.white_mode is None else 4
     return [led[:channels] for led in leds][: len(light_of(layout).leds)]
 
 
 @pytest.mark.parametrize(("white", "most"), [("None", 170), ("Accurate", 128)])
 def test_lights_of_every_size(white: str, most: int) -> None:
     for count in range(1, most + 1):
-        layout = DmxUsbProLayout(pixel_count=count, white_mode=white)
+        layout = DmxUsbProLayout(pixel_count=count, white_mode=WHITE_MODES[white])
         encoder, box = DmxUsbProEncoder(), DmxUsbPro(light_of(layout))
         frame = frame_of(count, "uint8", count)
         encoder.add(layout).fill(frame.tobytes())
@@ -249,7 +250,7 @@ def test_lights_of_every_size(white: str, most: int) -> None:
         box.receive(picture)
         assert box.leds == lit(layout, frame) and not box.refused
     with pytest.raises(ValueError, match="512 channels"):
-        DmxUsbProLayout(pixel_count=most + 1, white_mode=white)
+        DmxUsbProLayout(pixel_count=most + 1, white_mode=WHITE_MODES[white])
 
 
 @pytest.mark.parametrize("dtype", [*DTYPES, "bool", "uint64", ">f4"])
@@ -258,7 +259,9 @@ def test_orders_whites_and_dtypes(white: str, dtype: str) -> None:
     bits: NDArray[np.generic] = np.array([[True, False, True], [True, True, True]] * 4)
     frame = bits[:7] if dtype == "bool" else frame_of(7, "float64").astype(dtype)
     for order in ORDERS:
-        layout = DmxUsbProLayout(pixel_count=7, rgb_order=order, white_mode=white)
+        layout = DmxUsbProLayout(
+            pixel_count=7, color_order=order, white_mode=WHITE_MODES[white]
+        )
         encoder, box = DmxUsbProEncoder(), DmxUsbPro(light_of(layout))
         encoder.add(layout).fill(frame)
         box.receive(encoder.encode())
@@ -275,13 +278,13 @@ def lights(draw: st.DrawFn, ports: int) -> list[DmxUsbProLayout]:
             layout = DmxUsbProLayout(
                 pixel_count=draw(st.integers(1, 30)),
                 port=port,
-                dmx_start_address=address,
+                start_channel=address,
                 pixels_per_device=draw(st.integers(0, 31)),
                 # Few enough that even the last of four lights is within the 512.
                 pre_amble=draw(st.binary(max_size=1)),
                 post_amble=draw(st.binary(max_size=1)),
-                rgb_order=draw(st.sampled_from(ORDERS)),
-                white_mode=draw(st.sampled_from(WHITES)),
+                color_order=draw(st.sampled_from(ORDERS)),
+                white_mode=draw(st.sampled_from(list(WHITE_MODES.values()))),
             )
             end = address + len(chart_of(layout))
             found.append(layout)
@@ -356,7 +359,7 @@ def test_a_light_that_goes_is_dark_and_the_others_stay() -> None:
         Fixture(1, "RGB"), Fixture(4, "RGB"), second_port=(Fixture(1, "RGB"),)
     )
     parts = [
-        encoder.add(DmxUsbProLayout(pixel_count=1, port=port, dmx_start_address=first))
+        encoder.add(DmxUsbProLayout(pixel_count=1, port=port, start_channel=first))
         for port, first in ((1, 1), (1, 4), (2, 1))
     ]
     for part in parts:

@@ -9,8 +9,9 @@
 //!   `Input` outlives the lock, and the copy goes into `encoders::Channels` or `Banks`).
 //!   Then, in `pace::work`, it converts it, fills the packets and calls
 //!   `Output::send_frame`. `send_common` does that for `Input::common`;
-//! - `lock`, `Output::check_open`, `Output::close`, `Transport::captures` and
-//!   `TestLockGate::hold_lock` are all that its other methods need.
+//! - `connect`, `service` and `close(blackout)` are what `Sender` in `_sender.py` calls.
+//!   `ddp.rs` has them all. `lock`, `Output::check_open`, `Output::connected`, `Output::close`,
+//!   `Transport::captures` and `TestLockGate::hold_lock` are all that the methods need.
 //!
 //! A sender that waits for answers, as `lifx.rs` does, reads them with
 //! `output.transport.receive`. What only makes bytes, for a serial port or a session of the
@@ -114,6 +115,10 @@ impl<T: DatagramTransport> Output<T> {
             return Err(PyRuntimeError::new_err("sender closed"));
         }
         Ok(())
+    }
+
+    pub fn connected(&self) -> bool {
+        !self.closed && self.transport.connected()
     }
 
     pub fn close(&mut self) {

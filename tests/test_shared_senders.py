@@ -1,5 +1,6 @@
 """Several lights in the same universes: Art-Net and sACN."""
 
+import dataclasses
 import random
 import socket
 import sys
@@ -8,11 +9,13 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from itertools import count, permutations, product
 from uuid import UUID
 
 import numpy as np
 import pytest
+from colors import CLOCK, ORDERS, WHITE_MODES, captured, service_at
 
 from led_protocols import (
     ArtNetSender,
@@ -22,9 +25,16 @@ from led_protocols import (
     SharedE131Sender,
     UniverseSettingsDiffer,
 )
-from led_protocols.artnet import ArtNetLayout, ArtNetPart
-from led_protocols.e131 import ChannelLayout, E131Destinations, E131Part
-from led_protocols.sharing import UniverseLayout, channels_in, check_can_share
+from led_protocols._sender import ColorOrder, WhiteMode
+from led_protocols.artnet import ArtNetLayout
+from led_protocols.e131 import E131Layout
+from led_protocols.sharing import (
+    Part,
+    RawUniverse,
+    UniverseLayout,
+    channels_in,
+    check_can_share,
+)
 
 CID = UUID(int=7)
 ART_SYNC = b"Art-Net\0\x00\x52\x00\x0e\0\0"
@@ -47,31 +57,31 @@ class Output:
         *,
         pre_amble: bytes = b"",
         post_amble: bytes = b"",
-        rgb_order: str = "RGB",
-        white_mode: str = "None",
-    ) -> ArtNetPart | E131Part:
+        color_order: ColorOrder = "RGB",
+        white_mode: WhiteMode | None = None,
+    ) -> Part:
         if isinstance(self.sender, SharedArtNetSender):
             return self.sender.add(
                 ArtNetLayout(
                     pixel_count=leds,
                     universe=universe,
-                    packet_size=size,
-                    dmx_start_address=channel,
+                    universe_size=size,
+                    start_channel=channel,
                     pre_amble=pre_amble,
                     post_amble=post_amble,
-                    rgb_order=rgb_order,
+                    color_order=color_order,
                     white_mode=white_mode,
                 )
             )
         return self.sender.add(
-            ChannelLayout(
-                leds * 3,
-                universe,
-                size,
-                channel - 1,
+            E131Layout(
+                leds,
+                universe=universe,
+                universe_size=size,
+                start_channel=channel,
                 pre_amble=pre_amble,
                 post_amble=post_amble,
-                rgb_order=rgb_order,
+                color_order=color_order,
                 white_mode=white_mode,
             )
         )
@@ -103,23 +113,11 @@ class Output:
 
 
 def art_net(sync: bool = False) -> Output:
-    return Output(
-        SharedArtNetSender._test_sender(
-            destination="127.0.0.1", sync=sync, mode="capture"
-        )
-    )
+    return Output(captured(lambda: SharedArtNetSender("127.0.0.1", sync=sync)))
 
 
 def sacn() -> Output:
-    return Output(
-        SharedE131Sender._test_sender(
-            E131Destinations.multicast(),
-            source_name="test",
-            cid=CID,
-            mode="capture",
-            clock=lambda: 0.0,
-        )
-    )
+    return Output(captured(lambda: SharedE131Sender.multicast(cid=CID)))
 
 
 PROTOCOLS = pytest.mark.parametrize("make", [art_net, sacn])
@@ -137,7 +135,7 @@ def channels(*runs: tuple[int, bytes], size: int = 512) -> bytes:
 def test_all_lights_go_out_in_one_picture(make: Callable[[], Output]) -> None:
     output = make()
     spots = output.add(2, channel=1, pre_amble=b"\xff")
-    strip = output.add(200, channel=11, rgb_order="GRB")
+    strip = output.add(200, channel=11, color_order="GRB")
     spots.fill(bytes([1, 2, 3, 4, 5, 6]))
     strip.fill(bytes([7, 8, 9] * 200))
     assert output.levels() == []
@@ -261,7 +259,7 @@ def test_an_sacn_source_stays_the_same_while_lights_come_and_go() -> None:
 
     def announced(now: float) -> list[int]:
         output.levels()
-        source.service(now)
+        service_at(source, now)
         output.levels()
         (packet,) = (
             p
@@ -276,6 +274,7 @@ def test_an_sacn_source_stays_the_same_while_lights_come_and_go() -> None:
 
     first.fill(b"abc")
     second.fill(b"x" * 600)
+    CLOCK.now = 0.0
     output.sender.send()
     assert announced(0.0) == [1, 2]
     second.remove()
@@ -301,7 +300,7 @@ def test_closing_turns_all_lights_dark(make: Callable[[], Output]) -> None:
         light.fill(b"abc")
     output.sender.send()
     output.levels()
-    output.sender.close()
+    output.sender.close(blackout=True)
     assert output.sender.closed
     assert output.levels()[:3] == [(u, bytes(512)) for u in (1, 2, 3)]
     output.sender.close()
@@ -387,11 +386,13 @@ def test_lights_with_other_universe_sizes_share_universes(
     lights[1].remove()
     assert shown() == {2: channels((1, b"a" * 390)), 3: bytes(512), 4: third}
     output.sender.send()
-    assert shown() == {
+    later = {
         1: channels((1, b"a" * 510)),
         2: channels((1, b"a" * 390)),
         4: third,
     }
+    # In sACN its stream has ended.
+    assert shown() == (later | {3: bytes(512)} if make is art_net else later)
 
 
 def packet_lengths(output: Output) -> list[int]:
@@ -429,9 +430,9 @@ def test_art_net_packets_are_as_long_as_the_longest_light_needs(
             size, even = sizes[i]
             layout = ArtNetLayout(
                 pixel_count=1,
-                packet_size=size,
+                universe_size=size,
                 even_packet_size=even,
-                dmx_start_address=1 + 3 * i,
+                start_channel=1 + 3 * i,
             )
             sender.add(layout).fill(b"abc")
         sender.send()
@@ -455,6 +456,15 @@ def test_an_art_net_packet_stays_long_until_its_last_light_goes() -> None:
     assert output.levels() == [(1, channels((1, b"abc")))] * 2
     short.remove()
     output.levels()
+    # The next light takes over while the dark packets for the last one still go out.
+    last = output.add(1, size=510)
+    last.fill(b"abc")
+    output.sender.send()
+    assert packet_lengths(output) == [512]
+    last.remove()
+    for _ in range(3):
+        output.sender.send()
+    output.levels()
     output.add(1, size=510).fill(b"abc")
     output.sender.send()
     assert packet_lengths(output) == [510]
@@ -463,11 +473,11 @@ def test_an_art_net_packet_stays_long_until_its_last_light_goes() -> None:
 def test_lights_of_a_universe_agree_on_its_priority() -> None:
     source = sacn().sender
     assert isinstance(source, SharedE131Sender)
-    strip = source.add(ChannelLayout(3), priority=100)
+    strip = source.add(E131Layout(1), priority=100)
     with pytest.raises(UniverseSettingsDiffer) as refused:
-        source.add(ChannelLayout(3, channel_offset=3), priority=101)
+        source.add(E131Layout(1, start_channel=4), priority=101)
     assert (refused.value.layout, refused.value.universe) == (strip.layout, 1)
-    source.add(ChannelLayout(3, universe=2), priority=101).fill(b"abc")
+    source.add(E131Layout(1, universe=2), priority=101).fill(b"abc")
     source.send()
     packets = [p for p, _ in source._engine.captures()]
     assert [p[108] for p in packets if len(p) == 638] == [101]
@@ -486,7 +496,7 @@ def test_an_art_sync_follows_the_whole_picture() -> None:
     assert [p == ART_SYNC for p in output.packets] == [False, False, False, True]
 
 
-def layouts(seed: int) -> tuple[ArtNetLayout, ChannelLayout]:
+def layouts(seed: int) -> tuple[ArtNetLayout, E131Layout]:
     """The same light for both protocols."""
     pick = random.Random(seed)
     size = pick.choice([1, 7, 510, 511, 512])
@@ -494,29 +504,30 @@ def layouts(seed: int) -> tuple[ArtNetLayout, ChannelLayout]:
     offset = pick.randrange(512)
     each = pick.choice([0, 0, 1, 2, 3, 50, 1000])
     pre, post = pick.randbytes(pick.randrange(4)), pick.randbytes(pick.randrange(3))
-    order = pick.choice(["RGB", "GRB", "BGR"])
-    white = pick.choice(["None", "Zero", "Brighter", "Accurate"])
+    orders: list[ColorOrder] = ["RGB", "GRB", "BGR"]
+    whites: list[WhiteMode | None] = [None, "zero", "brighter", "accurate", "given"]
+    order, white = pick.choice(orders), pick.choice(whites)
     return (
         ArtNetLayout(
             pixel_count=leds,
             universe=1,
-            packet_size=size,
+            universe_size=size,
             even_packet_size=False,
-            dmx_start_address=offset + 1,
+            start_channel=offset + 1,
             pixels_per_device=each,
             pre_amble=pre,
             post_amble=post,
-            rgb_order=order,
+            color_order=order,
             white_mode=white,
         ),
-        ChannelLayout(
-            leds * 3,
+        E131Layout(
+            leds,
             universe_size=size,
-            channel_offset=offset,
+            start_channel=offset + 1,
             pixels_per_device=each,
             pre_amble=pre,
             post_amble=post,
-            rgb_order=order,
+            color_order=order,
             white_mode=white,
         ),
     )
@@ -525,17 +536,17 @@ def layouts(seed: int) -> tuple[ArtNetLayout, ChannelLayout]:
 @pytest.mark.parametrize("seed", range(80))
 def test_sacn_places_a_light_where_art_net_does(seed: int) -> None:
     ours, theirs = layouts(seed)
-    size = ours.packet_size
+    size = ours.universe_size
     assert ours.universes == theirs.universes
     assert ours.channel_positions == theirs.channel_positions
-    frame = np.random.default_rng(seed).integers(0, 256, (ours.pixel_count, 3), "uint8")
-    art = SharedArtNetSender._test_sender(destination="127.0.0.1", mode="capture")
+    shape = (ours.pixel_count, 4 if ours.white_mode == "given" else 3)
+    frame = np.random.default_rng(seed).integers(0, 256, shape, "uint8")
+    art = captured(lambda: SharedArtNetSender("127.0.0.1"))
     art.add(ours).fill(frame)
     art.send()
-    source = E131Sender._test_sender(
-        theirs, E131Destinations.multicast(), source_name="test", mode="capture"
-    )
-    source.send(frame)
+    source = captured(SharedE131Sender.multicast)
+    source.add(theirs).fill(frame)
+    source.send()
     wanted = b"".join(p[18 : 18 + size] for p, _ in art._engine.captures())
     packets = [p for p, _ in source._engine.captures() if len(p) == 638]
     assert b"".join(p[126 : 126 + size] for p in packets) == wanted
@@ -545,19 +556,18 @@ def test_sacn_places_a_light_where_art_net_does(seed: int) -> None:
 @pytest.mark.parametrize("seed", range(80))
 def test_a_layout_knows_its_channels(seed: int) -> None:
     layout = layouts(seed)[1]
-    lit = ChannelLayout(
-        layout.channel_count,
+    lit = E131Layout(
+        layout.pixel_count,
         universe_size=layout.universe_size,
-        channel_offset=layout.channel_offset,
+        start_channel=layout.start_channel,
         pixels_per_device=layout.pixels_per_device,
         pre_amble=b"\xff" * len(layout.pre_amble),
         post_amble=b"\xff" * len(layout.post_amble),
-        white_mode="None" if layout.white_mode == "None" else "Brighter",
+        white_mode=None if layout.white_mode is None else "brighter",
     )
-    sender = E131Sender._test_sender(
-        lit, E131Destinations.multicast(), source_name="test", mode="capture"
-    )
-    sender.send(b"\xff" * layout.channel_count)
+    sender = captured(SharedE131Sender.multicast)
+    sender.add(lit).fill(b"\xff" * layout.pixel_count * 3)
+    sender.send()
     packets = [p[126:] for p, _ in sender._engine.captures() if len(p) == 638]
     assert len(packets) == len(layout.universes)
     for universe, levels in zip(layout.universes, packets, strict=True):
@@ -569,8 +579,8 @@ def test_a_layout_knows_its_channels(seed: int) -> None:
 def test_layouts_can_be_checked_without_a_sender() -> None:
     def spots(first: int) -> list[UniverseLayout]:
         return [
-            ArtNetLayout(pixel_count=2, universe=1, dmx_start_address=first),
-            ChannelLayout(6, channel_offset=first - 1),
+            ArtNetLayout(pixel_count=2, universe=1, start_channel=first),
+            E131Layout(2, start_channel=first),
         ]
 
     for one, next_to_it, over_it in zip(spots(1), spots(7), spots(6), strict=True):
@@ -584,16 +594,16 @@ def channels_one_by_one(layout: ArtNetLayout) -> set[tuple[int, int]]:
     group = layout.pixels_per_device
     if not 0 < group <= layout.pixel_count:
         group = layout.pixel_count
-    leds = group * (3 if layout.white_mode == "None" else 4)
+    leds = group * (3 if layout.white_mode is None else 4)
     placed = len(layout.pre_amble) + leds + len(layout.post_amble)
-    universe, channel = layout.universe, layout.dmx_start_address
+    universe, channel = layout.universe, layout.start_channel
     found = set()
-    while channel > layout.packet_size:
-        universe, channel = universe + 1, channel - layout.packet_size
+    while channel > layout.universe_size:
+        universe, channel = universe + 1, channel - layout.universe_size
     for _ in range(layout.pixel_count // group * placed):
         found.add((universe, channel))
         channel += 1
-        if channel > layout.packet_size:
+        if channel > layout.universe_size:
             universe, channel = universe + 1, 1
     return found
 
@@ -605,12 +615,12 @@ def test_random_lights_share_exactly_when_no_channel_is_in_both() -> None:
         return ArtNetLayout(
             pixel_count=pick.randint(1, 9),
             universe=pick.randint(0, 5),
-            packet_size=pick.choice([20, 19]),
-            dmx_start_address=pick.randint(1, 50),
+            universe_size=pick.choice([20, 19]),
+            start_channel=pick.randint(1, 50),
             pixels_per_device=pick.randint(0, 4),
             pre_amble=bytes(pick.randint(0, 3)),
             post_amble=bytes(pick.randint(0, 2)),
-            white_mode=pick.choice(["None", "Zero"]),
+            white_mode=pick.choice([None, "zero"]),
         )
 
     seen: Counter[tuple[str, bool]] = Counter()
@@ -632,28 +642,100 @@ def test_random_lights_share_exactly_when_no_channel_is_in_both() -> None:
                 min(taken),
                 max(taken),
             )
-            seen["taken", one.packet_size == other.packet_size] += 1
+            seen["taken", one.universe_size == other.universe_size] += 1
         else:
             check_can_share(one, other)
             seen[
                 "side by side" if meet else "apart",
-                one.packet_size == other.packet_size,
+                one.universe_size == other.universe_size,
             ] += 1
     assert len(seen) == 6
     assert min(seen.values()) > 100
 
 
-def test_sacn_counts_in_leds_only_when_it_has_to() -> None:
-    assert ChannelLayout(4).universes == (1,)
-    assert ChannelLayout(4, pre_amble=b"a").channel_positions == range(510, 515)
-    with pytest.raises(ValueError, match="three channels"):
-        ChannelLayout(4, rgb_order="GRB")
-    with pytest.raises(ValueError, match="three channels"):
-        ChannelLayout(4, white_mode="Zero")
-    with pytest.raises(ValueError, match="three channels"):
-        ChannelLayout(4, pixels_per_device=1)
-    with pytest.raises(ValueError, match="universe range"):
-        ChannelLayout(510, universe=63999, white_mode="Zero")
+def test_a_light_ends_within_the_universes_of_its_protocol() -> None:
+    assert ArtNetLayout(170, universe=32767).universes == (32767,)
+    assert E131Layout(170, universe=63999).universes == (63999,)
+    with pytest.raises(ValueError, match="goes on beyond universe 32767"):
+        ArtNetLayout(171, universe=32767)
+    with pytest.raises(ValueError, match="goes on beyond universe 63999"):
+        E131Layout(170, universe=63999, white_mode="zero")
+    with pytest.raises(ValueError, match="universe must be between 1 and 63999"):
+        E131Layout(1, universe=0)
+    with pytest.raises(ValueError, match="start_channel must be between 1 and 512"):
+        ArtNetLayout(1, start_channel=513)
+    # An sACN light can start behind its first universes, which it still sends.
+    assert E131Layout(1, start_channel=513).universes == (1, 2)
+
+
+def add_universe(output: Output, universe: int, size: int = 512) -> Part:
+    return output.sender.add_universe(universe, size)
+
+
+@PROTOCOLS
+def test_a_raw_universe_goes_out_as_it_is(make: Callable[[], Output]) -> None:
+    output = make()
+    light = output.add(200)  # to channel 88 of universe 2
+    moving_head = add_universe(output, 7, 5)
+    light.fill(b"x" * 600)
+    output.sender.send()
+    moving_head.fill(bytes([0, 255, 3, 127, 200]))
+    output.sender.send()
+    sent = [(number, levels.ljust(512, b"\0")) for number, levels in output.levels()]
+    assert sent[2:] == [
+        (1, b"x" * 512),
+        (2, channels((1, b"x" * 88))),
+        (7, channels((1, bytes([0, 255, 3, 127, 200])))),
+    ]
+    moving_head.fill(np.array([-3, 300, 3.9, 127.5, 200]))
+    output.sender.send()
+    assert output.levels()[2][1][:6] == bytes([0, 255, 3, 127, 200, 0])
+    for wrong in (bytes(4), bytes(6), np.zeros(6)):
+        with pytest.raises(ValueError, match="5 channels need 5 values, not"):
+            moving_head.fill(wrong)
+    moving_head.remove()
+    gone = output.levels()
+    assert {universe for universe, _ in gone} == {7}
+    assert not any(any(dark) for _, dark in gone)
+
+
+@PROTOCOLS
+def test_a_raw_universe_shares_no_channel(make: Callable[[], Output]) -> None:
+    output = make()
+    light = output.add(200)
+    for universe, last in ((1, 512), (2, 88)):
+        with pytest.raises(ChannelsTaken) as refused:
+            add_universe(output, universe)
+        error = refused.value
+        assert error.layout is light.layout
+        assert (error.universe, error.first, error.last) == (universe, 1, last)
+    raw = add_universe(output, 3, 10)
+    with pytest.raises(ChannelsTaken, match="channels 1 to 10 of universe 3") as taken:
+        output.add(1, channel=10, universe=3)
+    assert taken.value.layout == raw.layout == RawUniverse(3, 10)
+    output.add(1, channel=11, universe=3)
+    add_universe(output, 4, 512)
+    for universe, size in ((5, 0), (5, 513), (64000, 1)):
+        with pytest.raises(ValueError, match="must be between"):
+            add_universe(output, universe, size)
+
+
+@PROTOCOLS
+def test_a_light_with_a_white_of_its_own(make: Callable[[], Output]) -> None:
+    for dtype in ("uint8", "float32", "float64", "int16", "float16"):
+        output = make()
+        light = output.add(2, color_order="GRB", white_mode="given", pre_amble=b"!")
+        levels = np.array([[1, 2, 3, 4], [5, 6, 7, 255]]).astype(dtype)
+        light.fill(levels)
+        output.sender.send()
+        sent = bytes([2, 1, 3, 4, 6, 5, 7, 255])
+        assert output.levels() == [(1, channels((1, b"!" + sent)))]
+        with pytest.raises(ValueError, match="2 LEDs need 8 values, not 6"):
+            light.fill(levels[:, :3])
+        if dtype.startswith("float"):
+            levels[1, 3] = np.nan
+            with pytest.raises(ValueError, match="a level is NaN"):
+                light.fill(levels)
 
 
 @PROTOCOLS
@@ -668,7 +750,7 @@ def test_every_picture_has_whole_frames_when_threads_fill_it(
     ]
     failures: list[BaseException] = []
 
-    def fill(light: ArtNetPart | E131Part, leds: int) -> None:
+    def fill(light: Part, leds: int) -> None:
         try:
             for level in range(1, 201):
                 light.fill(bytes([level]) * leds * 3)
@@ -738,13 +820,12 @@ def test_lights_come_and_go_while_others_are_filled_and_sent(
     try:
         for i in count():
             sender.send()
-            if isinstance(sender, SharedE131Sender):
-                sender.service()
+            sender.service()
             if failures or (i > 200 and min(rounds[2], rounds[3]) > 20):
                 break
     finally:
         closing.set()
-        sender.close()
+        sender.close(blackout=True)
         for thread in threads:
             thread.join()
     assert not failures
@@ -760,7 +841,7 @@ def test_lights_come_and_go_while_others_are_filled_and_sent(
     # Only the close turned the steady light dark.
     dark = [i for i, (_, levels) in enumerate(sent) if not levels[0]]
     first = [i for i in dark if sent[i][0] == 1]
-    assert len(first) == 1
+    assert len(first) == 3
     assert all(universe == 3 for universe, _ in (sent[i] for i in dark if i < first[0]))
 
 
@@ -770,16 +851,16 @@ def test_a_universe_can_come_back_with_another_priority() -> None:
     assert isinstance(source, SharedE131Sender)
     numbers: list[int] = []
     for priority in (100, 150, 100):
-        light = source.add(ChannelLayout(3), priority=priority)
+        light = source.add(E131Layout(1), priority=priority)
         light.fill(b"abc")
         source.send()
         light.remove()
         levels = [levels[:3] for _, levels in output.levels()]
-        assert levels == [b"abc", bytes(3)]
+        assert levels == [b"abc", *[bytes(3)] * 3]
         data = [p for p in output.packets if len(p) == 638]
         assert {p[108] for p in data} == {priority}
         numbers += [p[111] for p in data]
-    assert numbers == list(range(15))
+    assert numbers == list(range(21))
 
 
 def listen(port: int = 0) -> socket.socket:
@@ -798,17 +879,19 @@ only_linux_reports_at_once = pytest.mark.skipif(
 
 def lose_the_receiver(
     protocol: str,
-) -> tuple[SharedArtNetSender | SharedE131Sender, list[ArtNetPart | E131Part], int]:
+) -> tuple[
+    SharedArtNetSender | SharedE131Sender,
+    list[Part],
+    int,
+]:
     """A sender whose two lights are lit, and whose next packet fails."""
     sender: SharedArtNetSender | SharedE131Sender
     with listen() as receiver:
         port = receiver.getsockname()[1]
         if protocol == "Art-Net":
-            sender = SharedArtNetSender(destination="127.0.0.1", port=port)
+            sender = SharedArtNetSender("127.0.0.1", port=port)
         else:
-            sender = SharedE131Sender(
-                E131Destinations.unicast("127.0.0.1", port), source_name="test"
-            )
+            sender = SharedE131Sender("127.0.0.1", port=port)
             # Nothing may leave this computer.
             sender._engine._test_loopback_multicast()
         output = Output(sender)
@@ -840,7 +923,11 @@ def lose_the_receiver(
 
 def cleanup_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
     messages = [record.getMessage() for record in caplog.records]
-    return [message for message in messages if "cleanup failed" in message]
+    return [
+        message
+        for message in messages
+        if "its last packets did not go out: " in message
+    ]
 
 
 @only_linux_reports_at_once
@@ -852,7 +939,7 @@ def test_a_light_that_could_not_go_dark_does_so_with_the_next_picture(
     try:
         lights[0].remove()
         (warning,) = cleanup_warnings(caplog)
-        assert warning.startswith(f"{protocol} cleanup failed: ")
+        assert warning.startswith(f"{type(sender).__name__}: ")
         with listen(port) as receiver:
             sender.send()
             # The sync packet of the attempt before may still arrive.
@@ -869,7 +956,7 @@ def test_a_close_that_fails_is_logged_once(
     protocol: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     sender, lights, _ = lose_the_receiver(protocol)
-    sender.close()
+    sender.close(blackout=True)
     assert len(cleanup_warnings(caplog)) == 1
     for light in lights:
         light.remove()
@@ -882,16 +969,12 @@ def test_shared_senders_over_a_socket() -> None:
         receiver.bind(("127.0.0.1", 0))
         receiver.settimeout(3)
         port = receiver.getsockname()[1]
-        art = SharedArtNetSender(destination="127.0.0.1", port=port, sync=True)
+        art = SharedArtNetSender("127.0.0.1", port=port, sync=True)
         art_lights = [
-            art.add(ArtNetLayout(pixel_count=1, dmx_start_address=c)) for c in (1, 4)
+            art.add(ArtNetLayout(pixel_count=1, start_channel=c)) for c in (1, 4)
         ]
-        source = SharedE131Sender(
-            E131Destinations.unicast("127.0.0.1", port),
-            source_name="test",
-            sync_universe=63999,
-        )
-        source_lights = [source.add(ChannelLayout(3, channel_offset=c)) for c in (0, 3)]
+        source = SharedE131Sender("127.0.0.1", port=port, sync_universe=63999)
+        source_lights = [source.add(E131Layout(1, start_channel=c)) for c in (1, 4)]
         for shared, lights, start in (
             (art, art_lights, 18),
             (source, source_lights, 126),
@@ -904,33 +987,159 @@ def test_shared_senders_over_a_socket() -> None:
             lights[0].remove()
             assert receiver.recv(2048)[start : start + 7] == b"\0\0\0def\0"
             assert len(receiver.recv(2048)) == (14 if shared is art else 49)
-            shared.close(blackout=False)
+            shared.close()
 
 
 def test_one_light_alone_is_an_ordinary_sender() -> None:
-    for order, white in product(("RGB", "BGR"), ("None", "Accurate")):
-        layout = ArtNetLayout(pixel_count=400, rgb_order=order, white_mode=white)
+    for order, white in product(ORDERS, WHITE_MODES.values()):
+        layout = ArtNetLayout(pixel_count=400, color_order=order, white_mode=white)
         frame = np.random.default_rng(3).random((400, 3)) * 255
-        shared = SharedArtNetSender._test_sender(
-            destination="127.0.0.1", mode="capture"
-        )
+        shared = captured(lambda: SharedArtNetSender("127.0.0.1"))
         shared.add(layout).fill(frame)
         shared.send()
-        alone = ArtNetSender._test_sender(
-            destination="127.0.0.1",
-            port=6454,
-            universe=0,
-            packet_size=510,
-            even_packet_size=True,
-            dmx_start_address=1,
-            pixel_count=400,
-            pixels_per_device=0,
-            pre_amble=b"",
-            post_amble=b"",
-            rgb_order=order,
-            white_mode=white,
-            broadcast=False,
-            mode="capture",
+        alone = captured(
+            partial(ArtNetSender, "127.0.0.1", 400, color_order=order, white_mode=white)
         )
         alone.send(frame)
         assert alone._engine.captures() == shared._engine.captures()
+
+
+@pytest.mark.parametrize("make", [ArtNetSender, E131Sender])
+def test_a_sender_takes_every_setting_of_its_layout(
+    make: type[ArtNetSender | E131Sender],
+) -> None:
+    settings: dict[str, object] = {
+        "universe": 7,
+        "start_channel": 5,
+        "universe_size": 500,
+        "pixels_per_device": 10,
+        "pre_amble": b"a",
+        "post_amble": b"bc",
+        "color_order": "BGR",
+        "white_mode": "given",
+    }
+    if make is ArtNetSender:
+        settings["even_packet_size"] = False
+    sender = captured(
+        lambda: make("192.0.2.1", 100, **settings)  # type: ignore[arg-type]
+    )
+    senders = [sender]
+    if make is E131Sender:
+        senders.append(
+            captured(
+                lambda: E131Sender.multicast(100, **settings)  # type: ignore[arg-type]
+            )
+        )
+    for sender in senders:
+        given = dataclasses.asdict(sender.layout)
+        assert given == {"pixel_count": 100, **settings}
+        assert sender.pixel_count == 100
+
+
+@PROTOCOLS
+def test_a_shared_sender_is_used_like_every_other(make: Callable[[], Output]) -> None:
+    output = make()
+    CLOCK.now = 0.0
+    with output.sender as sender:
+        assert sender.connected and not sender.closed
+        light = output.add(1)
+        assert sender.send() is False
+        light.fill(b"abc")
+        assert sender.send() is True
+        interval = sender.service_interval
+        assert interval is not None
+        light.fill(b"new")  # It waits for send().
+        due = interval * 0.8 if make is art_net else 0.8
+        service_at(sender, due - 0.01)
+        assert [levels[:3] for _, levels in output.levels()] == [b"abc"]
+        for _ in range(3):
+            service_at(sender, due + 0.01)
+        assert [levels[:3] for _, levels in output.levels()] == [b"abc"]
+        assert repr(sender).endswith("(1 light)") or repr(sender).endswith(", 1 light)")
+    assert sender.closed and not sender.connected
+    assert output.levels() == []
+
+
+@PROTOCOLS
+def test_a_light_that_goes_puts_no_service_off(make: Callable[[], Output]) -> None:
+    output = make()
+    stays, goes = output.add(1, universe=1), output.add(1, universe=2)
+    stays.fill(b"abc")
+    goes.fill(b"def")
+    CLOCK.now = 0.0
+    output.sender.send()
+    CLOCK.now = 0.5
+    goes.remove()
+    output.levels()
+    service_at(output.sender, 0.8)
+    sent = [(u, levels[:3]) for u, levels in output.levels()]
+    assert [levels for levels in sent if levels != (2, bytes(3))] == [(1, b"abc")]
+
+
+@only_linux_reports_at_once
+@pytest.mark.parametrize("protocol", ["Art-Net", "E1.31"])
+def test_service_sends_the_picture_that_failed(protocol: str) -> None:
+    sender, lights, port = lose_the_receiver(protocol)
+    lights[1].fill(b"new")
+    with pytest.raises(ConnectionRefusedError):
+        sender.send()
+    first = 18 if protocol == "Art-Net" else 126
+    with listen(port) as receiver:
+        sender.service()
+        sender.service()
+        # The announcement and a sync packet may come first.
+        while len(packet := receiver.recv(2048)) != first + 512:
+            pass
+        assert packet[first : first + 6] == b"abcnew"
+        receiver.settimeout(0.1)
+        with pytest.raises(TimeoutError):
+            receiver.recv(2048)
+    sender.close()
+
+
+@PROTOCOLS
+@pytest.mark.parametrize("by_service", [True, False], ids=["service", "send"])
+def test_a_light_that_goes_is_turned_dark_three_times(
+    make: Callable[[], Output], by_service: bool
+) -> None:
+    """A packet can get lost, and a node shows the last levels for good."""
+    output = make()
+    stays, goes = output.add(1), output.add(1, universe=2)
+    stays.fill(b"abc")
+    goes.fill(b"def")
+    CLOCK.now = 0.0
+    output.sender.send()
+    output.levels()
+    goes.remove()
+    for _ in range(6):
+        CLOCK.now += 1
+        if by_service:
+            output.sender.service()
+        else:
+            output.sender.send()
+    gone = [levels for universe, levels in output.levels() if universe == 2]
+    assert gone == [bytes(512)] * 3
+
+
+@PROTOCOLS
+@pytest.mark.parametrize("channel", [4, 400])
+def test_a_light_that_waits_leaves_the_others_as_they_were(
+    make: Callable[[], Output], channel: int
+) -> None:
+    """Its universe stays awake, without its levels and without a dark place for it."""
+    output = make()
+    first = output.add(1)
+    first.fill(b"abc")
+    CLOCK.now = 0.0
+    output.sender.send()
+    before = output.levels()
+    waiting = output.add(1, channel=channel, pre_amble=b"\xff")
+    for frame in (b"", b"def", b"ghi"):
+        if frame:
+            waiting.fill(frame)
+        CLOCK.now += 1
+        output.sender.service()
+        assert output.levels() == before
+    output.sender.send()
+    ((_, levels),) = output.levels()
+    assert levels == channels((1, b"abc"), (channel, b"\xffghi"))

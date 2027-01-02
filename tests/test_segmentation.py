@@ -13,6 +13,7 @@ from uuid import UUID
 
 import numpy as np
 import pytest
+from colors import captured
 from network_namespace import run_in_network_namespace
 from numpy.typing import NDArray
 
@@ -25,7 +26,7 @@ from led_protocols import (
     TwinklySender,
     UDPRealtimeSender,
 )
-from led_protocols.e131 import ChannelLayout, E131Destinations
+from led_protocols._sender import Wire
 
 Sender = (
     ArtNetSender
@@ -49,14 +50,11 @@ class Way(NamedTuple):
 
 
 def e131(leds: int, way: Way, sync_universe: int | None = None) -> E131Sender:
-    return E131Sender._test_sender(
-        ChannelLayout(leds * 3),
-        E131Destinations.unicast(way.host, way.port),
-        source_name="test",
-        cid=UUID(int=1),
-        sync_universe=sync_universe,
-        mode=way.mode,
-        backend=way.backend,
+    return captured(
+        lambda: E131Sender(
+            way.host, leds, port=way.port, cid=UUID(int=1), sync_universe=sync_universe
+        ),
+        Wire(mode=way.mode, backend=way.backend),
     )
 
 
@@ -65,98 +63,56 @@ def e131_sync(leds: int, way: Way) -> E131Sender:
 
 
 def art_net(leds: int, way: Way) -> ArtNetSender:
-    return ArtNetSender._test_sender(
-        destination=way.host,
-        port=way.port,
-        universe=0,
-        packet_size=510,
-        even_packet_size=True,
-        dmx_start_address=1,
-        pixel_count=leds,
-        pixels_per_device=0,
-        pre_amble=b"",
-        post_amble=b"",
-        rgb_order="RGB",
-        white_mode="None",
-        broadcast=False,
-        sync=True,
-        mode=way.mode,
-        backend=way.backend,
+    return captured(
+        lambda: ArtNetSender(way.host, leds, port=way.port, sync=True),
+        Wire(mode=way.mode, backend=way.backend),
     )
 
 
 def ddp(leds: int, way: Way) -> DDPSender:
-    return DDPSender._test_sender(
-        leds * 3,
-        destination=way.host,
-        port=way.port,
-        mode=way.mode,
-        backend=way.backend,
-    )
+    wire = Wire(mode=way.mode, backend=way.backend)
+    return captured(lambda: DDPSender(way.host, leds, port=way.port), wire)
 
 
 def realtime(leds: int, way: Way) -> UDPRealtimeSender:
-    return UDPRealtimeSender._test_sender(
-        destination=way.host,
-        port=way.port,
-        pixel_count=leds,
-        packet_type="DNRGB",
-        timeout=1,
-        minimise_traffic=False,
-        mode=way.mode,
-        backend=way.backend,
-    )
+    wire = Wire(mode=way.mode, backend=way.backend)
+    return captured(lambda: UDPRealtimeSender(way.host, leds, port=way.port), wire)
 
 
 def osc(leds: int, way: Way) -> OSCSender:
     """The path, and so the size of a message, grows with the number of its LED."""
-    return OSCSender._test_sender(
-        destination=way.host,
-        port=way.port,
-        pixel_count=leds,
-        path="/led/{address}",
-        send_type="Three_Arguments",
-        mode=way.mode,
-        backend=way.backend,
+    wire = Wire(mode=way.mode, backend=way.backend)
+    return captured(
+        lambda: OSCSender(way.host, leds, port=way.port, arguments="three"), wire
     )
 
 
 def twinkly(leds: int, way: Way) -> TwinklySender:
-    return TwinklySender._test_sender(
-        destination=way.host,
-        port=way.port,
-        version=3,
-        token=bytes(8),
-        pixel_count=leds,
-        source_pixels=tuple(range(leds)),
-        channel_order=(0, 1, 2),
-        mode=way.mode,
+    wire = Wire(mode=way.mode, backend=way.backend)
+    return captured(
+        lambda: TwinklySender(way.host, leds, token=bytes(8), port=way.port), wire
     )
 
 
 def lifx(leds: int, way: Way) -> LifxSender:
-    return LifxSender._test_sender(
-        destination=way.host,
-        port=way.port,
-        serial=bytes(6),
-        source=2,
-        tile_size=None,
-        pixel_count=leds,
-        source_pixels=tuple(range(leds)),
-        mode=way.mode,
+    wire = Wire(mode=way.mode, backend=way.backend)
+    return captured(
+        lambda: LifxSender(way.host, leds, serial=bytes(6), source=2, port=way.port),
+        wire,
     )
 
 
 # Each sender, and the LEDs in one of its packets.
-WITH_A_BACKEND: list[tuple[Callable[[int, Way], Sender], int]] = [
+SENDERS: list[tuple[Callable[[int, Way], Sender], int]] = [
     (e131, 170),
     (e131_sync, 170),
     (art_net, 170),
     (ddp, 480),
     (realtime, 485),
     (osc, 1),
+    (twinkly, 300),
+    (lifx, 82),
 ]
-SENDERS = [*WITH_A_BACKEND, (twinkly, 300), (lifx, 82)]
 # One send takes at most 64 packets, and 45 of the largest.
 PACKETS = [1, 2, 3, 46, 64, 65, 130]
 
@@ -204,7 +160,7 @@ def made_and_received(
 
 
 @pytest.mark.parametrize("packets", PACKETS)
-@pytest.mark.parametrize("make,leds_each", WITH_A_BACKEND)
+@pytest.mark.parametrize("make,leds_each", SENDERS)
 def test_a_socket_gets_the_packets_that_a_sender_makes(
     make: Callable[[int, Way], Sender], leds_each: int, packets: int
 ) -> None:
@@ -285,7 +241,7 @@ def test_an_mtu_that_gets_too_small_costs_no_packet() -> None:
         + """
 from led_protocols import DDPSender
 
-sender = DDPSender(1440 * 20 + 3, destination="10.9.0.2", port=light.getsockname()[1])
+sender = DDPSender("10.9.0.2", 480 * 20 + 1, port=light.getsockname()[1])
 good, submissions = [], []
 for value, mtu in enumerate([1500, 600, 600, 1500]):
     run(f"ip link set v0 mtu {mtu}")
@@ -320,7 +276,7 @@ def reads(receiver, host):
     # With UDP_GRO a read takes all datagrams that came in one piece.
     receiver.setsockopt(socket.IPPROTO_UDP, 104, 1)
     receiver.settimeout(5)
-    sender = DDPSender(1440 * 20, destination=host, port=receiver.getsockname()[1])
+    sender = DDPSender(host, 480 * 20, port=receiver.getsockname()[1])
     sender.send(bytes(1440 * 20))
     sizes = [len(receiver.recv(65535))]
     while sum(sizes) < 1450 * 20:
@@ -350,12 +306,11 @@ def test_a_plain_reader_on_this_computer_keeps_up_with_a_large_frame() -> None:
     result = run_in_network_namespace(
         """
 import collections, time
-from led_protocols.e131 import ChannelLayout, E131Sender
+from led_protocols import E131Sender
 
 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as program:
     program.bind(("127.0.0.1", 0))
     program.settimeout(1)
-    layout = ChannelLayout(150_000)
     port = program.getsockname()[1]
     reader = os.fork()
     if reader == 0:
@@ -366,9 +321,9 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as program:
         except TimeoutError:
             os._exit(0 if 295 in sequences.values() else 1)
     time.sleep(0.1)
-    sender = E131Sender.unicast(layout, "127.0.0.1", source_name="test", port=port)
-    for _ in range(50):
-        sender.send(bytes(150_000))
+    sender = E131Sender("127.0.0.1", 50000, port=port)
+    for level in range(50):  # the same picture would go out three times only
+        sender.send(bytes([level]) * 150_000)
         time.sleep(0.02)
     print(json.dumps({"whole": os.waitpid(reader, 0)[1] == 0}))
 """

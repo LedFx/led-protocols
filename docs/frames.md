@@ -8,8 +8,9 @@ A frame has the red, green and blue levels of every LED. `led_protocols.Frame` i
   arrays in another byte order work too. Complex, object and structured arrays raise
   `ValueError`, other types, such as a list, `TypeError`.
 
-`E131Sender` and `DDPSender` count channels and take an array of any shape with the right
-number of them. `TwinklySender` also takes frames of four channels for RGBW lights.
+`DDPSender` and `E131Sender` take an array of any shape with the right number of levels. With
+[`white_mode="given"`](colors.md) a frame has four for each LED, and so has one for a Twinkly RGBW
+light.
 
 A frame of the wrong size raises `ValueError`, and nothing is sent.
 

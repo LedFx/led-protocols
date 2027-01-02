@@ -44,6 +44,30 @@ impl Original {
             _ => self.doubles[i],
         }
     }
+    /// Whether all levels are equal. So a frame with NaN equals none.
+    pub fn equals(&self, previous: &Self) -> bool {
+        /// A block at a time: that runs as SIMD, and the first change ends it.
+        fn equal<T: PartialEq>(a: &[T], b: &[T]) -> bool {
+            let same =
+                |a: &[T], b: &[T]| a.iter().zip(b).fold(true, |same, (a, b)| same & (a == b));
+            a.len() == b.len() && a.chunks(64).zip(b.chunks(64)).all(|(a, b)| same(a, b))
+        }
+        if self.kind == previous.kind {
+            return match self.kind {
+                0 => self.bytes == previous.bytes,
+                1 => equal(&self.floats, &previous.floats),
+                _ => equal(&self.doubles, &previous.doubles),
+            };
+        }
+        (0..self.len()).all(|i| self.level(i) == previous.level(i))
+    }
+    fn len(&self) -> usize {
+        match self.kind {
+            0 => self.bytes.len(),
+            1 => self.floats.len(),
+            _ => self.doubles.len(),
+        }
+    }
     /// Mark the LEDs that differ, and count them.
     pub fn changed(&self, previous: &Self, initialized: bool, mask: &mut [bool]) -> usize {
         if !initialized {
@@ -93,11 +117,34 @@ mod tests {
                 let mut mask = [true; 2];
                 assert_eq!(after.changed(before, true, &mut mask), 0);
                 assert_eq!(mask, [false; 2]);
+                assert!(after.equals(before));
             }
             for after in kinds([0, 1, 2, 3, 5, 255]) {
                 let mut mask = [true; 2];
                 assert_eq!(after.changed(before, true, &mut mask), 1);
                 assert_eq!(mask, [false, true]);
+                assert!(!after.equals(before));
+            }
+        }
+    }
+    #[test]
+    fn one_change_anywhere_makes_a_frame_another() {
+        for len in [1, 63, 64, 65, 200] {
+            let frame = |kind| Original {
+                kind,
+                bytes: vec![7; len],
+                floats: vec![7.5; len],
+                doubles: vec![7.5; len],
+            };
+            for kind in 0..3 {
+                assert!(frame(kind).equals(&frame(kind)));
+                for at in [0, len / 2, len - 1] {
+                    let mut after = frame(kind);
+                    after.bytes[at] = 8;
+                    after.floats[at] = 7.25;
+                    after.doubles[at] = f64::NAN;
+                    assert!(!after.equals(&frame(kind)), "{kind} {len} {at}");
+                }
             }
         }
     }

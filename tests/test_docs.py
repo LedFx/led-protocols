@@ -11,8 +11,7 @@ from pathlib import Path
 import pytest
 from hue_support import StrictOracle, oracle_executable
 
-from led_protocols import _native
-from led_protocols.e131 import E131Destinations, SharedE131Sender
+from led_protocols._sender import Wire, _on_wire
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGES = [
@@ -21,6 +20,8 @@ PAGES = [
     *sorted((ROOT / "docs").rglob("*.md")),
 ]
 ON_GITHUB = "https://github.com/LedFx/led-protocols/blob/main/"
+# By "excludes" in pyproject.toml.
+LEFT_OUT = {"adalight", "openrgb", "wled", "registered_io"}
 # For documentation (RFC 5737): no light of a reader, or of ours, has one of these.
 EXAMPLE_ADDRESSES = ip_network("192.0.2.0/24")
 
@@ -69,23 +70,12 @@ def _run(
         assert host == "127.0.0.1", f"an example would look up {host}"
         return host
 
-    def open_engine(destinations: E131Destinations, sync: bytes) -> _native.Engine:
-        return _native.Engine._test_engine(
-            destinations.receiver,
-            sync,
-            destinations.is_broadcast,
-            "socket",
-            override_destination=f"127.0.0.1:{port}",
-        )
-
     monkeypatch.setattr(socket, "gethostbyname", no_lookup)
-    # E1.31 also sends to multicast groups, which are no argument of the example.
-    defaults = SharedE131Sender.__init__.__kwdefaults__
-    assert defaults is not None
-    monkeypatch.setitem(defaults, "_open_engine", open_engine)
     example = directory / "example.py"
     example.write_text(_to_loopback(code, port), encoding="utf-8")
-    runpy.run_path(str(example), run_name="__main__")
+    # E1.31 also sends to multicast groups, which are no argument of the example.
+    with _on_wire(Wire(receiver=f"127.0.0.1:{port}")):
+        runpy.run_path(str(example), run_name="__main__")
 
 
 def test_the_examples_are_found() -> None:
@@ -126,7 +116,7 @@ def test_the_hue_example_reaches_a_bridge(
     code: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     key = bytes.fromhex("00112233445566778899aabbccddeeff")
-    with StrictOracle(oracle_executable(), b"application-identity", key) as bridge:
+    with StrictOracle(oracle_executable(), b"hue-application-id", key) as bridge:
         _run(code, bridge.port, tmp_path, monkeypatch)
         message = bridge.receive(52 + 2 * 7, 2)
     red, blue = bytes([7, 255, 255, 0, 0, 0, 0]), bytes([12, 0, 0, 128, 128, 255, 255])
@@ -146,8 +136,10 @@ def test_links_lead_to_files_that_exist() -> None:
             else:
                 assert page.name != "README.md", f"PyPI can't follow {link}"
                 file = page.parent / target if target else page
-            # A source distribution leaves out what nobody needs to build or test.
-            if file.parent == ROOT and not (ROOT / ".git").exists():
+            # A source distribution leaves out what nobody needs to build or test, and the
+            # lights under a copyleft license.
+            left_out = file.parent == ROOT or file.parent.name in LEFT_OUT
+            if left_out and not (ROOT / ".git").exists():
                 continue
             assert file.is_file(), f"{page.name}: {link}"
             if heading:
@@ -156,3 +148,17 @@ def test_links_lead_to_files_that_exist() -> None:
                     re.sub(r"[^\w\- ]", "", t.lower()).replace(" ", "-") for t in titles
                 }
                 assert heading in slugs, f"{page.name}: {link}"
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        pytest.param(page, id=page.stem)
+        for page in sorted((ROOT / "docs/protocols").glob("*.md"))
+        if page.stem != "rgb_gather"  # our own, for programs that gather the bytes
+    ],
+)
+def test_a_protocol_names_its_sources(page: Path) -> None:
+    last = page.read_text("utf-8").rpartition("\n## ")[2]
+    assert last.startswith("Sources\n")
+    assert "](http" in last

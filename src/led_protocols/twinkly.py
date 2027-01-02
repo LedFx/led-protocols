@@ -1,15 +1,16 @@
-"""Owned Twinkly UDP session, with an immutable layout and a renewable token."""
+"""Twinkly sender: real-time frames over UDP, with a token that can be renewed."""
 
-from ipaddress import IPv4Address, IPv6Address
-from typing import Self
+from typing import Literal
 
 from led_protocols import _native
 from led_protocols._destination import socket_destination
-from led_protocols._validation import _integer
-from led_protocols.encoders import _pixels
+from led_protocols._sender import Host, Sender, _whole_frame, _wire
+from led_protocols._validation import _choice, _integer
 from led_protocols.frames import Frame
 
 MAX_PIXELS = 1_000_000
+
+LedProfile = Literal["RGB", "RGBW"]
 
 
 def _token(token: bytes) -> bytes:
@@ -21,123 +22,75 @@ def _token(token: bytes) -> bytes:
     return token
 
 
-class TwinklySender:
+class TwinklySender(Sender):
     """Real-time frames for one Twinkly light, over UDP.
 
-    ``source_pixels`` has the frame's pixel for each LED, in the light's own
-    order. It may name a pixel twice and leave pixels out. ``channel_order`` has
-    the frame's channel for each byte of an LED: ``(0, 1, 2)`` for a light that
-    takes R, G, B, and ``(3, 0, 1, 2)`` for one that takes W, R, G, B from an
-    R, G, B, W frame. Its length is the number of channels of a pixel.
+    token is the login's, decoded from base64 to 8 bytes. version is that of the frames:
+    3 from firmware 2.4.14 on, 2 for generation II up to firmware 2.4.6, and 1 for
+    generation I, which takes at most 255 LEDs.
 
-    The frame version depends on the light: 1 for generation I (at most 255
-    LEDs), 2 for generation II up to firmware 2.4.6 (one datagram), 3 from
-    firmware 2.4.14 (fragments of 900 bytes, at most 256 of them).
+    led_profile is what the light says of itself. With "RGBW" a frame has four values for
+    each LED: red, green, blue and white.
 
-    Finite levels clamp to 0..255, then truncate. The login, the real-time mode,
-    the pace and watching the light stay with the caller.
+    source_pixels is a tuple with the frame's LED for each LED of the light, counted along
+    its cable. It may name one twice and leave some out. None is the frame as it is.
+
+    The login, the real-time mode, the pace and watching the light stay with the caller.
+    The light leaves the real-time mode some time after the last frame.
     """
+
+    _engine: _native.TwinklyEngine
+    service_interval: float | None = 1.0
 
     def __init__(
         self,
+        host: Host,
+        pixel_count: int,
         *,
-        destination: str | IPv4Address | IPv6Address,
+        token: bytes,
+        version: int = 3,
         port: int = 7777,
-        version: int,
-        token: bytes,
-        pixel_count: int,
-        source_pixels: tuple[int, ...],
-        channel_order: tuple[int, ...],
-    ) -> None:
-        self._setup(
-            destination,
-            port,
-            version,
-            token,
-            pixel_count,
-            source_pixels,
-            channel_order,
-            "socket",
-        )
-
-    def _setup(
-        self,
-        destination: str | IPv4Address | IPv6Address,
-        port: int,
-        version: int,
-        token: bytes,
-        pixel_count: int,
-        source_pixels: tuple[int, ...],
-        channel_order: tuple[int, ...],
-        mode: str,
+        led_profile: LedProfile = "RGB",
+        source_pixels: tuple[int, ...] | None = None,
     ) -> None:
         _integer(version, "version", 1, 3)
         _integer(port, "port", 1, 65535)
         _integer(pixel_count, "pixel_count", 1, MAX_PIXELS)
-        if not isinstance(source_pixels, tuple):
-            raise TypeError("source_pixels must be an immutable tuple")
-        for pixel in source_pixels:
-            _integer(pixel, "source pixel", 0, pixel_count - 1)
-        if not isinstance(channel_order, tuple):
-            raise TypeError("channel_order must be an immutable tuple")
-        for channel in channel_order:
-            _integer(channel, "channel", 0, len(channel_order) - 1)
-        self._pixel_count = pixel_count
-        self._channels = len(channel_order)
+        _choice(led_profile, "led_profile", LedProfile)
+        if source_pixels is not None:
+            if not isinstance(source_pixels, tuple):
+                raise TypeError("source_pixels must be an immutable tuple")
+            for pixel in source_pixels:
+                _integer(pixel, "source pixel", 0, pixel_count - 1)
+        self._host = host
+        self.pixel_count = pixel_count
+        self._channels = len(led_profile)
+        wire = _wire.get()
         self._engine = _native.TwinklyEngine(
-            socket_destination(destination, port),
+            socket_destination(host, port),
             version,
             _token(token),
             pixel_count,
             source_pixels,
-            channel_order,
-            mode,
+            self._channels,
+            wire.mode,
+            wire.backend,
+            wire.batch_size,
+            wire.receiver,
+            wire.clock,
         )
 
-    @classmethod
-    def _test_sender(
-        cls,
-        *,
-        destination: str | IPv4Address | IPv6Address = "127.0.0.1",
-        port: int = 7777,
-        version: int,
-        token: bytes,
-        pixel_count: int,
-        source_pixels: tuple[int, ...],
-        channel_order: tuple[int, ...],
-        mode: str = "capture",
-    ) -> Self:
-        sender = cls.__new__(cls)
-        sender._setup(
-            destination,
-            port,
-            version,
-            token,
-            pixel_count,
-            source_pixels,
-            channel_order,
-            mode,
-        )
-        return sender
-
-    def send(self, frame: Frame) -> None:
-        """Send one frame, of ``pixel_count`` pixels.
+    def send(self, frame: Frame) -> bool:
+        """Send one frame. Always True: each frame goes out. See Sender.send().
 
         The light shows each fragment of a version 3 frame as it arrives, so one
         that fails part of the way through has changed some of its LEDs.
-
-        Raises ConnectionRefusedError when the receiver's port is closed, and
-        OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
-        cannot be reached. The frame is then not, or not completely, sent. The OS
-        may notice only on a later send, so one that succeeds does not prove that the
-        receiver is there, and the first after it is back can still raise.
         """
-        if self._engine.send_common(frame):
-            return
-        normalized, kind, count = _pixels(frame, self._channels, self._pixel_count)
-        if count != self._pixel_count:
-            raise ValueError("frame must have the configured number of pixels")
-        self._engine.send(normalized, kind)
+        if not self._engine.send_common(frame):
+            self._engine.send(
+                _whole_frame(frame, self.pixel_count, self._channels, rows=True)
+            )
+        return True
 
     def set_token(self, token: bytes) -> None:
         """Use a new login's token from the next frame on, on the same socket.
@@ -145,10 +98,3 @@ class TwinklySender:
         Waits for a frame being sent: no frame goes out with two tokens.
         """
         self._engine.set_token(_token(token))
-
-    def close(self) -> None:
-        self._engine.close()
-
-    @property
-    def closed(self) -> bool:
-        return self._engine.closed

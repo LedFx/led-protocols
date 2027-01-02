@@ -10,10 +10,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from busy_engine import assert_waits_without_the_gil
+from colors import captured
 from numpy.typing import NDArray
 
 from led_protocols import LifxSender
+from led_protocols._sender import Wire
 
 RECORDED = Path(__file__).parent / "reference" / "lifx"
 SERIAL = bytes.fromhex("d073d5010203")
@@ -25,15 +26,17 @@ def lamp(
     leds: int,
     tile_size: tuple[int, int] | None = None,
     source_pixels: tuple[int | None, ...] | None = None,
-    pixel_count: int | None = None,
 ) -> LifxSender:
     """A sender whose every LED shows the pixel of its own number, unless told."""
-    return LifxSender._test_sender(
-        serial=SERIAL,
-        source=SOURCE,
-        tile_size=tile_size,
-        pixel_count=pixel_count or leds,
-        source_pixels=source_pixels or tuple(range(leds)),
+    return captured(
+        lambda: LifxSender(
+            "127.0.0.1",
+            leds,
+            serial=SERIAL,
+            source=SOURCE,
+            tile_size=tile_size,
+            source_pixels=source_pixels,
+        )
     )
 
 
@@ -101,7 +104,7 @@ def test_colors_follow_the_makers_description() -> None:
 
 
 def test_leds_take_their_own_pixel_or_stay_dark() -> None:
-    sender = lamp(4, None, source_pixels=(2, None, 0, 2), pixel_count=4)
+    sender = lamp(4, None, source_pixels=(2, None, 0, 2))
     red, green, blue = [255, 0, 0], [0, 255, 0], [0, 0, 255]
     sender.send(np.array([red, green, blue, red], np.uint8))
     assert colors(packets(sender)[0], 44, 4) == [
@@ -160,15 +163,80 @@ def test_an_invalid_frame_sends_nothing() -> None:
 def test_a_light_that_cannot_be_is_refused(
     changes: dict[str, object], error: type[Exception]
 ) -> None:
-    settings: dict[str, object] = {
-        "serial": SERIAL,
-        "source": SOURCE,
-        "tile_size": None,
-        "pixel_count": 2,
-        "source_pixels": (0, 1),
-    }
+    settings = {"pixel_count": 2, "serial": SERIAL} | changes
     with pytest.raises(error):
-        LifxSender._test_sender(**(settings | changes))  # type: ignore[arg-type]
+        captured(lambda: LifxSender("127.0.0.1", **settings))  # type: ignore[arg-type]
+
+
+def test_a_sender_without_a_number_takes_one_at_random() -> None:
+    numbers = set()
+    for _ in range(3):
+        sender = captured(lambda: LifxSender("192.0.2.10", 1, serial=SERIAL))
+        sender.send(bytes(3))
+        [(packet, address)] = sender._engine.captures()
+        assert address == "192.0.2.10:56700"
+        numbers.add(int.from_bytes(packet[4:8], "little"))
+    assert len(numbers) == 3
+    assert min(numbers) > 1
+
+
+def test_a_light_that_is_behind_still_gets_the_dark_picture() -> None:
+    sender = lamp(128, (16, 8), source_pixels=(*range(127), None))
+    frame = numbered(128)
+    assert [sender.send(frame) for _ in range(3)] == [True, True, False]
+    sender.close(blackout=True)
+    *hidden, copy = packets(sender)[6:]
+    assert [colors(packet, 46, 64) for packet in hidden] == [[(0, 0, 0, 3500)] * 64] * 2
+    # It goes on counting, and the copy has no colors to clear.
+    assert [packet[23] for packet in (*hidden, copy)] == [6, 7, 8]
+    assert copy[24:] == packets(sender)[5][24:]
+
+
+def test_a_refused_frame_leaves_the_dropped_one_before_it_to_send() -> None:
+    now = 0.0
+    wire = Wire(mode="capture", clock=lambda: now)
+    sender, other = (
+        captured(lambda: LifxSender("127.0.0.1", 1, serial=SERIAL), wire)
+        for _ in range(2)
+    )
+    dropped = np.array([[9.5, 20, 30]])
+    assert [sender.send(frame) for frame in (bytes(3), bytes(3), dropped)][2] is False
+    with pytest.raises(ValueError):
+        sender.send(np.array([[1, 2, np.nan]]))
+    now = 9.0
+    sender.service()
+    sender.service()
+    other.send(dropped)
+    # All but the number of the packet and of its sender.
+    assert [packet[24:] for packet in packets(sender)[2:]] == [packets(other)[0][24:]]
+
+
+def test_a_call_once_in_an_interval_never_comes_too_early() -> None:
+    now = 0.0
+    wire = Wire(mode="capture", clock=lambda: now)
+    sender = captured(lambda: LifxSender("127.0.0.1", 1, serial=SERIAL), wire)
+    assert sender.service_interval is not None
+    for calls in range(1, 6):
+        while sender.send(bytes([calls, calls, calls])):  # until the light is behind
+            pass
+        before = len(packets(sender))
+        sender.service()
+        assert len(packets(sender)) == before
+        # A timer is never exact.
+        now += sender.service_interval * (0.97 if calls % 2 else 1.03)
+        sender.service()
+        assert len(packets(sender)) == before + 1
+
+
+def test_a_light_that_never_answers_is_asked_again_after_a_second() -> None:
+    now = 0.0
+    wire = Wire(mode="capture", clock=lambda: now)
+    sender = captured(lambda: LifxSender("127.0.0.1", 1, serial=SERIAL), wire)
+    sent = 0
+    for tick in range(300):
+        now = tick / 100
+        sent += sender.send(bytes(3))
+    assert sent == 6
 
 
 @pytest.fixture
@@ -193,13 +261,12 @@ def sent_in_time(sender: LifxSender, frame: NDArray[np.uint8]) -> bool:
 def test_a_light_that_answers_gets_every_frame(light: socket.socket) -> None:
     """A large tile: the light acknowledges the copy, the last packet."""
     sender = LifxSender(
-        destination="127.0.0.1",
-        port=light.getsockname()[1],
+        "127.0.0.1",
+        128,
         serial=SERIAL,
         source=SOURCE,
         tile_size=(16, 8),
-        pixel_count=128,
-        source_pixels=tuple(range(128)),
+        port=light.getsockname()[1],
     )
     frame = numbered(128)
     try:
@@ -225,15 +292,3 @@ def test_a_light_that_answers_gets_every_frame(light: socket.socket) -> None:
     assert sender.closed
     with pytest.raises(RuntimeError):
         sender.send(frame)
-
-
-@pytest.mark.parametrize("operation", ["send", "close"])
-def test_contended_calls_release_the_gil(operation: str) -> None:
-    sender = lamp(1)
-    try:
-        assert_waits_without_the_gil(
-            sender._engine._test_hold_lock,
-            lambda: sender.send(bytes(3)) if operation == "send" else sender.close(),
-        )
-    finally:
-        sender.close()

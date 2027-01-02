@@ -35,7 +35,7 @@ def test_ledstream_lights_every_led(pixels: int, dtype: str) -> None:
         light = LedStream(pixels)
         for number in range(3):
             frame = frame_of(pixels, dtype, number)
-            light.receive(encode_adalight(frame, order))
+            light.receive(encode_adalight(frame, color_order=order))
             assert levels_of(light) == expected(frame, order, "None")
         assert not light.refused
 
@@ -43,14 +43,15 @@ def test_ledstream_lights_every_led(pixels: int, dtype: str) -> None:
 def test_ledstream_takes_as_many_leds_as_fit_the_count() -> None:
     light = LedStream(65536)
     frame = frame_of(65536, "uint8")
-    light.receive(encode_adalight(frame, "RGB"))
+    light.receive(encode_adalight(frame, color_order="RGB"))
     assert levels_of(light) == frame.tobytes()
 
 
 def test_ledstream_finds_the_next_frame_after_noise() -> None:
     light = LedStream(5)
     first, second = (
-        encode_adalight(frame_of(5, "uint8", number), "RGB") for number in (0, 1)
+        encode_adalight(frame_of(5, "uint8", number), color_order="RGB")
+        for number in (0, 1)
     )
     broken = bytearray(first)
     broken[5] ^= 1
@@ -61,7 +62,7 @@ def test_ledstream_finds_the_next_frame_after_noise() -> None:
 
 def test_ledstream_goes_dark_without_data() -> None:
     light = LedStream(5)
-    frame = encode_adalight(frame_of(5, "uint8"), "RGB")
+    frame = encode_adalight(frame_of(5, "uint8"), color_order="RGB")
     light.receive(frame)
     light.wait(14.9)
     assert levels_of(light) == frame[6:]
@@ -74,17 +75,17 @@ def test_ledstream_goes_dark_without_data() -> None:
 def test_wled_lights_every_led(pixels: int, dtype: str) -> None:
     for order in ORDERS:
         light = Wled(pixels, port=SERIAL_PORT)
-        light.receive(encode_adalight(frame_of(pixels, dtype, 7), order))
+        light.receive(encode_adalight(frame_of(pixels, dtype, 7), color_order=order))
         for number in range(3):
             frame = frame_of(pixels, dtype, number)
-            light.receive(encode_adalight(frame, order))
+            light.receive(encode_adalight(frame, color_order=order))
             assert light.leds == shown(frame, order)
         assert light.mode == MODE_ADALIGHT and not light.refused
 
 
 def test_the_first_frame_only_wakes_wled() -> None:
     light = Wled(3, port=SERIAL_PORT)
-    frame = encode_adalight(frame_of(3, "uint8"), "RGB")
+    frame = encode_adalight(frame_of(3, "uint8"), color_order="RGB")
     assert light.leds == [OWN_COLOR] * 3
     light.receive(frame)
     assert light.leds == [(0, 0, 0, 0)] * 3
@@ -99,7 +100,9 @@ def stream_of(chance: random.Random) -> bytes:
     made = bytearray()
     for number in range(40):
         pixels = chance.choice((1, 2, 3, 20, 90, 300))
-        frame = bytearray(encode_adalight(frame_of(pixels, "uint8", number), "RGB"))
+        frame = bytearray(
+            encode_adalight(frame_of(pixels, "uint8", number), color_order="RGB")
+        )
         if chance.random() < 0.3:
             # Small counts only, or the rest of the stream would be one frame.
             frame[chance.choice((0, 1, 2, 4, 5))] = chance.choice((1, 65, 97, 100))

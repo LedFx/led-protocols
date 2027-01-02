@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from colors import DTYPES, expected, frame_of, sent
+from colors import DTYPES, captured, expected, frame_of, sent
 from reference.opc.simulator import OpcStrand
 from reference.original import build
 
@@ -16,9 +16,7 @@ OPC = Path(__file__).parent / "reference" / "opc"
 
 
 def opc(pixels: int, channel: int = 0) -> OPCSender:
-    return OPCSender._test_sender(
-        pixels, destination="127.0.0.1", port=7890, channel=channel, mode="capture"
-    )
+    return captured(lambda: OPCSender("127.0.0.1", pixels, channel=channel))
 
 
 def levels_of(strand: OpcStrand) -> bytes:

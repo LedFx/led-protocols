@@ -1,4 +1,7 @@
 //! Vendor byte encoding only. The caller retains its serial/SDK/DTLS transport.
+//! Adalight is by Adafruit's LEDstream sketch, AWA by HyperHDR and HyperSerial, OpenRGB by its
+//! SDK document, and Govee's segments by OpenRGB, as Govee describes none. The pages in
+//! docs/protocols have the links.
 use crate::{
     color::{Color, White},
     convert::to_bytes,
@@ -70,12 +73,13 @@ impl From<SendError> for PyErr {
 #[pyclass]
 pub struct RGBGather {
     indices: Vec<usize>,
+    order: [usize; 3],
     inner: Mutex<Channels>,
 }
 #[pymethods]
 impl RGBGather {
     #[new]
-    fn new(indices: Vec<usize>) -> PyResult<Self> {
+    fn new(indices: Vec<usize>, color_order: &str) -> PyResult<Self> {
         if indices.is_empty() || indices.len() > 1_000_000 {
             return Err(PyValueError::new_err("invalid RGB count"));
         }
@@ -88,8 +92,10 @@ impl RGBGather {
             }
             seen[index] = true;
         }
+        let color = Color::new(color_order, None).map_err(PyValueError::new_err)?;
         Ok(Self {
             indices,
+            order: color.order,
             inner: Mutex::new(Channels::default()),
         })
     }
@@ -101,11 +107,17 @@ impl RGBGather {
             let state = &mut *state;
             pace::encoding(py, self.indices.len() * 3, || {
                 let rgb = state.convert()?;
-                let mut output = Vec::with_capacity(rgb.len());
-                for &index in &self.indices {
-                    output.extend_from_slice(&rgb[index * 3..index * 3 + 3]);
-                }
-                Ok::<_, &'static str>(output)
+                let leds = rgb.as_chunks::<3>().0;
+                let ordered: Vec<[u8; 3]> = if self.order == Color::RGB.order {
+                    self.indices.iter().map(|&index| leds[index]).collect()
+                } else {
+                    let order = |led: [u8; 3]| self.order.map(|channel| led[channel]);
+                    self.indices
+                        .iter()
+                        .map(|&index| order(leds[index]))
+                        .collect()
+                };
+                Ok::<_, &'static str>(ordered.into_flattened())
             })
         };
         input.release(py);
@@ -117,13 +129,13 @@ pub(crate) fn encode<F>(
     py: Python<'_>,
     frame: &Bound<'_, PyAny>,
     kind: u8,
-    count: usize,
+    values: usize,
     pack: F,
 ) -> PyResult<Py<PyBytes>>
 where
     F: FnOnce(&[u8]) -> Vec<u8> + Send,
 {
-    let packet = convert(py, frame, kind, count, pack)?;
+    let packet = convert(py, frame, kind, values, pack)?;
     Ok(PyBytes::new(py, &packet).unbind())
 }
 
@@ -132,7 +144,7 @@ fn convert<F, T>(
     py: Python<'_>,
     frame: &Bound<'_, PyAny>,
     kind: u8,
-    count: usize,
+    values: usize,
     pack: F,
 ) -> PyResult<T>
 where
@@ -141,8 +153,8 @@ where
 {
     let input = Input::new(frame)?;
     let mut channels = Channels::default();
-    channels.snapshot(py, &input, kind, count * 3)?;
-    let result = pace::encoding(py, count * 3, || channels.convert().map(pack));
+    channels.snapshot(py, &input, kind, values)?;
+    let result = pace::encoding(py, values, || channels.convert().map(pack));
     input.release(py);
     result.map_err(PyValueError::new_err)
 }
@@ -158,8 +170,8 @@ pub fn encode_adalight(
     if !(1..=65536).contains(&count) {
         return Err(PyValueError::new_err("invalid Adalight count"));
     }
-    let color = Color::new(order, "None").map_err(PyValueError::new_err)?;
-    encode(py, frame, kind, count, |rgb| {
+    let color = Color::new(order, None).map_err(PyValueError::new_err)?;
+    encode(py, frame, kind, count * 3, |rgb| {
         pack_serial(b"Ada", rgb, color, 0)
     })
 }
@@ -175,7 +187,7 @@ pub fn encode_openrgb(
     if !(1..=65535).contains(&count) {
         return Err(PyValueError::new_err("invalid OpenRGB count"));
     }
-    encode(py, frame, kind, count, |rgb| {
+    encode(py, frame, kind, count * 3, |rgb| {
         pack_openrgb(rgb, count, device_id)
     })
 }
@@ -195,7 +207,7 @@ pub fn encode_hue(
     if ids.len() != count {
         return Err(PyValueError::new_err("invalid Hue metadata"));
     }
-    encode(py, frame, kind, count, |rgb| layout.into_packet(rgb))
+    encode(py, frame, kind, count * 3, |rgb| layout.into_packet(rgb))
 }
 
 #[pyfunction]
@@ -209,7 +221,7 @@ pub fn encode_govee(
     if !(1..=255).contains(&count) {
         return Err(PyValueError::new_err("invalid Govee count"));
     }
-    encode(py, frame, kind, count, |rgb| {
+    encode(py, frame, kind, count * 3, |rgb| {
         pack_govee(rgb, count, stretch)
     })
 }
@@ -227,7 +239,7 @@ pub fn encode_nanoleaf_anim_data(
     if ids.len() != count {
         return Err(PyValueError::new_err("invalid Nanoleaf panel layout"));
     }
-    convert(py, frame, kind, count, |rgb| {
+    convert(py, frame, kind, count * 3, |rgb| {
         pack_nanoleaf_anim_data(rgb, &ids)
     })
 }
@@ -242,7 +254,7 @@ pub fn encode_yeelight(
     off_for_black: bool,
 ) -> PyResult<Py<PyBytes>> {
     let method = yeelight::Method::new(method).map_err(PyValueError::new_err)?;
-    encode(py, frame, kind, 1, |rgb| {
+    encode(py, frame, kind, 3, |rgb| {
         yeelight::music_lines(method, [rgb[0], rgb[1], rgb[2]], message_id, off_for_black)
     })
 }
@@ -272,18 +284,18 @@ fn pack_openrgb(rgb: &[u8], count: usize, device_id: u32) -> Vec<u8> {
 
 /// A frame of the Adalight family: three letters, the LED count less one with its
 /// check, and every LED's channels. There is room for `more` bytes after them.
-pub(crate) fn pack_serial(letters: &[u8; 3], rgb: &[u8], color: Color, more: usize) -> Vec<u8> {
-    let count = rgb.len() / 3;
+pub(crate) fn pack_serial(letters: &[u8; 3], levels: &[u8], color: Color, more: usize) -> Vec<u8> {
+    let count = levels.len() / color.given_channels();
     let [high, low] = ((count - 1) as u16).to_be_bytes();
     let size = 6 + count * color.channels();
     let mut out = Vec::with_capacity(size + more);
     out.extend_from_slice(letters);
     out.extend_from_slice(&[high, low, high ^ low ^ 0x55]);
-    if color == Color::RGB {
-        out.extend_from_slice(rgb); // no need to fill it with zeros first
+    if color.keeps_frame() {
+        out.extend_from_slice(levels); // no need to fill it with zeros first
     } else {
         out.resize(size, 0);
-        color.apply(rgb, &mut out[6..]);
+        color.apply(levels, &mut out[6..]);
     }
     out
 }
@@ -443,7 +455,7 @@ mod tests {
             assert_eq!(&frame[..6], &header);
             assert_eq!(&frame[6..], rgb);
 
-            let color = Color::new("BRG", "Brighter").unwrap();
+            let color = Color::new("BRG", Some("brighter")).unwrap();
             let frame = pack_serial(b"Ada", &rgb, color, 7);
             assert_eq!(&frame[..6], &header);
             assert!(frame.capacity() >= frame.len() + 7);
@@ -481,7 +493,7 @@ mod tests {
             let input: Vec<u8> = (0..pixels * 3).map(|i| i as u8).collect();
             let floats: Vec<f64> = input.iter().map(|&x| x as f64 + 0.25).collect();
             let mut converted = vec![0; input.len()];
-            let color = Color::new("BRG", "None").unwrap();
+            let color = Color::new("BRG", None).unwrap();
             let repeats = if pixels < 1024 { 10000 } else { 1000 };
             for trial in 0..7 {
                 for operation in if trial % 2 == 0 {
@@ -489,10 +501,14 @@ mod tests {
                 } else {
                     [4, 3, 2, 1, 0]
                 } {
-                    if (operation == 3 && pixels > 255) || (operation == 4 && pixels > 256) {
+                    if (operation == 3 && pixels > 255)
+                        || (operation == 4 && pixels > hue::MOST_CHANNELS)
+                    {
                         continue;
                     }
-                    let ids: Vec<u8> = (0..pixels.min(256)).map(|i| i as u8).collect();
+                    let ids: Vec<u8> = (0..pixels.min(hue::MOST_CHANNELS))
+                        .map(|i| i as u8)
+                        .collect();
                     let id = b"12345678-1234-1234-1234-123456789abc";
                     let layout = HueLayout::new(id, &ids, 0).unwrap();
                     let started = Instant::now();

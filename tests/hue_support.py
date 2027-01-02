@@ -123,6 +123,54 @@ class FinalFlightDropRelay:
         assert not self._thread.is_alive(), "test relay failed to stop"
 
 
+class BridgeRelay:
+    """One address for one bridge after another, as when a bridge starts again."""
+
+    def __init__(self) -> None:
+        self._downstream = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._upstream = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._downstream.bind(("127.0.0.1", 0))
+        self._upstream.bind(("127.0.0.1", 0))
+        self.port = int(self._downstream.getsockname()[1])
+        self._bridge = 0
+        self._stop = Event()
+        self._thread = Thread(target=self._forward, name="hue-bridge-relay")
+        self._thread.start()
+
+    def lead_to(self, bridge: int) -> None:
+        self._bridge = bridge
+
+    def _forward(self) -> None:
+        peer: tuple[str, int] | None = None
+        with selectors.DefaultSelector() as selector:
+            selector.register(self._downstream, selectors.EVENT_READ)
+            selector.register(self._upstream, selectors.EVENT_READ)
+            while not self._stop.is_set():
+                for key, _ in selector.select(timeout=0.02):
+                    if key.fileobj is self._downstream:
+                        datagram, peer = self._downstream.recvfrom(65535)
+                        self._upstream.sendto(datagram, ("127.0.0.1", self._bridge))
+                    else:
+                        datagram, (_, port) = self._upstream.recvfrom(65535)
+                        if peer is not None and port == self._bridge:
+                            self._downstream.sendto(datagram, peer)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self._stop.set()
+        self._thread.join(timeout=2)
+        self._downstream.close()
+        self._upstream.close()
+        assert not self._thread.is_alive(), "test relay failed to stop"
+
+
 class DatagramFaultRelay:
     """Test-only UDP proxy; always forwards each retained datagram unchanged.
 
@@ -449,17 +497,22 @@ def _lifecycle_scenario(case: str, port: int) -> None:
         peer.settimeout(2)
         port = peer.getsockname()[1]
     sender = HueSender(
-        destination="127.0.0.1",
+        "127.0.0.1",
+        (7,),
         port=port,
         psk_identity=b"wrong" if case == "failed" else b"hue-fixture",
         client_key=bytes(range(16)),
         entertainment_id="12345678-1234-1234-1234-123456789abc",
-        channel_ids=(7,),
-        connect_timeout=0.2 if case in {"silent", "failed"} else 5,
         # A slow CI machine can stand still for longer than the default. This is
-        # still well under connect_timeout, so close has to interrupt the connect.
+        # still well under the time of connect, so close has to interrupt that.
         close_timeout=2 if case == "cancel" else 0.2,
+        # There, close has to end the wait, and not this.
+        send_timeout=30 if case in {"busy", "simultaneous"} else 0.2,
     )
+
+    def connect() -> None:
+        sender.connect(0.2 if case in {"silent", "failed"} else 5)
+
     failures: list[BaseException] = []
 
     def invoke(operation: Callable[[], None]) -> None:
@@ -469,7 +522,7 @@ def _lifecycle_scenario(case: str, port: int) -> None:
             failures.append(exc)
 
     if case in {"silent", "cancel"}:
-        worker = threading.Thread(target=invoke, args=(sender.connect,))
+        worker = threading.Thread(target=invoke, args=(connect,))
         worker.start()
         assert peer is not None
         peer.recv(65535)  # Prove native handshake/socket ownership before cancellation.
@@ -481,16 +534,16 @@ def _lifecycle_scenario(case: str, port: int) -> None:
         assert not worker.is_alive(), "native connect did not finish"
         assert len(failures) == 1, failures
         assert isinstance(
-            failures[0], ConnectionError if case == "cancel" else TimeoutError
+            failures[0], RuntimeError if case == "cancel" else TimeoutError
         ), failures
         assert not sender.connected
-        assert not sender._engine._test_has_client()
+        assert not sender._engine._test_holds()[0]
     elif case == "failed":
-        invoke(sender.connect)
+        invoke(connect)
         assert len(failures) == 1 and isinstance(
             failures[0], (ConnectionError, TimeoutError)
         ), failures
-        assert not sender.connected and not sender._engine._test_has_client()
+        assert not sender.connected and not sender._engine._test_holds()[0]
     elif case == "deadline":
         gate = _native._TestLockGate()
         holder = threading.Thread(
@@ -513,7 +566,7 @@ def _lifecycle_scenario(case: str, port: int) -> None:
             if worker.ident is not None:
                 worker.join(0.5)
         assert not holder.is_alive() and not gate.timed_out
-        assert not sender._engine._test_has_client()
+        assert not sender._engine._test_holds()[0]
     else:
         if case == "simultaneous":
             sender.connect()
@@ -534,9 +587,7 @@ def _lifecycle_scenario(case: str, port: int) -> None:
         worker = threading.Thread(
             target=invoke,
             args=(
-                lambda: sender._engine._test_send_after_snapshot(
-                    bytes(3), 0, send_gate
-                ),
+                lambda: sender._engine._test_send_after_snapshot(bytes(3), send_gate),
             ),
         )
         worker.start()
@@ -570,29 +621,29 @@ def _lifecycle_scenario(case: str, port: int) -> None:
             holder.join(0.5)
             worker.join(0.5)
         assert not holder.is_alive() and not gate.timed_out and not send_gate.timed_out
-        assert failures and all(
-            isinstance(exc, (ConnectionError, TimeoutError)) for exc in failures
-        ), failures
-        assert not sender._engine._test_has_client()
+        assert [str(exc) for exc in failures] == ["sender closed"]
+        assert sender._engine._test_holds() == (False, False)
 
     if case in {"failed", "silent"}:
-        # Failure itself must forbid reuse, before explicit close can mask it.
+        # The key is still there for another try.
+        assert sender._engine._test_holds() == (False, True)
         try:
-            sender.connect()
-        except ConnectionError:
+            connect()
+        except (ConnectionError, TimeoutError):
             pass
         else:
-            raise AssertionError("failed connect allowed session reuse before close")
-        assert not sender.connected and not sender._engine._test_has_client()
+            raise AssertionError("connected to a peer that refuses")
+        assert not sender.connected and not sender.closed
     if peer is not None:
         peer.close()
     sender.close()
     sender.close()
     assert sender.closed and not sender.connected
-    for operation in (sender.connect, lambda: sender.send(bytes(3)), sender.service):
+    sender.service()
+    for operation in (sender.connect, lambda: sender.send(bytes(3))):
         try:
             operation()
-        except ConnectionError:
+        except RuntimeError:
             pass
         else:
             raise AssertionError("terminal sender accepted reconnect/send")

@@ -1,4 +1,5 @@
-//! One synchronous state machine for recording, discard and real UDP backends.
+//! E1.31 (sACN), after ANSI E1.31-2025: the streams of one sender and their end.
+use crate::clock::Clock;
 use crate::output::{Counters, with_descriptors};
 use crate::transport::{Datagram, DatagramTransport, Deadline, FRAME_TIMEOUT};
 use crate::universes::{Bank, Universe, Universes};
@@ -13,10 +14,21 @@ const SYNC_ADDRESS: usize = 45;
 const E131_PORT: u16 = 5568;
 /// Where the levels begin in a data packet.
 const LEVELS: usize = 126;
+/// A picture goes out this often before the same one is left out (ANSI E1.31-2025, 6.6.2).
+const REPEATS: u8 = 3;
+/// It is then repeated after 0.8 s or, on time, 1.0 s: `service` is to be called twice a
+/// second. The universes are announced every ten seconds. A source that is silent for 2.5 s
+/// is dropped.
+const REFRESH: Duration = Duration::from_millis(800);
+/// How often a dark picture, and the mark that ends a stream, go out: one can get lost.
+/// ANSI E1.31-2025 asks for three of both, in 6.6.2 before a source falls silent with a
+/// picture that doesn't change, and in 6.2.6.
+const GOODBYES: usize = 3;
+const DISCOVERY: Duration = Duration::from_secs(10);
 
 /// Where a frame's sync packet goes. A unicast sender sends it to its receiver,
 /// after the data and on the same connected socket, so a host with no route to
-/// the multicast groups still synchronizes it. ANSI E1.31-2018 §6.3.3.1 lets a
+/// the multicast groups still synchronizes it. ANSI E1.31-2025 §6.3.3.1 lets a
 /// receiver ignore a sync packet sent to a multicast address that is not its
 /// Synchronization Address's group; one sent to the receiver itself is not
 /// such a packet. A multicast sender sends it to the group of the universe the
@@ -49,10 +61,14 @@ pub struct Sender<T: DatagramTransport> {
     discovery: Vec<Vec<u8>>,
     sync_sequence: u8,
     native_clock: Box<dyn Fn() -> Instant + Send>,
-    last_data: Option<f64>,
-    last_discovery: Option<f64>,
+    clock: Clock,
+    /// Whether staging has a picture that has not gone out.
+    unsent: bool,
+    /// How many pictures with the levels of the last one went out, one after the other.
+    repeats: u8,
+    last_data: Option<Instant>,
+    last_discovery: Option<Instant>,
     pub counters: Counters,
-    pub cleanup_error: Option<String>,
 }
 impl<T: DatagramTransport> Sender<T> {
     /// To one receiver, or with None to the multicast groups. All goes to
@@ -62,6 +78,7 @@ impl<T: DatagramTransport> Sender<T> {
         receiver: Option<SocketAddrV4>,
         sync: Vec<u8>,
         override_destination: Option<SocketAddrV4>,
+        clock: Clock,
     ) -> io::Result<Self> {
         if !sync.is_empty() && sync.len() != 49 {
             return Err(io::Error::new(
@@ -80,10 +97,12 @@ impl<T: DatagramTransport> Sender<T> {
             sync,
             discovery: Vec::new(),
             sync_sequence: 0,
+            clock,
+            unsent: false,
+            repeats: 0,
             last_data: None,
             last_discovery: None,
             counters: Counters::default(),
-            cleanup_error: None,
         })
     }
     pub fn set_discovery(&mut self, discovery: Vec<Vec<u8>>) -> Result<(), &'static str> {
@@ -230,8 +249,11 @@ impl<T: DatagramTransport> Sender<T> {
     /// Send universe discovery when it is due. Discovery goes only to its
     /// multicast group, and is not frame data, so it never fails a frame: a
     /// failure is counted in `errors` and tried again at the next interval.
-    fn announce(&mut self, now: f64, deadline: &mut Deadline) {
-        if self.last_discovery.is_some_and(|last| now - last < 10.0) {
+    fn announce(&mut self, now: Instant, deadline: &mut Deadline) {
+        if self
+            .last_discovery
+            .is_some_and(|last| now - last < DISCOVERY)
+        {
             return;
         }
         self.last_discovery = Some(now);
@@ -283,74 +305,123 @@ impl<T: DatagramTransport> Sender<T> {
         }
         Ok(())
     }
-    /// Send one picture of all parts. One without a new frame shows its last.
-    pub fn send(&mut self, now: f64) -> io::Result<()> {
+    /// Send one picture of all parts. One without a new frame shows its last. False if
+    /// there is nothing to show yet, or nothing new.
+    pub fn send(&mut self) -> io::Result<bool> {
+        let now = (self.native_clock)();
+        self.universes.stage();
+        // After an error the receivers may have any part of the picture.
+        if self.unsent || !self.universes.unchanged() {
+            self.repeats = 0;
+        } else if self.repeats >= REPEATS && !self.due(self.clock.at(now)) {
+            self.universes.commit();
+            return Ok(false);
+        }
+        self.unsent = true;
+        self.transmit_staging(now, &mut Deadline::of_frame())
+    }
+    /// Whether the last picture has to go out again by now.
+    fn due(&self, time: Instant) -> bool {
+        self.last_data.is_none_or(|last| time - last >= REFRESH)
+    }
+    fn transmit_staging(&mut self, now: Instant, deadline: &mut Deadline) -> io::Result<bool> {
         // Also what a remove() that failed could not turn dark.
         let sending = |u: &Universe| u.live() || u.left();
-        if !self.universes.all().iter().any(sending) {
-            return Ok(());
-        }
-        self.universes.stage();
-        let deadline = &mut Deadline::of_frame();
-        self.transmit(Bank::Staging, false, deadline, sending)?;
-        self.universes.commit();
-        self.last_data = Some(now);
-        self.end_left(deadline);
-        Ok(())
-    }
-    pub fn service(&mut self, now: f64) -> io::Result<()> {
-        // Maintenance never advertises or refreshes an uninitialized source.
-        let sending = |u: &Universe| u.used && u.whole();
-        if self.closed || !self.universes.all().iter().any(sending) {
-            return Ok(());
-        }
-        let deadline = &mut Deadline::at((self.native_clock)() + FRAME_TIMEOUT);
-        self.announce(now, deadline);
-        if self.last_data.is_none_or(|last| now - last >= 0.8) {
-            self.transmit(Bank::Committed, false, deadline, sending)?;
-            self.last_data = Some(now);
+        let picture = self.universes.all().iter().any(sending);
+        if picture {
+            self.transmit(Bank::Staging, false, deadline, sending)?;
+            self.universes.commit();
+            self.last_data = Some(self.clock.at(now));
+            self.repeats = self.repeats.saturating_add(1);
             self.end_left(deadline);
         }
-        Ok(())
+        self.unsent = false;
+        Ok(picture)
+    }
+    /// Announce the universes, and send the newest picture again, when that is due. Says
+    /// whether the picture went out.
+    pub fn service(&mut self) -> io::Result<bool> {
+        if self.closed {
+            return Ok(false);
+        }
+        let now = (self.native_clock)();
+        let deadline = &mut Deadline::at(now + FRAME_TIMEOUT);
+        let time = self.clock.at(now);
+        // Maintenance never advertises or refreshes an uninitialized source.
+        if self.universes.all().iter().any(|u| u.used) {
+            self.announce(time, deadline);
+        }
+        if self.unsent {
+            return self.transmit_staging(now, deadline);
+        }
+        let sending = |u: &Universe| u.used;
+        if !self.due(time) || !self.universes.all().iter().any(sending) {
+            return Ok(false);
+        }
+        self.transmit(Bank::Committed, false, deadline, sending)?;
+        self.last_data = Some(time);
+        self.repeats = self.repeats.saturating_add(1);
+        self.end_left(deadline);
+        Ok(true)
     }
     /// Take a part out. Its channels go dark at once; the others keep the picture that
     /// went out last. A universe without another part ends its stream. If that fails, it
     /// gives the error, and the next send or refresh does it.
     pub fn remove(&mut self, part: usize) -> Option<String> {
         let numbers = self.universes.remove(part)?;
+        // If it can't go dark now, the next send has to do it.
+        self.repeats = 0;
         let dark = |u: &Universe| u.left() || u.used && numbers.contains(&usize::from(u.number));
         if self.closed || !self.universes.all().iter().any(dark) {
             return None;
         }
         let deadline = &mut Deadline::at((self.native_clock)() + Duration::from_secs(1));
         self.transmit(Bank::Committed, false, deadline, dark)
+            .and_then(|()| self.darken(GOODBYES - 1, deadline, Universe::left))
             .and_then(|()| self.end(deadline, Universe::left))
             .err()
             .map(|e| e.to_string())
     }
-    pub fn close(&mut self, blackout: bool, _now: f64) {
+    /// End all streams, after a dark picture with `blackout`. Gives the error if that
+    /// can't go out.
+    pub fn close(&mut self, blackout: bool) -> Option<String> {
         if self.closed {
-            return;
+            return None;
         }
         self.closed = true;
         let deadline = &mut Deadline::at((self.native_clock)() + Duration::from_secs(1));
-        let used = |u: &Universe| u.used;
         let mut result = Ok(());
-        if blackout && self.universes.all().iter().any(used) {
+        let dark = |u: &Universe| u.taken() || u.left();
+        if blackout && self.universes.all().iter().any(dark) {
             self.universes.clear();
-            result = self.transmit(Bank::Committed, false, deadline, used);
+            result = self.darken(GOODBYES, deadline, dark);
         }
-        let ended = self.end(deadline, used);
-        self.cleanup_error = result.and(ended).err().map(|e| e.to_string());
+        let ended = self.end(deadline, |u| u.used);
         self.transport.close();
+        result.and(ended).err().map(|e| e.to_string())
     }
     /// End the streams of the universes whose last part is gone, after they went dark.
     /// It isn't frame data, so a failure is counted, not raised: they stay `left`, and
     /// the next picture tries it again.
     fn end_left(&mut self, deadline: &mut Deadline) {
         if self.universes.all().iter().any(Universe::left) {
-            let _ = self.end(deadline, Universe::left);
+            let _ = self
+                .darken(GOODBYES - 1, deadline, Universe::left)
+                .and_then(|()| self.end(deadline, Universe::left));
         }
+    }
+    /// Send the committed picture so many times. One packet can get lost, and a receiver
+    /// may keep the last levels when the stream ends.
+    fn darken(
+        &mut self,
+        times: usize,
+        deadline: &mut Deadline,
+        which: impl Fn(&Universe) -> bool,
+    ) -> io::Result<()> {
+        if !self.universes.all().iter().any(&which) {
+            return Ok(());
+        }
+        (0..times).try_for_each(|_| self.transmit(Bank::Committed, false, deadline, &which))
     }
     /// End the streams of the universes that `which` picks. Gives the first error.
     fn end(
@@ -362,7 +433,7 @@ impl<T: DatagramTransport> Sender<T> {
         if !self.universes.all().iter().any(&which) {
             return result;
         }
-        for _ in 0..3 {
+        for _ in 0..GOODBYES {
             if late(&self.transport, &self.native_clock, deadline) {
                 let late = io::Error::new(io::ErrorKind::TimedOut, "shutdown deadline");
                 result = result.and(Err(late));

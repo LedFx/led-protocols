@@ -6,7 +6,7 @@ from uuid import UUID
 
 import numpy as np
 import pytest
-from colors import sent
+from colors import captured, sent
 from numpy.typing import NDArray
 
 from led_protocols import (
@@ -20,9 +20,10 @@ from led_protocols import (
     UDPRealtimeSender,
     WizSender,
 )
+from led_protocols._sender import WhiteMode
 from led_protocols._validation import _converted, _levels
 from led_protocols.dmx_usb_pro import DmxUsbProEncoder, DmxUsbProLayout
-from led_protocols.e131 import ChannelLayout, E131Destinations, E131Sender
+from led_protocols.e131 import E131Sender
 from led_protocols.encoders import (
     RGBGather,
     encode_adalight,
@@ -33,6 +34,7 @@ from led_protocols.encoders import (
     encode_openrgb,
     encode_yeelight,
 )
+from led_protocols.udp_realtime import PacketType
 
 AREA = "12345678-1234-1234-1234-123456789abc"
 DTYPES = (
@@ -78,79 +80,37 @@ def levels(dtype: str) -> tuple[NDArray[np.generic], NDArray[np.uint8]]:
 Packets = Callable[[NDArray[np.generic]], list[bytes]]
 
 
-def artnet(white_mode: str) -> ArtNetSender:
-    return ArtNetSender._test_sender(
-        destination="127.0.0.1",
-        port=6454,
-        universe=0,
-        packet_size=510,
-        even_packet_size=True,
-        dmx_start_address=1,
-        pixel_count=2,
-        pixels_per_device=0,
-        pre_amble=b"",
-        post_amble=b"",
-        rgb_order="GRB",
-        white_mode=white_mode,
-        broadcast=False,
-        mode="capture",
+def artnet(white_mode: WhiteMode | None) -> ArtNetSender:
+    return captured(
+        lambda: ArtNetSender("127.0.0.1", 2, color_order="GRB", white_mode=white_mode)
     )
 
 
-def realtime(packet_type: str) -> UDPRealtimeSender:
-    return UDPRealtimeSender._test_sender(
-        destination="127.0.0.1",
-        pixel_count=2,
-        packet_type=packet_type,
-        timeout=2,
-        minimise_traffic=True,
-        mode="capture",
-    )
+def realtime(packet_type: PacketType) -> UDPRealtimeSender:
+    return captured(lambda: UDPRealtimeSender("127.0.0.1", 2, packet_type=packet_type))
 
 
 SENDERS = {
-    "e131": lambda: E131Sender._test_sender(
-        ChannelLayout(6),
-        E131Destinations.unicast("127.0.0.1"),
-        source_name="test",
-        cid=UUID(int=1),
-        mode="capture",
-    ),
-    "artnet": lambda: artnet("None"),
-    "artnet_white": lambda: artnet("Accurate"),
-    "ddp": lambda: DDPSender._test_sender(6, destination="127.0.0.1", mode="capture"),
-    "opc": lambda: OPCSender._test_sender(2, destination="127.0.0.1", mode="capture"),
+    "e131": lambda: captured(lambda: E131Sender("127.0.0.1", 2, cid=UUID(int=1))),
+    "artnet": lambda: artnet(None),
+    "artnet_white": lambda: artnet("accurate"),
+    "ddp": lambda: captured(lambda: DDPSender("127.0.0.1", 2)),
+    "opc": lambda: captured(lambda: OPCSender("127.0.0.1", 2)),
     "realtime": lambda: realtime("DRGB"),
     "realtime_changes": lambda: realtime("WARLS"),
-    "nanoleaf": lambda: NanoleafSender._test_sender(
-        destination="127.0.0.1", port=60222, version=2, panel_ids=(1, 2), mode="capture"
+    "nanoleaf": lambda: captured(lambda: NanoleafSender("127.0.0.1", (1, 2))),
+    "twinkly": lambda: captured(
+        lambda: TwinklySender("127.0.0.1", 2, token=bytes(8), source_pixels=(1, 0))
     ),
-    "twinkly": lambda: TwinklySender._test_sender(
-        version=3,
-        token=bytes(8),
-        pixel_count=2,
-        source_pixels=(1, 0),
-        channel_order=(0, 1, 2),
+    "lifx": lambda: captured(
+        lambda: LifxSender("127.0.0.1", 2, serial=bytes(6), source=2)
     ),
-    "lifx": lambda: LifxSender._test_sender(
-        serial=bytes(6),
-        source=2,
-        tile_size=None,
-        pixel_count=2,
-        source_pixels=(0, 1),
-    ),
-    "wiz": lambda: WizSender._test_sender(run_widths=(1, 1)),
+    "wiz": lambda: captured(lambda: WizSender("127.0.0.1", run_widths=(1, 1))),
 }
 
 
 def osc() -> OSCSender:
-    return OSCSender._test_sender(
-        destination="127.0.0.1",
-        pixel_count=2,
-        path="/leds",
-        send_type="All_To_One",
-        mode="capture",
-    )
+    return captured(lambda: OSCSender("127.0.0.1", 2, arguments="all"))
 
 
 def packets_of(name: str) -> Packets:
@@ -169,17 +129,19 @@ def dmx_usb_pro(frame: NDArray[np.generic]) -> list[bytes]:
 
 
 ENCODERS: dict[str, Packets] = {
-    "adalight": lambda frame: [encode_adalight(frame, "GRB")],
-    "awa": lambda frame: [encode_awa(frame, "GRB", white_mode="Accurate")],
+    "adalight": lambda frame: [encode_adalight(frame, color_order="GRB")],
+    "awa": lambda frame: [encode_awa(frame, color_order="GRB", white_mode="accurate")],
     "dmx_usb_pro": dmx_usb_pro,
     # It has one LED. The sender takes its frames in the same way.
     "yeelight": lambda frame: [
-        encode_yeelight(led, "set_scene") for led in (frame[:1], frame[1:])
+        encode_yeelight(led, method="set_scene") for led in (frame[:1], frame[1:])
     ],
     "openrgb": lambda frame: [encode_openrgb(frame, 0)],
-    "hue": lambda frame: [encode_hue(frame, AREA, (0, 1), 0)],
-    "govee": lambda frame: [encode_govee(frame, True)],
-    "nanoleaf": lambda frame: [encode_nanoleaf_anim_data(frame, 2, (1, 2)).encode()],
+    "hue": lambda frame: [encode_hue(frame, (0, 1), entertainment_id=AREA, sequence=0)],
+    "govee": lambda frame: [encode_govee(frame, stretch=True)],
+    "nanoleaf": lambda frame: [
+        encode_nanoleaf_anim_data(frame, (1, 2), version=2).encode()
+    ],
     "gather": lambda frame: [RGBGather((1, 0)).encode(frame)],
 }
 ALL = {
@@ -269,7 +231,7 @@ WHITE_FIRST = {
 @pytest.mark.parametrize("dtype", ["int16", "int64", *DTYPES[5:]])
 def test_art_net_takes_the_white_from_the_levels_as_given(dtype: str) -> None:
     for given, becomes in WHITE_FIRST.items():
-        sender = artnet("Accurate")
+        sender = artnet("accurate")
         sender.send(np.array([given, given]).astype(dtype))
         assert sent(sender)[0][18:26] == bytes(becomes * 2), given
 
@@ -284,7 +246,7 @@ def test_art_net_takes_white_out_of_the_widest_levels() -> None:
     }
     for dtype, frames in wide.items():
         for frame in frames:
-            sender = artnet("Accurate")
+            sender = artnet("accurate")
             sender.send(np.array([frame, frame], dtype))
             blue = 128 if dtype == "int8" else 255
             assert sent(sender)[0][18:22] == bytes([255, 0, blue, 0]), (dtype, frame)
@@ -292,6 +254,6 @@ def test_art_net_takes_white_out_of_the_widest_levels() -> None:
 
 @pytest.mark.parametrize("dtype", ["float16", "float32", "float64", "longdouble"])
 def test_art_net_shows_endless_light_as_white(dtype: str) -> None:
-    sender = artnet("Accurate")
+    sender = artnet("accurate")
     sender.send(np.full((2, 3), INFINITY, dtype))
     assert sent(sender)[0][18:26] == bytes([0, 0, 0, 255] * 2)

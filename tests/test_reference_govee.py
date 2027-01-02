@@ -29,7 +29,7 @@ def test_every_segment_gets_its_color(pixels: int, dtype: str, stretch: bool) ->
     light = switched_on(pixels)
     for number in range(3):
         frame = frame_of(pixels, dtype, number)
-        light.receive(encode_govee(frame, stretch))
+        light.receive(encode_govee(frame, stretch=stretch))
         assert light.leds == [led[:3] for led in shown(frame)]
         assert light.stretch == stretch
     assert not light.refused
@@ -49,21 +49,21 @@ def test_the_simulator_reads_recorded_messages() -> None:
 
 
 def test_our_message_is_the_recorded_one() -> None:
-    ours = json.loads(encode_govee(bytes([255, 0, 0] * 10), True))
+    ours = json.loads(encode_govee(bytes([255, 0, 0] * 10), stretch=True))
     text = "uwAgsAEK" + "/wAA" * 10 + "IA=="
     assert ours == {"msg": {"cmd": "razer", "data": {"pt": text}}}
 
 
 def test_the_light_has_to_be_switched_on() -> None:
     light = GoveeLight(1)
-    light.receive(encode_govee(bytes([1, 2, 3]), False))
+    light.receive(encode_govee(bytes([1, 2, 3]), stretch=False))
     assert light.leds == [(0, 0, 0)]
     assert light.refused == ["colors while it isn't switched on"]
 
 
 def test_the_simulator_refuses_broken_packets() -> None:
     light = switched_on(2)
-    envelope = json.loads(encode_govee(bytes([1, 2, 3, 4, 5, 6]), False))
+    envelope = json.loads(encode_govee(bytes([1, 2, 3, 4, 5, 6]), stretch=False))
     packet = base64.b64decode(envelope["msg"]["data"]["pt"])
     for at, reason in (
         (0, "no packet"),

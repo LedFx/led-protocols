@@ -1,6 +1,7 @@
 use super::*;
+use crate::hue::session::alert_in_clear;
 use std::collections::VecDeque;
-use std::sync::{Mutex, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
 #[derive(Default)]
@@ -12,6 +13,8 @@ struct Observed {
 }
 
 struct FakeIo {
+    /// Reports a closed port, before what is incoming.
+    refused: bool,
     incoming: VecDeque<Vec<u8>>,
     blocked: bool,
     short: bool,
@@ -27,6 +30,9 @@ impl DatagramIo for FakeIo {
         self.observed.lock().unwrap().receives += 1;
         if let Some(receiving) = self.receiving.take() {
             receiving.send(()).unwrap();
+        }
+        if std::mem::take(&mut self.refused) {
+            return Err(ErrorKind::ConnectionRefused.into());
         }
         if let Some(data) = self.incoming.pop_front() {
             thread::sleep(self.delay);
@@ -66,6 +72,7 @@ fn fake() -> (FakeIo, Arc<Mutex<Observed>>) {
     let observed = Arc::new(Mutex::new(Observed::default()));
     (
         FakeIo {
+            refused: false,
             incoming: VecDeque::new(),
             blocked: false,
             short: false,
@@ -84,9 +91,6 @@ fn config() -> HueConfig {
         "127.0.0.1:2100".parse().unwrap(),
         b"hue-fixture".to_vec(),
         (0..16).collect(),
-        Duration::from_secs(5),
-        Duration::from_millis(200),
-        Duration::from_millis(200),
     )
     .unwrap()
 }
@@ -247,27 +251,62 @@ fn parser_error_is_fatal() {
     assert_disposed(&client, &observed);
 }
 
+/// Limits that are over when the first datagram is tried: as if the computer had stood still
+/// since the call began, or in the wait for another thread.
+fn over() -> [Deadline; 2] {
+    [
+        Deadline::of_waiting(Duration::ZERO),
+        Deadline::at(Instant::now() - Duration::from_secs(1)),
+    ]
+}
+
 #[test]
-fn expired_send_disposes_before_io() {
-    let (io, observed) = fake();
-    let mut client = candidate(io);
-    assert!(matches!(
-        client.send(b"frame", Instant::now(), &Cancellation::new()),
-        Err(HueError::Timeout)
-    ));
-    assert_eq!(observed.lock().unwrap().sends, 0);
-    assert_disposed(&client, &observed);
+fn a_datagram_that_the_system_takes_has_all_the_time() {
+    for mut limit in over() {
+        let (io, observed) = fake();
+        let mut client = candidate(io);
+        client.enqueue(vec![7]).unwrap();
+        client.enqueue(vec![8]).unwrap();
+        client.flush(&mut limit, &Cancellation::new()).unwrap();
+        assert_eq!(observed.lock().unwrap().sent, vec![vec![7], vec![8]]);
+        assert!(client.session.is_some());
+    }
+}
+
+#[test]
+fn a_refused_datagram_ends_the_session_when_the_time_is_over() {
+    for (mut limit, waits) in over()
+        .into_iter()
+        .map(|limit| (limit, Duration::ZERO))
+        .chain([(
+            Deadline::of_waiting(Duration::from_millis(30)),
+            Duration::from_millis(30),
+        )])
+    {
+        let (mut io, observed) = fake();
+        io.blocked = true;
+        let mut client = candidate(io);
+        client.enqueue(vec![7]).unwrap();
+        let started = Instant::now();
+        let result = client.flush(&mut limit, &Cancellation::new());
+        assert!(matches!(result, Err(HueError::Timeout)));
+        assert!(started.elapsed() >= waits);
+        assert!(observed.lock().unwrap().sends >= 1);
+        let _ = client.end_after(result);
+        assert_disposed(&client, &observed);
+    }
 }
 
 #[test]
 fn expired_connect_has_no_io() {
     let (io, observed) = fake();
     let result = Client::connect_with(
-        config(),
+        &config(),
         io,
         "127.0.0.1:3100".parse().unwrap(),
-        Arc::new(Cancellation::new()),
+        &Cancellation::new(),
         Instant::now(),
+        &mut || Ok(()),
     );
     assert!(matches!(result, Err(HueError::Timeout)));
     let state = observed.lock().unwrap();
@@ -286,11 +325,12 @@ fn deadline_is_not_renewed_by_noise() {
     thread::spawn(move || {
         done_tx
             .send(Client::connect_with(
-                config(),
+                &config(),
                 io,
                 "127.0.0.1:3100".parse().unwrap(),
-                Arc::new(Cancellation::new()),
+                &Cancellation::new(),
                 start + Duration::from_millis(30),
+                &mut || Ok(()),
             ))
             .unwrap();
     });
@@ -313,11 +353,12 @@ fn close_wakes_injected_handshake_wait() {
     thread::spawn(move || {
         done_tx
             .send(Client::connect_with(
-                config(),
+                &config(),
                 io,
                 "127.0.0.1:3100".parse().unwrap(),
-                worker_cancel,
+                &worker_cancel,
                 Instant::now() + Duration::from_secs(5),
+                &mut || Ok(()),
             ))
             .unwrap();
     });
@@ -365,7 +406,7 @@ fn service_bounds_interrupted_sends() {
 }
 
 #[test]
-fn cancelled_service_disposes_without_io() {
+fn a_service_that_close_interrupts_leaves_the_session_to_it() {
     let (io, observed) = fake();
     let mut client = candidate(io);
     let cancel = Cancellation::new();
@@ -375,6 +416,8 @@ fn cancelled_service_disposes_without_io() {
         Err(HueError::Closed)
     ));
     assert_eq!(observed.lock().unwrap().receives, 0);
+    assert!(client.session.is_some());
+    let _ = client.close(Instant::now() + Duration::from_secs(1));
     assert_disposed(&client, &observed);
 }
 
@@ -425,9 +468,10 @@ fn close_wakes_handshake_wait() {
     let worker = thread::spawn(move || {
         done_tx
             .send(Client::connect(
-                config,
-                worker_cancel,
+                &config,
+                &worker_cancel,
                 Instant::now() + Duration::from_secs(5),
+                &mut || Ok(()),
             ))
             .unwrap();
     });
@@ -452,9 +496,57 @@ fn fatal_alert_disposes_session() {
     let mut client = candidate(io);
     assert!(matches!(
         client.service(Instant::now(), &Cancellation::new()),
-        Err(HueError::Protocol(_))
+        Err(HueError::Alert(40))
     ));
     assert_disposed(&client, &observed);
+}
+
+// Linux reports a closed port before the datagrams that came first.
+#[test]
+fn a_closed_port_does_not_hide_why_the_bridge_ended_the_session() {
+    for says_why in [true, false] {
+        let (mut io, observed) = fake();
+        io.refused = true;
+        if says_why {
+            io.incoming
+                .push_back(vec![21, 254, 253, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 115]);
+        }
+        let mut client = candidate(io);
+        let result = client.service(Instant::now(), &Cancellation::new());
+        match result {
+            Err(HueError::Alert(115)) => assert!(says_why),
+            Err(HueError::Io(error)) => {
+                assert!(!says_why, "{error}");
+                assert_eq!(error.kind(), ErrorKind::ConnectionRefused);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_disposed(&client, &observed);
+    }
+}
+
+#[test]
+fn only_an_alert_in_clear_is_read_from_a_datagram() {
+    let record = |kind: u8, epoch: u8, body: &[u8]| {
+        let mut bytes = vec![kind, 254, 253, 0, epoch, 0, 0, 0, 0, 0, 0, 0];
+        bytes.push(body.len() as u8);
+        bytes.extend_from_slice(body);
+        bytes
+    };
+    let handshake = record(22, 0, &[9; 30]);
+    for code in [0, 51, 90, 115] {
+        let alert = record(21, 0, &[2, code]);
+        assert_eq!(alert_in_clear(&alert), Some(code));
+        let after = [handshake.clone(), alert.clone()].concat();
+        assert_eq!(alert_in_clear(&after), Some(code));
+        for cut in 0..alert.len() {
+            assert_eq!(alert_in_clear(&alert[..cut]), None);
+        }
+    }
+    // An encrypted one is longer, and its epoch is 1.
+    for other in [record(21, 1, &[2, 51]), record(21, 0, &[7; 26]), handshake] {
+        assert_eq!(alert_in_clear(&other), None);
+    }
 }
 
 #[test]
@@ -479,7 +571,7 @@ fn retained_output_is_sent_once_after_would_block() {
 }
 
 #[test]
-fn cancelled_flush_disposes_retained_output() {
+fn a_send_that_close_interrupts_leaves_the_session_to_it() {
     let (mut io, observed) = fake();
     io.blocked = true;
     let mut client = candidate(io);
@@ -487,11 +579,17 @@ fn cancelled_flush_disposes_retained_output() {
     let cancel = Cancellation::new();
     cancel.cancel();
     assert!(matches!(
-        client.send(b"frame", Instant::now() + Duration::from_secs(1), &cancel),
+        client.send(
+            b"frame",
+            &mut Deadline::of_waiting(Duration::from_secs(1)),
+            &cancel
+        ),
         Err(HueError::Closed)
     ));
-    assert_disposed(&client, &observed);
     assert_eq!(observed.lock().unwrap().sends, 0);
+    assert!(client.session.is_some());
+    let _ = client.close(Instant::now() + Duration::from_millis(30));
+    assert_disposed(&client, &observed);
 }
 
 #[test]
@@ -507,11 +605,12 @@ fn continuous_noise_does_not_hide_cancellation() {
     let worker = thread::spawn(move || {
         done_tx
             .send(Client::connect_with(
-                config(),
+                &config(),
                 io,
                 "127.0.0.1:3100".parse().unwrap(),
-                worker_cancel,
+                &worker_cancel,
                 Instant::now() + Duration::from_secs(5),
+                &mut || Ok(()),
             ))
             .unwrap();
     });
@@ -539,7 +638,7 @@ fn blocked_flush_drives_due_timer_with_original_deadline() {
     let (done_tx, done_rx) = mpsc::channel();
     thread::spawn(move || {
         let result = client.flush(
-            Instant::now() + Duration::from_millis(30),
+            &mut Deadline::at(Instant::now() + Duration::from_millis(30)),
             &Cancellation::new(),
         );
         done_tx.send((result, client)).unwrap();

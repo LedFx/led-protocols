@@ -1,15 +1,17 @@
 """Yeelight's messages as a lamp shows them, the pace, the session and UDP ownership."""
 
+import contextlib
 import json
 import socket
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from itertools import pairwise
 
 import numpy as np
 import pytest
 from busy_engine import assert_waits_without_the_gil
-from colors import DTYPES, sent
+from colors import DTYPES, captured, sent
 from hypothesis import given
 from hypothesis import strategies as st
 from numpy.typing import NDArray
@@ -17,6 +19,7 @@ from reference.yeelight.simulator import YeelightLamp, YeelightMusic
 from test_reference_yeelight import open_session, recorded
 
 from led_protocols import YeelightSender
+from led_protocols._sender import Wire
 from led_protocols._validation import YeelightMethod
 from led_protocols.encoders import encode_yeelight
 
@@ -34,6 +37,20 @@ LEVELS = st.integers(0, 255)
 COLORS = st.tuples(LEVELS, LEVELS, LEVELS) | st.sampled_from(
     [BLACK, (1, 0, 0), (0, 2, 3), (255, 255, 255)]
 )
+
+
+def lamp_sender(
+    method: YeelightMethod = "set_scene", now: Callable[[], float] = lambda: 0.0
+) -> YeelightSender:
+    """It keeps its datagrams."""
+    wire = Wire(mode="capture", clock=now)
+    return captured(lambda: YeelightSender("127.0.0.1", method=method), wire)
+
+
+def ask(sender: YeelightSender) -> None:
+    """Ask for a session, and don't wait for the answer."""
+    with contextlib.suppress(TimeoutError):
+        sender.connect(0)
 
 
 class Setup:
@@ -55,15 +72,15 @@ class Setup:
             dims_by_color=dims_by_color,
             deaf_for=deaf_for,
         )
-        self.sender = YeelightSender._test_sender(method=method, clock=lambda: self.now)
+        self.sender = lamp_sender(method, lambda: self.now)
         self._delivered = 0
-        self.open_session()
+        self.connect()
         self.now += 1
 
-    def open_session(self) -> None:
-        self.sender.open_session()
+    def connect(self) -> None:
+        ask(self.sender)
         self.deliver()
-        assert self.sender.has_session()
+        assert self.sender.connected
 
     def send(self, color: Color, is_lost: Callable[[], bool] = lambda: False) -> bool:
         went_out = self.sender.send(bytes(color))
@@ -201,7 +218,7 @@ def test_an_invalid_frame_sends_nothing() -> None:
         with pytest.raises(ValueError):
             setup.sender.send(frame)
         with pytest.raises(ValueError):
-            encode_yeelight(frame, "set_scene")
+            encode_yeelight(frame, method="set_scene")
     assert setup.new_packets() == []
 
 
@@ -229,15 +246,16 @@ def test_the_messages_are_those_of_the_makers_client(name: str) -> None:
     setup.now += 10
     setup.sender.send(bytes(3))
     alive, *_, off = setup.new_packets()
-    setup.sender.open_session()
-    (opening,) = setup.new_packets()
+    other = lamp_sender()
+    ask(other)
+    (opening,) = sent(other)
     for ours in (opening, color, alive, off):
         assert content(ours) in theirs
 
 
 def test_the_exact_messages() -> None:
-    sender = YeelightSender._test_sender(method="bg_set_scene")
-    sender.open_session()
+    sender = lamp_sender("bg_set_scene")
+    ask(sender)
     sender._engine._test_answer(
         b'{"id":1,"method":"udp_sess_token","params":{"token":"%s"}}' % TOKEN.encode()
     )
@@ -255,15 +273,76 @@ def test_the_exact_messages() -> None:
     ]
 
 
-def test_without_a_session_no_frame_goes_out() -> None:
-    sender = YeelightSender._test_sender(method="set_scene")
+def test_connect_comes_first_and_no_frame_goes_out_before_the_answer() -> None:
+    sender = lamp_sender()
+    assert not sender.connected
+    sender.service()
+    for frame in (bytes([1, 2, 3]), np.array([[1, 2, 3]], ">f4")):
+        with pytest.raises(RuntimeError, match=r"^call connect\(\) first$"):
+            sender.send(frame)
+    assert sent(sender) == []
+    ask(sender)
+    assert not sender.connected
     assert not sender.send(bytes([1, 2, 3]))
-    sender.open_session()
-    assert not sender.has_session()
-    assert not sender.send(bytes([1, 2, 3]))
+    sender.service()
     assert methods(sent(sender)) == ["udp_sess_new"]
     with pytest.raises(ValueError):
         sender.send(bytes(4))
+
+
+def test_connect_gives_up_in_time_and_asks_once_a_second() -> None:
+    # With a clock of its own.
+    wire = Wire(mode="capture")
+    sender = captured(lambda: YeelightSender("127.0.0.1", method="set_scene"), wire)
+    start = time.monotonic()
+    with pytest.raises(TimeoutError, match="LAN Control"):
+        sender.connect(1.2)
+    assert 1.2 <= time.monotonic() - start < 10
+    assert methods(sent(sender)) == ["udp_sess_new"] * 2
+    for timeout in (-1, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="timeout"):
+            sender.connect(timeout)
+    for timeout in ("1", None, True):
+        with pytest.raises(TypeError, match="timeout"):
+            sender.connect(timeout)  # type: ignore[arg-type]
+
+
+def test_the_lamp_comes_first() -> None:
+    sender = lamp_sender()
+    assert repr(sender) == "YeelightSender('127.0.0.1', 1 LED)"
+    assert sender.service_interval == 1.5
+    make: Callable[..., YeelightSender] = YeelightSender
+    with pytest.raises(TypeError, match="host"):
+        make(destination="127.0.0.1", method="set_scene")
+
+
+def test_a_lamp_is_asked_at_most_once_a_second() -> None:
+    now = 0.0
+    sender = lamp_sender(now=lambda: now)
+    for tick in range(500):  # 5 seconds
+        now = tick / 100
+        ask(sender)
+        assert not sender.connected
+    assert methods(sent(sender)) == ["udp_sess_new"] * 5
+
+
+def test_connect_with_a_session_asks_for_no_other() -> None:
+    setup = Setup("set_scene")
+    for _ in range(5):
+        setup.now += 1
+        setup.sender.connect()
+    assert setup.new_packets() == []
+
+
+def test_close_ends_the_wait_of_connect() -> None:
+    sender = lamp_sender()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        waiting = pool.submit(sender.connect, 60)
+        until(lambda: bool(sent(sender)))
+        sender.close()
+        with pytest.raises(RuntimeError, match="sender closed"):
+            waiting.result(timeout=30)
+    assert not sender.connected
 
 
 def test_a_steady_color_is_skipped_but_sent_again() -> None:
@@ -274,7 +353,7 @@ def test_a_steady_color_is_skipped_but_sent_again() -> None:
             sent_at.append(tick)
         setup.now += 0.01
     assert len(sent_at) == 5
-    assert all(125 <= b - a <= 126 for a, b in pairwise(sent_at))
+    assert all(120 <= b - a <= 121 for a, b in pairwise(sent_at))
 
 
 @pytest.mark.parametrize("frames_per_second", [30, 60, 100, 144])
@@ -335,33 +414,89 @@ def test_a_lamp_that_ignores_off_after_a_color_is_dim_at_once(
         setup.now += 0.01
         setup.send(BLACK)
         assert sum(setup.shown) <= 3
-    assert setup.now - start == pytest.approx(1.25, abs=0.02)
+    assert setup.now - start == pytest.approx(1.2, abs=0.02)
 
 
-def test_the_session_is_kept_alive_while_nothing_changes() -> None:
+@pytest.mark.parametrize("has_frame", [False, True])
+def test_service_keeps_the_session_and_the_color(has_frame: bool) -> None:
     setup = Setup("set_scene")
-    for second in range(61):
-        setup.sender.send(bytes([1, 2, 3]))
-        alive = methods(setup.new_packets()).count("udp_sess_keep_alive")
-        assert alive == (second > 0 and second % 10 == 0)
-        setup.now += 1
-    assert setup.sender.unanswered_keep_alives == 6
+    if has_frame:
+        assert setup.send((1, 200, 3))
+    shown = setup.lamp.leds
+    interval = setup.sender.service_interval
+    assert interval == 1.5
+    for call in range(50):
+        setup.sender.service()
+        new = methods(setup.new_packets())
+        # The first call after 10 seconds.
+        alive = call > 0 and call % 7 == 0
+        again = has_frame and call > 0
+        assert new == ["udp_sess_keep_alive"] * alive + ["set_scene"] * again
+        setup.now += interval
+    assert setup.lamp.leds == shown
+
+
+def test_connected_is_false_once_two_keep_alives_have_no_answer() -> None:
+    setup = Setup("set_scene")
+    alive = []
+    for tick in range(300):  # 30 seconds
+        setup.sender.service()
+        setup.now += 0.1
+        alive.append(setup.sender.connected)
+    # The second one goes out at 20 seconds, and its answer may take one.
+    assert alive == [True] * 209 + [False] * 91
+    # The lamp got them after all, and answers.
+    setup.lamp.receive(setup.new_packets()[-1])
+    setup.deliver()
+    assert setup.sender.connected
+
+
+def test_service_sends_the_newest_frame_when_the_pace_allows_it() -> None:
+    setup = Setup("set_scene")
+    assert setup.send((200, 0, 0))
+    # One that is early may catch up.
+    assert setup.send((0, 0, 200))
+    assert not setup.send((0, 200, 0))
+    setup.sender.service()
+    assert setup.new_packets() == []
+    setup.now += 0.05
+    setup.sender.service()
+    setup.deliver()
+    assert is_close(setup.shown, (0, 200, 0))
+
+
+@pytest.mark.parametrize("method", LAMPS)
+def test_a_blackout_switches_the_light_off_at_any_pace(method: YeelightMethod) -> None:
+    for blackout in (False, True):
+        setup = Setup(method)
+        setup.send((200, 0, 0))
+        setup.sender.close(blackout=blackout)
+        setup.deliver()
+        assert is_close(setup.shown, BLACK if blackout else (200, 0, 0))
+        assert setup.lamp.is_on[method != "set_scene"] is not blackout
+        assert setup.lamp.refused == []
+    without_a_session = lamp_sender(method)
+    ask(without_a_session)
+    without_a_session.close(blackout=True)
+    assert methods(sent(without_a_session)) == ["udp_sess_new"]
 
 
 def test_a_lamp_that_forgot_the_session_gets_a_new_one() -> None:
     setup = Setup("set_scene")
     for _ in range(4):  # others, which push this session out
         open_session(setup.lamp)
-    for second in range(51):
+    for second in range(22):
         setup.send((second, 200, 0))
         setup.now += 1
-    assert setup.sender.unanswered_keep_alives == 5
-    assert setup.sender.has_session()
+    assert not setup.sender.connected
     assert setup.lamp.leds == [(255, 255, 255)]
     assert set(setup.lamp.refused) == {"no session has this token"}
     setup.lamp.refused.clear()
-    setup.open_session()
-    assert setup.sender.unanswered_keep_alives == 0
+    setup.connect()
+    # The lamp gets the color again, without another send.
+    setup.sender.service()
+    setup.deliver()
+    assert is_close(setup.shown, (21, 200, 0))
     assert setup.send((50, 200, 0))
     assert is_close(setup.shown, (50, 200, 0))
     assert setup.lamp.refused == []
@@ -369,7 +504,12 @@ def test_a_lamp_that_forgot_the_session_gets_a_new_one() -> None:
 
 def test_the_session_goes_on_until_the_new_one_is_here() -> None:
     setup = Setup("set_scene")
-    setup.sender.open_session()
+    for _ in range(3):  # without a word from the lamp
+        setup.sender.service()
+        setup.now += 10.5
+    setup.new_packets()
+    assert not setup.sender.connected
+    ask(setup.sender)
     question = setup.new_packets()
     assert setup.send((200, 0, 0))
     assert is_close(setup.shown, (200, 0, 0))
@@ -390,7 +530,7 @@ def test_the_music_mode_shows_the_color(
     lamp = YeelightLamp(LAMPS[method], is_on=False, dims_by_color=dims_by_color)
     music = YeelightMusic(lamp)
     lines = b"".join(
-        encode_yeelight(bytes(color), method, number)
+        encode_yeelight(bytes(color), method=method, message_id=number)
         for number, color in enumerate(colors, 1)
     )
     for start in range(0, len(lines), size):
@@ -406,17 +546,17 @@ def test_the_music_mode_shows_the_color(
 @pytest.mark.parametrize("method", LAMPS)
 def test_black_ends_the_music_mode_only_if_asked(method: YeelightMethod) -> None:
     music = YeelightMusic(YeelightLamp(LAMPS[method]))
-    music.receive(encode_yeelight(bytes(3), method, off_for_black=True))
+    music.receive(encode_yeelight(bytes(3), method=method, off_for_black=True))
     assert music.leds[-1] == BLACK
     assert not music.is_open
 
 
 def test_the_lines_of_the_music_mode() -> None:
     # As the specification has a scene, without the additions of the UDP session.
-    assert encode_yeelight(bytes([0, 179, 0]), "set_scene", 7) == (
+    assert encode_yeelight(bytes([0, 179, 0]), method="set_scene", message_id=7) == (
         b'{"id":7,"method":"set_scene","params":["color",65280,70]}\r\n'
     )
-    assert encode_yeelight(bytes([0, 179, 0]), "bg_set_rgb", 7) == (
+    assert encode_yeelight(bytes([0, 179, 0]), method="bg_set_rgb", message_id=7) == (
         b'{"id":7,"method":"bg_set_power","params":["on","sudden",0]}\r\n'
         b'{"id":7,"method":"bg_set_bright","params":[70,"sudden",0]}\r\n'
         b'{"id":7,"method":"bg_set_rgb","params":[65280,"sudden",0]}\r\n'
@@ -455,7 +595,7 @@ def test_a_lamp_that_cannot_be_is_refused(
 ) -> None:
     settings: dict[str, object] = {"method": "set_scene"}
     with pytest.raises(error):
-        YeelightSender._test_sender(**(settings | changes))  # type: ignore[arg-type]
+        YeelightSender("127.0.0.1", **(settings | changes))  # type: ignore[arg-type]
 
 
 def test_the_token_is_in_no_repr_and_no_error(
@@ -471,7 +611,7 @@ def test_the_token_is_in_no_repr_and_no_error(
         sender.send(bytes(4))
     sender.close()
     with pytest.raises(RuntimeError) as closed:
-        sender.open_session()
+        sender.connect()
     texts += [repr(wrong_frame.value), repr(closed.value), *capfd.readouterr()]
     assert token not in "".join(texts)
 
@@ -493,11 +633,10 @@ def until(condition: Callable[[], bool]) -> None:
 def test_a_session_over_a_real_socket(receiver: socket.socket) -> None:
     now = 0.0
     lamp = YeelightLamp(LAMPS["set_scene"], now=lambda: now)
-    sender = YeelightSender._test_sender(
-        port=receiver.getsockname()[1],
-        method="set_scene",
-        mode="socket",
-        clock=lambda: now,
+    wire = Wire(clock=lambda: now)
+    port = receiver.getsockname()[1]
+    sender = captured(
+        lambda: YeelightSender("127.0.0.1", method="set_scene", port=port), wire
     )
 
     def light_takes(messages: int) -> None:
@@ -511,16 +650,17 @@ def test_a_session_over_a_real_socket(receiver: socket.socket) -> None:
         np.array([[level, 255 - level, 0]], np.uint8) for level in range(100)
     ]
     try:
-        assert not sender.has_session()
-        sender.open_session()
-        light_takes(1)
-        until(sender.has_session)
+        assert not sender.connected
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            waiting = pool.submit(sender.connect, 30)
+            light_takes(1)
+            waiting.result(timeout=30)
+        assert sender.connected
         for number, frame in enumerate(frames):
             now += 1
             assert sender.send(frame)
             light_takes(2 if number > 0 and number % 10 == 0 else 1)
-            # The answer to the keep-alive takes a moment to arrive.
-            until(lambda: sender.has_session() and not sender.unanswered_keep_alives)
+            assert sender.connected
             red, green, _ = (int(level) for level in frame[0])
             assert is_close(lamp.leds[0], (red, green, 0))
     finally:
@@ -532,14 +672,45 @@ def test_a_session_over_a_real_socket(receiver: socket.socket) -> None:
         sender.send(frames[0])
 
 
-@pytest.mark.parametrize("operation", ["send", "open_session", "has_session", "close"])
+def test_connected_never_raises_and_the_next_call_has_the_error(
+    receiver: socket.socket,
+) -> None:
+    port = receiver.getsockname()[1]
+    sender = YeelightSender("127.0.0.1", method="set_scene", port=port)
+    receiver.close()
+    calls: tuple[Callable[[], object], ...] = (
+        lambda: sender.connect(0),
+        lambda: sender.service(),
+        lambda: sender.send(bytes(3)),
+    )
+    for call in calls:
+        # It asks a closed port, and the answer to that is an error.
+        sender = YeelightSender("127.0.0.1", method="set_scene", port=port)
+        ask(sender)
+        time.sleep(0.05)
+        assert not sender.connected
+        assert not sender.connected
+        with pytest.raises(ConnectionRefusedError):
+            call()
+        sender.close()
+    blocked = YeelightSender("127.0.0.1", method="set_scene", port=port)
+    with pytest.raises(ConnectionRefusedError), blocked:
+        raise AssertionError("the block ran")
+    assert blocked.closed
+
+
+@pytest.mark.parametrize(
+    "operation", ["send", "connect", "connected", "service", "close"]
+)
 def test_contended_calls_release_the_gil(operation: str) -> None:
-    sender = YeelightSender._test_sender(method="set_scene")
+    sender = lamp_sender()
+    ask(sender)
     calls: dict[str, Callable[[], object]] = {
         "send": lambda: sender.send(bytes(3)),
-        "open_session": sender.open_session,
-        "has_session": sender.has_session,
-        "close": sender.close,
+        "connect": lambda: ask(sender),
+        "connected": lambda: sender.connected,
+        "service": sender.service,
+        "close": lambda: sender.close(blackout=True),
     }
     try:
         assert_waits_without_the_gil(

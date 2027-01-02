@@ -8,6 +8,7 @@ from uuid import UUID
 import numpy as np
 import pytest
 from busy_engine import assert_waits_without_the_gil
+from colors import captured
 from numpy.typing import DTypeLike
 
 from led_protocols import (
@@ -25,9 +26,11 @@ from led_protocols import (
     _native,
     encoders,
 )
+from led_protocols._sender import WhiteMode
 from led_protocols.dmx_usb_pro import DmxUsbProLayout
-from led_protocols.e131 import ChannelLayout, E131Destinations, E131Sender
+from led_protocols.e131 import E131Sender
 from led_protocols.frames import Frame
+from led_protocols.udp_realtime import PacketType
 
 LEDS = 6
 CHANNELS = LEDS * 3
@@ -67,6 +70,7 @@ Sender = (
 )
 # These answer with a bool of their own.
 WITH_AN_ANSWER = (
+    E131Sender,
     LifxSender,
     OSCSender,
     UDPRealtimeSender,
@@ -91,89 +95,45 @@ class ThroughPython:
         return getattr(self._native, name)
 
 
-def artnet(white_mode: str = "None") -> ArtNetSender:
-    return ArtNetSender._test_sender(
-        destination="127.0.0.1",
-        port=6454,
-        universe=0,
-        packet_size=510,
-        even_packet_size=True,
-        dmx_start_address=1,
-        pixel_count=LEDS,
-        pixels_per_device=0,
-        pre_amble=b"",
-        post_amble=b"",
-        rgb_order="RGB",
-        white_mode=white_mode,
-        broadcast=False,
-        mode="capture",
+def artnet(white_mode: WhiteMode | None = None) -> ArtNetSender:
+    return captured(lambda: ArtNetSender("127.0.0.1", LEDS, white_mode=white_mode))
+
+
+def realtime(packet_type: PacketType, skip_unchanged: bool) -> UDPRealtimeSender:
+    return captured(
+        lambda: UDPRealtimeSender(
+            "127.0.0.1", LEDS, packet_type=packet_type, skip_unchanged=skip_unchanged
+        )
     )
 
 
-def realtime(mode: str, minimise: bool) -> UDPRealtimeSender:
-    return UDPRealtimeSender._test_sender(
-        destination="127.0.0.1",
-        pixel_count=LEDS,
-        packet_type=mode,
-        timeout=2,
-        minimise_traffic=minimise,
-        mode="capture",
-    )
-
-
-def twinkly(source_pixels: tuple[int, ...], order: tuple[int, ...]) -> TwinklySender:
-    return TwinklySender._test_sender(
-        version=3,
-        token=bytes(8),
-        pixel_count=LEDS,
-        source_pixels=source_pixels,
-        channel_order=order,
+def twinkly(source_pixels: tuple[int, ...] | None = None) -> TwinklySender:
+    return captured(
+        lambda: TwinklySender(
+            "127.0.0.1", LEDS, token=bytes(8), source_pixels=source_pixels
+        )
     )
 
 
 MAKERS: dict[str, Callable[[], Sender]] = {
-    "e131": lambda: E131Sender._test_sender(
-        ChannelLayout(CHANNELS),
-        E131Destinations.unicast("127.0.0.1"),
-        source_name="test",
-        cid=UUID(int=1),
-        mode="capture",
-    ),
+    "e131": lambda: captured(lambda: E131Sender("127.0.0.1", LEDS, cid=UUID(int=1))),
     "artnet": artnet,
-    "artnet_white": lambda: artnet("Accurate"),
-    "ddp": lambda: DDPSender._test_sender(
-        CHANNELS, destination="127.0.0.1", mode="capture"
+    "artnet_white": lambda: artnet("accurate"),
+    "ddp": lambda: captured(lambda: DDPSender("127.0.0.1", LEDS)),
+    "opc": lambda: captured(lambda: OPCSender("127.0.0.1", LEDS)),
+    "osc": lambda: captured(lambda: OSCSender("127.0.0.1", LEDS, arguments="all")),
+    "realtime": lambda: realtime("DRGB", skip_unchanged=False),
+    "realtime_minimised": lambda: realtime("DRGB", skip_unchanged=True),
+    "realtime_changes": lambda: realtime("WARLS", skip_unchanged=False),
+    "nanoleaf": lambda: captured(
+        lambda: NanoleafSender("127.0.0.1", tuple(range(LEDS)))
     ),
-    "opc": lambda: OPCSender._test_sender(
-        LEDS, destination="127.0.0.1", mode="capture"
+    "twinkly": twinkly,
+    "twinkly_moved": lambda: twinkly((5, 4, 3, 2, 1, 0)),
+    "lifx": lambda: captured(
+        lambda: LifxSender("127.0.0.1", LEDS, serial=bytes(6), source=2)
     ),
-    "osc": lambda: OSCSender._test_sender(
-        destination="127.0.0.1",
-        pixel_count=LEDS,
-        path="/leds",
-        send_type="All_To_One",
-        mode="capture",
-    ),
-    "realtime": lambda: realtime("DRGB", minimise=False),
-    "realtime_minimised": lambda: realtime("DRGB", minimise=True),
-    "realtime_changes": lambda: realtime("WARLS", minimise=False),
-    "nanoleaf": lambda: NanoleafSender._test_sender(
-        destination="127.0.0.1",
-        port=60222,
-        version=2,
-        panel_ids=tuple(range(LEDS)),
-        mode="capture",
-    ),
-    "twinkly": lambda: twinkly(tuple(range(LEDS)), (0, 1, 2)),
-    "twinkly_moved": lambda: twinkly((5, 4, 3, 2, 1, 0), (1, 0, 2)),
-    "lifx": lambda: LifxSender._test_sender(
-        serial=bytes(6),
-        source=2,
-        tile_size=None,
-        pixel_count=LEDS,
-        source_pixels=tuple(range(LEDS)),
-    ),
-    "wiz": lambda: WizSender._test_sender(run_widths=(1,) * LEDS),
+    "wiz": lambda: captured(lambda: WizSender("127.0.0.1", run_widths=(1,) * LEDS)),
     "dmx_usb_pro": DmxUsbProLight,
 }
 REFUSALS = (TypeError, ValueError, OverflowError, RuntimeError, BufferError)
@@ -303,8 +263,9 @@ def test_both_ways_give_the_same(
 
 
 def yeelight() -> YeelightSender:
-    sender = YeelightSender._test_sender(method="set_scene", clock=lambda: 0.0)
-    sender.open_session()
+    sender = captured(lambda: YeelightSender("127.0.0.1", method="set_scene"))
+    with pytest.raises(TimeoutError):
+        sender.connect(0)  # the answer comes below
     token = b"0123456789abcdef" * 2
     sender._engine._test_answer(
         b'{"method":"udp_sess_token","params":{"token":"%b"}}' % token
@@ -329,16 +290,15 @@ def test_a_pixel_is_the_same_both_ways() -> None:
             for sender in (yeelight(), through_python(yeelight()))
         ]
         assert outcomes[0] == outcomes[1], frame
-    assert yeelight()._engine.send_common(levels()[:1], 0.0) is True
-    assert yeelight()._engine.send_common(levels("i8")[:1], 0.0) is None
+    assert yeelight()._engine.send_common(levels()[:1]) is True
+    assert yeelight()._engine.send_common(levels("i8")[:1]) is None
 
 
 def is_common(sender: Sender, frame: object) -> bool:
     engine = getattr(*native(sender))
     if isinstance(sender, DmxUsbProLight):
         return engine.fill_common(frame)
-    clock = isinstance(sender, (E131Sender, OSCSender, UDPRealtimeSender))
-    return engine.send_common(frame, *[0.0] * clock) not in (None, False)
+    return engine.send_common(frame) not in (None, False)
 
 
 @pytest.mark.parametrize("name", MAKERS)
@@ -366,24 +326,23 @@ def test_a_closed_sender_refuses_a_common_frame(name: str) -> None:
     not getattr(sys, "_is_gil_enabled", lambda: True)(),
     reason="without a GIL a thread can always come in between",
 )
-# The others copy a frame under the lock of their part, which nobody holds here.
-@pytest.mark.parametrize(
-    "name", ["ddp", "opc", "osc", "realtime", "nanoleaf", "twinkly", "lifx", "wiz"]
-)
+@pytest.mark.parametrize("name", [*MAKERS, "yeelight"])
 @pytest.mark.parametrize("common", [True, False])
 @pytest.mark.parametrize("fits", [True, False])
 def test_a_frame_may_move_while_its_send_waits(
     name: str, common: bool, fits: bool
 ) -> None:
-    frame = levels(np.float64)
+    make = {**MAKERS, "yeelight": yeelight}[name]
+    leds = 1 if name == "yeelight" else LEDS
+    frame = levels(np.float64)[:leds].copy()
     taken: list[np.ndarray] = []
 
     def move() -> None:
         """Give the levels another place. Something else then has the old one."""
-        frame.resize((LEDS * 1000, 3), refcheck=False)
-        taken.extend(levels(np.float64) for _ in range(100))
+        frame.resize((leds * 1000, 3), refcheck=False)
+        taken.extend(np.arange(leds * 3.0) for _ in range(100))
         if fits:
-            frame.resize((LEDS, 3), refcheck=False)
+            frame.resize((leds, 3), refcheck=False)
         frame[:] = 200
 
     def send() -> None:
@@ -393,13 +352,14 @@ def test_a_frame_may_move_while_its_send_waits(
             with pytest.raises(ValueError, match="frame"):
                 sender.send(frame)
 
-    sender, other = MAKERS[name](), MAKERS[name]()
-    assert not isinstance(sender, DmxUsbProLight)
+    sender, other = make(), make()
+    # What copies the frame: the engine, or the part of the light in it.
+    copies = getattr(*native(sender))
     if not common:
         through_python(sender)
-    assert_waits_without_the_gil(sender._engine._test_hold_lock, send, move)
+    assert_waits_without_the_gil(copies._test_hold_lock, send, move)
     if fits:
-        other.send(np.full((LEDS, 3), 200, np.float64))
+        other.send(np.full((leds, 3), 200, np.float64))
     assert sender._engine.captures() == other._engine.captures()
 
 

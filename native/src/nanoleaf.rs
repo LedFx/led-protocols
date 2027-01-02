@@ -1,11 +1,12 @@
 //! Nanoleaf's single-datagram UDP output. REST/HTTP session control stays outside.
+//! By the maker's Open API documentation, version 8: docs/protocols/nanoleaf.md has the link.
 use crate::{
     buffer::Banks,
     destination::SocketDestination,
     input::Input,
     output::{Output, lock},
     pace::{self, Sends},
-    transport::{DatagramTransport, LetGo, Transport, TransportInfo, send_error},
+    transport::{DatagramTransport, LetGo, Transport, TransportInfo, os_error, send_error},
 };
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::{io, sync::Mutex};
@@ -51,6 +52,8 @@ fn banks(version: u8, ids: &[u16]) -> Result<Banks, &'static str> {
 
 struct State<T: DatagramTransport> {
     banks: Banks,
+    /// Whether staging has a picture that has not gone out.
+    unsent: bool,
     output: Output<T>,
 }
 impl<T: DatagramTransport> State<T> {
@@ -58,9 +61,33 @@ impl<T: DatagramTransport> State<T> {
         self.banks
             .prepare(kind)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        self.unsent = true;
+        self.transmit()
+    }
+
+    fn transmit(&mut self) -> io::Result<()> {
         self.output.send_frame(&self.banks.staging)?;
         self.banks.commit();
+        self.unsent = false;
         Ok(())
+    }
+
+    /// Send the newest picture if it has not gone out. The panels keep one without being
+    /// told again.
+    fn service(&mut self) -> io::Result<bool> {
+        if !self.unsent || self.output.closed {
+            return Ok(false);
+        }
+        self.transmit().and(Ok(true))
+    }
+
+    fn close(&mut self, blackout: bool) {
+        if blackout && !self.output.closed {
+            self.banks.darken();
+            // The panels may be off already. The counters have the error.
+            let _ = self.output.send_frame(&self.banks.staging);
+        }
+        self.output.close();
     }
 }
 
@@ -91,17 +118,25 @@ impl NanoleafEngine {
 #[pymethods]
 impl NanoleafEngine {
     #[new]
-    #[pyo3(signature=(destination, version, ids, mode="socket"))]
+    #[pyo3(signature=(destination, version, ids, mode="socket", backend="batched", batch_size=64, override_destination=None))]
     fn new(
         destination: SocketDestination,
         version: u8,
         ids: Vec<u16>,
         mode: &str,
+        backend: &str,
+        batch_size: usize,
+        override_destination: Option<SocketDestination>,
     ) -> PyResult<Self> {
         let banks = banks(version, &ids).map_err(PyValueError::new_err)?;
-        let output = Output::open(destination.receiver(None)?, mode, "portable", 1)?;
+        let receiver = destination.receiver(override_destination)?;
+        let output = Output::open(receiver, mode, backend, batch_size)?;
         Ok(Self {
-            inner: Mutex::new(State { banks, output }),
+            inner: Mutex::new(State {
+                banks,
+                unsent: false,
+                output,
+            }),
             channels: ids.len() * 3,
         })
     }
@@ -115,10 +150,23 @@ impl NanoleafEngine {
     fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<()> {
         self.send_input(py, Input::new(frame)?)
     }
-    fn close(&self, py: Python<'_>) -> PyResult<()> {
+    fn connect(&self, py: Python<'_>) -> PyResult<()> {
         let output = &mut lock(py, &self.inner)?.output;
-        py.detach(|| output.close());
+        output.check_open()?;
+        py.detach(|| output.transport.connect()).map_err(os_error)
+    }
+    fn service(&self, py: Python<'_>) -> PyResult<bool> {
+        let state = &mut *lock(py, &self.inner)?;
+        pace::work(py, state, self.channels, |state| state.service()).map_err(send_error)
+    }
+    fn close(&self, py: Python<'_>, blackout: bool) -> PyResult<()> {
+        let state = &mut *lock(py, &self.inner)?;
+        py.detach(|| state.close(blackout));
         Ok(())
+    }
+    #[getter]
+    fn connected(&self, py: Python<'_>) -> PyResult<bool> {
+        Ok(lock(py, &self.inner)?.output.connected())
     }
     #[getter]
     fn closed(&self, py: Python<'_>) -> PyResult<bool> {
@@ -167,6 +215,7 @@ mod tests {
     #[test]
     fn rejected_datagram_does_not_commit_or_count_acceptance() {
         let mut state = State {
+            unsent: false,
             banks: banks(1, &[7]).unwrap(),
             output: Output::new(Refuse, "127.0.0.1:60222".parse().unwrap()),
         };

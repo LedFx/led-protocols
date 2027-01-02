@@ -1,20 +1,17 @@
+from colors import CLOCK, captured, send_at, service_at
 from library_e131_oracle import decode_packet
 
-from led_protocols import E131Sender
-from led_protocols.e131 import ChannelLayout, E131Destinations
+from led_protocols import E131Sender, SharedE131Sender
+from led_protocols._sender import Host, Wire
+from led_protocols.e131 import E131Layout
 
 
 def test_capture_sequence_and_close() -> None:
-    sender = E131Sender._test_sender(
-        ChannelLayout(513, universe_size=512),
-        E131Destinations.unicast("127.0.0.1"),
-        source_name="test",
-        sync_universe=63999,
-        mode="capture",
-        clock=lambda: 0.0,
+    sender = captured(
+        lambda: E131Sender("127.0.0.1", 171, universe_size=512, sync_universe=63999)
     )
-    for _ in range(257):
-        sender.send(bytes(513))
+    for first in range(257):
+        sender.send(bytes([first % 256]) + bytes(512))
     packets = sender._engine.captures()
     data = [p for p, _ in packets if len(p) == 638]
     assert [p[111] for p in data[::2]] == list(range(256)) + [0]
@@ -30,21 +27,20 @@ def test_capture_sequence_and_close() -> None:
 import socket
 import sys
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from ipaddress import IPv4Address, IPv6Address
 
+import numpy as np
 import pytest
 from busy_engine import assert_waits_without_the_gil
 
 
-def make_sender(count: int = 3) -> E131Sender:
-    return E131Sender._test_sender(
-        ChannelLayout(count, universe_size=1),
-        E131Destinations.multicast(),
-        source_name="test",
-        sync_universe=63999,
-        mode="capture",
-        clock=lambda: 0.0,
+def make_sender(leds: int = 1) -> E131Sender:
+    CLOCK.now = 0.0
+    return captured(
+        lambda: E131Sender.multicast(leds, universe_size=1, sync_universe=63999)
     )
 
 
@@ -53,14 +49,14 @@ def test_refresh_discovery_coalescing_and_owned_snapshot() -> None:
     frame = bytearray([1, 2, 3])
     sender.send(frame)
     frame[:] = bytes([9, 9, 9])
-    sender.service(0)
+    service_at(sender, 0)
     before = sender._engine.counters()
-    sender.service(0.79)
+    service_at(sender, 0.79)
     assert sender._engine.counters() == before
-    sender.service(0.8)
+    service_at(sender, 0.8)
     packets = sender._engine.captures()
     assert [p[126] for p, _ in packets if len(p) == 638] == [1, 2, 3] * 2
-    sender.service(100)
+    service_at(sender, 100)
     added = sender._engine.captures()[len(packets) :]
     assert len(added) == 5
     assert added[0][1] == "239.255.250.214:5568"
@@ -68,33 +64,105 @@ def test_refresh_discovery_coalescing_and_owned_snapshot() -> None:
 
 
 def test_discovery_pagination() -> None:
-    sender = make_sender(513)
+    sender = make_sender(171)
     sender.send(bytes(513))
     start = len(sender._engine.captures())
-    sender.service(0)
+    service_at(sender, 0)
     captures = sender._engine.captures()[start:]
-    assert [len(p) for p, _ in captures] == [1144, 122]
+    assert [len(p) for p, _ in captures] == [1144, 124]
     assert [p[118:120] for p, _ in captures] == [bytes([0, 1]), bytes([1, 1])]
     assert all(d == "239.255.250.214:5568" for _, d in captures)
+
+
+def announced(sender: SharedE131Sender) -> list[int]:
+    """The universes that its last announcement names."""
+    packets = [p for p, d in sender._engine.captures() if d == "239.255.250.214:5568"]
+    universes = packets[-1][120:]
+    return [
+        int.from_bytes(universes[i : i + 2], "big") for i in range(0, len(universes), 2)
+    ]
+
+
+@pytest.mark.parametrize(
+    "sync,named", [(None, [5, 7]), (6, [5, 6, 7]), (7, [5, 7]), (63999, [5, 7, 63999])]
+)
+def test_the_announcement_names_every_universe_that_gets_packets(
+    sync: int | None, named: list[int]
+) -> None:
+    sender = captured(lambda: SharedE131Sender("127.0.0.1", sync_universe=sync))
+    lights = [sender.add(E131Layout(1, universe=u)) for u in (7, 5)]
+    for light in lights:
+        light.fill(bytes(3))
+    sender.send()
+    service_at(sender, 0)
+    assert announced(sender) == named
+    lights[0].remove()
+    service_at(sender, 100)
+    assert announced(sender) == [u for u in named if u != 7 or sync == 7]
+
+
+def test_an_unchanged_picture_goes_out_three_times_and_then_when_it_is_due() -> None:
+    sender = make_sender()
+    for start, frame in ((0.0, bytes([1, 2, 3])), (0.1, bytes([1, 2, 4]))):
+        went = [send_at(sender, frame, start + n / 100) for n in range(5)]
+        assert went == [True, True, True, False, False]
+    # A level that becomes the same byte is no change.
+    assert not send_at(sender, np.array([1.2, 2.9, 4.1]), 0.2)
+    # The last packet went out at 0.12.
+    assert not send_at(sender, frame, 0.91)
+    assert send_at(sender, frame, 0.93)
+    assert not send_at(sender, frame, 1.72)
+    service_at(sender, 1.74)
+    assert not send_at(sender, frame, 1.75)
+    data = [p for p, _ in sender._engine.captures() if len(p) == 638]
+    assert [p[111] for p in data[::3]] == list(range(8))
+    syncs = [p for p, _ in sender._engine.captures() if len(p) == 49]
+    assert len(syncs) == 8
+
+
+def test_a_change_in_one_light_sends_the_picture_of_all() -> None:
+    sender = captured(lambda: SharedE131Sender("127.0.0.1"))
+    CLOCK.now = 0.0
+    lights = [sender.add(E131Layout(1, universe=u)) for u in (1, 2)]
+    for light in lights:
+        light.fill(b"abc")
+    assert [sender.send() for _ in range(4)] == [True, True, True, False]
+    lights[1].fill(b"abd")
+    assert [sender.send() for _ in range(4)] == [True, True, True, False]
+    data = [p for p, _ in sender._engine.captures()]
+    assert [p[114] for p in data] == [1, 2] * 6
+
+
+def test_a_new_light_that_is_dark_changes_nothing_but_is_repeated() -> None:
+    sender = captured(lambda: SharedE131Sender("127.0.0.1"))
+    CLOCK.now = 0.0
+    sender.add(E131Layout(1)).fill(b"abc")
+    assert [sender.send() for _ in range(4)] == [True, True, True, False]
+    sender.add(E131Layout(1, start_channel=4)).fill(bytes(3))
+    assert not sender.send()
+    before = len(sender._engine.captures())
+    service_at(sender, 0.8)
+    packets = [p for p, _ in sender._engine.captures()[before:] if len(p) == 638]
+    assert [p[126:132] for p in packets] == [b"abc" + bytes(3)]
 
 
 def test_close_blackout_and_termination_and_unused() -> None:
     sender = make_sender()
     sender.close()
     assert sender._engine.captures() == []
-    sender.service(100)
+    service_at(sender, 100)
     with pytest.raises(RuntimeError):
         sender.send(bytes(3))
     sender = make_sender()
     sender.send(bytes([4, 5, 6]))
     start = len(sender._engine.captures())
-    sender.close()
+    sender.close(blackout=True)
     packets = sender._engine.captures()[start:]
-    assert len(packets) == 13
+    assert len(packets) == 21
     assert all(p[126:] == bytes(512) for p, _ in packets if len(p) == 638)
-    assert [p[112] for p, _ in packets if len(p) == 638] == [0] * 3 + [64] * 9
+    assert [p[112] for p, _ in packets if len(p) == 638] == [0] * 9 + [64] * 9
     sender.close()
-    assert len(sender._engine.captures()) == start + 13
+    assert len(sender._engine.captures()) == start + 21
 
 
 @pytest.mark.parametrize("backend", ["portable", "batched"])
@@ -102,24 +170,18 @@ def test_real_loopback_all_packets_use_same_state_machine(backend: str) -> None:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
         receiver.bind(("127.0.0.1", 0))
         receiver.settimeout(2)
-        sender = E131Sender._test_sender(
-            ChannelLayout(3, universe_size=1),
-            E131Destinations.multicast(),
-            source_name="test",
-            sync_universe=63999,
-            mode="socket",
-            backend=backend,
-            override_destination=f"127.0.0.1:{receiver.getsockname()[1]}",
-            clock=lambda: 0.0,
+        sender = captured(
+            lambda: E131Sender.multicast(1, universe_size=1, sync_universe=63999),
+            Wire(backend=backend, receiver=f"127.0.0.1:{receiver.getsockname()[1]}"),
         )
         sender.send(bytes([1, 2, 3]))
         packets = [receiver.recv(2048) for _ in range(4)]
         assert [len(p) for p in packets] == [638, 638, 638, 49]
         assert [p[126] for p in packets[:3]] == [1, 2, 3]
         assert sender._engine.counters()[0] == 4
-        sender.service(0)
+        service_at(sender, 0)
         packets.append(receiver.recv(2048))
-        assert len(packets[-1]) == 126
+        assert len(packets[-1]) == 128
         assert sender._engine.counters()[:2] == (5, sum(map(len, packets)))
         actual_backend = (
             "batched"
@@ -132,17 +194,12 @@ def test_real_loopback_all_packets_use_same_state_machine(backend: str) -> None:
             5 if actual_backend == "portable" else 3,
             0,
         )
-        sender.close(False)
+        sender.close()
         assert all(receiver.recv(2048)[112] == 64 for _ in range(9))
 
 
 def test_concurrent_direct_native_send_service_close() -> None:
-    sender = E131Sender._test_sender(
-        ChannelLayout(50000),
-        E131Destinations.unicast("127.0.0.1"),
-        source_name="test",
-        mode="discard",
-    )
+    sender = captured(lambda: E131Sender("127.0.0.1", 16667), Wire(mode="discard"))
     started = threading.Event()
     barrier = threading.Barrier(2)
 
@@ -150,7 +207,7 @@ def test_concurrent_direct_native_send_service_close() -> None:
         barrier.wait()
         for i in range(100):
             try:
-                sender._part.send(bytes(50000), i * 0.01)
+                sender._part.send(bytes(50001))
                 if i == 10:
                     started.set()
             except RuntimeError:
@@ -159,7 +216,7 @@ def test_concurrent_direct_native_send_service_close() -> None:
     def service() -> None:
         barrier.wait()
         for i in range(100):
-            sender._engine.service(i * 0.01)
+            sender._engine.service()
 
     def close() -> None:
         assert started.wait(5)
@@ -196,9 +253,7 @@ def test_real_multicast_production_sender() -> None:
                 socket.IP_ADD_MEMBERSHIP,
                 socket.inet_aton(group) + socket.inet_aton("127.0.0.1"),
             )
-        sender = E131Sender.multicast(
-            ChannelLayout(3), source_name="test", sync_universe=63999
-        )
+        sender = E131Sender.multicast(1, sync_universe=63999)
         sender._engine._test_loopback_multicast()
         sender.send(bytes([12, 13, 14]))
         datagrams = [receiver.recvfrom(2048) for _ in range(2)]
@@ -208,8 +263,8 @@ def test_real_multicast_production_sender() -> None:
         assert [len(p) for p in packets] == [638, 49]
         assert packets[0][126:129] == bytes([12, 13, 14])
         sender.service()
-        assert len(receiver.recv(2048)) == 122
-        sender.close(False)
+        assert len(receiver.recv(2048)) == 124
+        sender.close()
         assert all(receiver.recv(2048)[112] == 64 for _ in range(3))
 
 
@@ -229,24 +284,24 @@ def test_internal_factory_rejects_invalid_backend_configuration(
     override_destination: str | None,
 ) -> None:
     with pytest.raises(ValueError):
-        E131Sender._test_sender(
-            ChannelLayout(3),
-            E131Destinations.multicast(),
-            source_name="test",
-            mode=mode,
-            backend=backend,
-            batch_size=batch_size,
-            override_destination=override_destination,
+        captured(
+            lambda: E131Sender.multicast(1),
+            Wire(
+                mode=mode,
+                backend=backend,
+                batch_size=batch_size,
+                receiver=override_destination,
+            ),
         )
 
 
 def test_discovery_exact_ten_second_boundary() -> None:
     sender = make_sender()
     sender.send(bytes(3))
-    sender.service(0)
-    sender.service(9.999)
+    service_at(sender, 0)
+    service_at(sender, 9.999)
     assert sum(d == "239.255.250.214:5568" for _, d in sender._engine.captures()) == 1
-    sender.service(10)
+    service_at(sender, 10)
     assert sum(d == "239.255.250.214:5568" for _, d in sender._engine.captures()) == 2
 
 
@@ -266,13 +321,13 @@ def test_buffer_protocol_reentrancy_under_subprocess_watchdog(
     script = textwrap.dedent("""
         import sys
         from led_protocols import E131Sender
-        from led_protocols.e131 import ChannelLayout, E131Destinations
+        from led_protocols._sender import Wire, _on_wire
         callback, wrapped = sys.argv[1:]
         events = []
-        sender = E131Sender._test_sender(ChannelLayout(3), E131Destinations.multicast(), source_name='test',
-                                       mode='capture')
+        with _on_wire(Wire(mode='capture')):
+            sender = E131Sender.multicast(1)
         native = sender._engine
-        def update(frame): sender._part.send(frame, 0.0)
+        def update(frame): sender._part.send(frame)
         def inspect(): return native.closed, native.committed_copy()
         class Exporter:
             def __buffer__(self, flags):
@@ -321,15 +376,15 @@ def test_buffer_release_reentrancy_on_native_errors(failure: str) -> None:
         import sys
         from array import array
         from led_protocols import E131Sender
-        from led_protocols.e131 import ChannelLayout, E131Destinations
+        from led_protocols._sender import Wire, _on_wire
         failure = sys.argv[1]
         events = []
-        sender = E131Sender._test_sender(ChannelLayout(3), E131Destinations.multicast(), source_name='test',
-                                       mode='capture')
+        with _on_wire(Wire(mode='capture')):
+            sender = E131Sender.multicast(1)
         native = sender._engine
-        def update(frame): sender._part.send(frame, 0.0)
+        def update(frame): sender._part.send(frame)
         def inspect(): return native.closed, native.committed_copy()
-        if failure == 'closed': native.close(False, 0.0)
+        if failure == 'closed': native.close(False)
         class Exporter:
             def __buffer__(self, flags):
                 events.append('export')
@@ -359,13 +414,13 @@ def test_buffer_release_reentrancy_on_native_errors(failure: str) -> None:
 
 def test_service_before_first_complete_frame_is_idle() -> None:
     sender = make_sender()
-    sender.service(0)
-    sender.service(100)
+    service_at(sender, 0)
+    service_at(sender, 100)
     assert sender._engine.captures() == []
     assert sender._engine.counters() == (0, 0, 0)
     sender.send(bytes([1, 2, 3]))
     assert [len(p) for p, _ in sender._engine.captures()] == [638, 638, 638, 49]
-    sender.service(100)
+    service_at(sender, 100)
     captures = sender._engine.captures()
     assert captures[4][1] == "239.255.250.214:5568"
 
@@ -375,12 +430,12 @@ def test_contended_native_calls_allow_python_progress(operation: str) -> None:
     sender = make_sender()
     engine = sender._engine
     frame = bytes([4, 5, 6])
-    sender._part.send(frame, 0.0)
+    sender._part.send(frame)
     before = engine.counters()
     calls = {
-        "send": lambda: sender._part.send(frame, 0.1),
-        "service": lambda: engine.service(1.0),
-        "close": lambda: engine.close(False, 1.0),
+        "send": lambda: sender._part.send(frame),
+        "service": lambda: service_at(sender, 1.0),
+        "close": lambda: engine.close(False),
     }
     try:
         assert_waits_without_the_gil(engine._test_hold_lock, calls[operation])
@@ -389,7 +444,7 @@ def test_contended_native_calls_allow_python_progress(operation: str) -> None:
         if operation != "close":
             assert [p[126] for p in engine.committed_copy()] == [4, 5, 6]
     finally:
-        sender.close(False)
+        sender.close()
 
 
 @pytest.mark.parametrize("destination", ["127.0.0.1", IPv4Address("127.0.0.1")])
@@ -399,10 +454,10 @@ def test_unicast_sends_every_universe_to_its_receiver(
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
         receiver.bind(("127.0.0.1", 0))
         receiver.settimeout(2)
-        sender = E131Sender.unicast(
-            ChannelLayout(3, universe_size=1),
+        sender = E131Sender(
             destination,
-            source_name="test",
+            1,
+            universe_size=1,
             sync_universe=63999,
             port=int(receiver.getsockname()[1]),
         )
@@ -412,17 +467,14 @@ def test_unicast_sends_every_universe_to_its_receiver(
         packets = [receiver.recv(2048) for _ in range(4)]
         assert [len(p) for p in packets] == [638, 638, 638, 49]
         assert [p[126] for p in packets[:3]] == [1, 2, 3]
-        sender.close(False)
+        sender.close()
 
 
 def test_multicast_sends_each_universe_to_its_derived_group() -> None:
-    sender = E131Sender._test_sender(
-        ChannelLayout(3, universe=255, universe_size=1),
-        E131Destinations.multicast(),
-        source_name="test",
-        sync_universe=63999,
-        mode="capture",
-        clock=lambda: 0.0,
+    sender = captured(
+        lambda: E131Sender.multicast(
+            1, universe=255, universe_size=1, sync_universe=63999
+        )
     )
     sender.send(bytes([1, 2, 3]))
     assert [d for _, d in sender._engine.captures()] == [
@@ -431,17 +483,14 @@ def test_multicast_sends_each_universe_to_its_derived_group() -> None:
         "239.255.1.1:5568",
         "239.255.249.255:5568",
     ]
-    sender.close(False)
+    sender.close()
 
 
 def test_unicast_capture_addresses_the_receiver_and_port() -> None:
-    sender = E131Sender._test_sender(
-        ChannelLayout(3, universe_size=1),
-        E131Destinations.unicast(IPv4Address("192.0.2.1"), port=6000),
-        source_name="test",
-        sync_universe=63999,
-        mode="capture",
-        clock=lambda: 0.0,
+    sender = captured(
+        lambda: E131Sender(
+            IPv4Address("192.0.2.1"), 1, universe_size=1, port=6000, sync_universe=63999
+        )
     )
     sender.send(bytes([1, 2, 3]))
     assert [d for _, d in sender._engine.captures()] == [
@@ -450,48 +499,37 @@ def test_unicast_capture_addresses_the_receiver_and_port() -> None:
         "192.0.2.1:6000",
         "192.0.2.1:6000",
     ]
-    sender.close(False)
+    sender.close()
 
 
 def test_multicast_sync_goes_to_its_sync_universes_group() -> None:
-    sender = E131Sender._test_sender(
-        ChannelLayout(1, universe_size=1),
-        E131Destinations.multicast(),
-        source_name="test",
-        mode="capture",
-        sync_universe=1000,
-        clock=lambda: 0.0,
+    sender = captured(
+        lambda: E131Sender.multicast(1, universe_size=3, sync_universe=1000)
     )
-    sender.send(bytes([1]))
+    sender.send(bytes([1, 2, 3]))
     assert [d for _, d in sender._engine.captures()] == [
         "239.255.0.1:5568",
         "239.255.3.232:5568",
     ]
-    sender.close(False)
+    sender.close()
 
 
 @pytest.mark.parametrize(
-    "destinations",
+    "make",
     [
-        E131Destinations.unicast("192.0.2.1"),
-        E131Destinations.broadcast("192.0.2.255"),
-        E131Destinations.multicast(),
+        partial(E131Sender, "192.0.2.1"),
+        partial(E131Sender, "192.0.2.255", broadcast=True),
+        E131Sender.multicast,
     ],
     ids=["unicast", "broadcast", "multicast"],
 )
 def test_without_a_sync_universe_there_is_no_sync(
-    destinations: E131Destinations,
+    make: Callable[..., E131Sender],
 ) -> None:
-    sender = E131Sender._test_sender(
-        ChannelLayout(3, universe_size=1),
-        destinations,
-        source_name="test",
-        mode="capture",
-        clock=lambda: 0.0,
-    )
-    sender.send(bytes([1, 2, 3]))
-    sender.service(1.0)  # discovery, and the frame again
-    sender.close()
+    sender = captured(lambda: make(1, universe_size=1))
+    send_at(sender, bytes([1, 2, 3]), 0.0)
+    service_at(sender, 1.0)  # discovery, and the frame again
+    sender.close(blackout=True)
     frames = [decode_packet(p) for p, _ in sender._engine.captures()]
     assert [f["kind"] for f in frames[:7]] == ["data"] * 3 + ["discovery"] + [
         "data"
@@ -499,56 +537,38 @@ def test_without_a_sync_universe_there_is_no_sync(
     assert "sync" not in [f["kind"] for f in frames]
     data = [p for p, _ in sender._engine.captures() if len(p) == 638]
     assert {p[109:111] for p in data} == {bytes(2)}
-    # Force_Synchronization, and the three times three packets that end the streams.
-    assert [p[112] for p in data] == [0x20] * 9 + [0x40] * 9
-
-
-def test_the_old_destination_keyword_is_gone() -> None:
-    old: dict[str, object] = {"destination": "multicast", "source_name": "test"}
-    with pytest.raises(TypeError, match="destination"):
-        E131Sender(ChannelLayout(3), **old)  # type: ignore[arg-type]
-
-
-def test_a_string_is_not_e131_destinations() -> None:
-    with pytest.raises(TypeError, match=r"E131Sender\.multicast\(\)"):
-        E131Sender(ChannelLayout(3), "multicast", source_name="test")  # type: ignore[arg-type]
+    # Force_Synchronization in the two pictures and the three dark ones, and then the three
+    # times three packets that end the streams.
+    assert [p[112] for p in data] == [0x20] * 15 + [0x40] * 9
 
 
 @pytest.mark.parametrize(
-    "receiver",
-    [(IPv4Address("239.255.0.1"), 5568), (IPv6Address("ff02::1"), 5568)],
-    ids=["IPv4", "IPv6"],
+    "host",
+    [
+        "multicast",
+        "239.255.0.1",
+        IPv4Address("239.255.0.1"),
+        IPv6Address("ff02::1"),
+    ],
 )
-def test_e131_destinations_refuse_a_group_however_built(
-    receiver: tuple[IPv4Address | IPv6Address, int],
-) -> None:
-    with pytest.raises(ValueError, match=r"E131Sender\.multicast\(\)"):
-        E131Destinations(receiver)
+def test_a_group_is_no_host(host: Host) -> None:
+    for make, name in (
+        (E131Sender, "E131Sender"),
+        (SharedE131Sender, "SharedE131Sender"),
+    ):
+        with pytest.raises(ValueError, match=rf" use {name}\.multicast\(\)$"):
+            make(host, *[10] * (make is E131Sender))
 
 
-def test_e131_destinations_refuse_ipv6() -> None:
-    with pytest.raises(ValueError, match="IPv6 destinations are not supported"):
-        E131Destinations.unicast(IPv6Address("::1"))
-
-
-def test_unicast_rejects_the_multicast_string() -> None:
-    with pytest.raises(ValueError, match=r"E131Sender\.multicast\(\)"):
-        E131Sender.unicast(ChannelLayout(3), "multicast", source_name="test")
-
-
-@pytest.mark.parametrize(
-    "destination",
-    ["239.255.0.1", IPv4Address("239.255.0.1"), IPv6Address("ff02::1")],
-    ids=["str", "IPv4Address", "IPv6Address"],
-)
-def test_unicast_rejects_a_multicast_group(
-    destination: str | IPv4Address | IPv6Address,
-) -> None:
-    with pytest.raises(ValueError, match=r"E131Sender\.multicast\(\)"):
-        E131Sender.unicast(ChannelLayout(3), destination, source_name="test")
+def test_repr_of_a_multicast_sender() -> None:
+    assert repr(E131Sender.multicast(10)) == "E131Sender.multicast(10 LEDs)"
+    shared = SharedE131Sender.multicast()
+    assert repr(shared) == "SharedE131Sender.multicast(0 lights)"
+    shared.add_universe(1)
+    assert repr(shared) == "SharedE131Sender.multicast(1 light)"
 
 
 @pytest.mark.parametrize("port", [0, 65536, True])
 def test_unicast_rejects_an_invalid_port(port: int) -> None:
     with pytest.raises((TypeError, ValueError)):
-        E131Sender.unicast(ChannelLayout(3), "127.0.0.1", source_name="test", port=port)
+        E131Sender("127.0.0.1", 1, port=port)

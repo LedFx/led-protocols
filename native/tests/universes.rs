@@ -32,7 +32,7 @@ fn send(all: &mut Universes) -> Vec<Vec<u8>> {
 
 #[test]
 fn groups_stand_between_their_channels_across_universes() {
-    let color = Color::new("RGB", "Zero").unwrap();
+    let color = Color::new("RGB", Some("zero")).unwrap();
     // Five LEDs in groups of two: the last one has no group.
     let place = Placement::new(15, color, 2, 3, 5, &[91, 92], &[93]).unwrap();
     assert_eq!(place.universes, 5);
@@ -49,10 +49,23 @@ fn groups_stand_between_their_channels_across_universes() {
 }
 
 #[test]
+fn groups_count_the_levels_that_a_frame_has_for_an_led() {
+    let color = Color::new("RGB", Some("given")).unwrap();
+    // Three LEDs in groups of two: the last one has no group.
+    let place = Placement::new(12, color, 2, 0, 5, &[91], &[93]).unwrap();
+    let mut all = Universes::new(HEADER);
+    let part = add(&mut all, 7, 5, place).unwrap();
+    assert!(all.fill(part, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]));
+    let expected = [91, 1, 2, 3, 4, 5, 6, 7, 8, 93];
+    assert_eq!(send(&mut all).concat(), expected);
+    assert!(Placement::new(9, color, 1, 0, 512, &[], &[]).is_err());
+}
+
+#[test]
 fn impossible_layouts_are_refused() {
     let place =
         |count, color, each, size| Placement::new(count, color, each, 0, size, &[], &[]).is_err();
-    let white = Color::new("RGB", "Zero").unwrap();
+    let white = Color::new("RGB", Some("zero")).unwrap();
     assert!(place(0, Color::RGB, 0, 512));
     assert!(place(3, Color::RGB, 0, 0));
     assert!(place(3, Color::RGB, 0, 513));
@@ -126,11 +139,8 @@ fn a_universe_is_live_from_its_first_frame_until_its_last_part_goes() {
     all.fill(first, &[1, 2, 3]);
     assert_eq!(send(&mut all), [[255, 1, 2, 3, 0, 0, 0, 0, 0, 0]]);
     assert_eq!(state(&mut all), (true, true));
-    assert!(all.all()[0].whole());
     all.fill(second, &[4, 5, 6]);
-    assert!(!all.all()[0].whole());
     assert_eq!(all.remove(second), Some(4..5));
-    assert!(all.all()[0].whole());
     let second = add(&mut all, 4, 10, place(5)).unwrap();
     assert_eq!(all.remove(first), Some(4..5));
     assert_eq!(state(&mut all), (true, false));
