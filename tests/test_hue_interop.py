@@ -52,7 +52,7 @@ def test_probe_answers_independent_cookie_challenge() -> None:
 def test_probe_wrong_identity_is_rejected(oracle: StrictOracle) -> None:
     result = run_probe("127.0.0.1", oracle.port, b"wrong", KEY, PAYLOAD, 300)
     assert result.returncode == 2
-    assert result.stderr.strip() in {"configuration", "dtls", "io", "timeout", "closed"}
+    assert result.stderr.strip() == "alert"
     oracle.expect_no_plaintext(timeout=0.2)
     assert not oracle.authenticated
 
