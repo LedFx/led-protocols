@@ -41,6 +41,7 @@ fn state(shape: Shape, leds: usize) -> State<Light> {
         },
         next_sequence: 0,
         channels: Channels::default(),
+        newest: Vec::new(),
         waiting: false,
         output: Output::new(Light::default(), "127.0.0.1:56700".parse().unwrap()),
         clock: Clock::new(None),

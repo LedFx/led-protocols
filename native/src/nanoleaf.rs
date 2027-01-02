@@ -51,6 +51,8 @@ fn banks(version: u8, ids: &[u16]) -> Result<Banks, &'static str> {
 
 struct State<T: DatagramTransport> {
     banks: Banks,
+    /// Whether staging has a picture that has not gone out.
+    unsent: bool,
     output: Output<T>,
 }
 impl<T: DatagramTransport> State<T> {
@@ -58,9 +60,24 @@ impl<T: DatagramTransport> State<T> {
         self.banks
             .prepare(kind)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        self.unsent = true;
+        self.transmit()
+    }
+
+    fn transmit(&mut self) -> io::Result<()> {
         self.output.send_frame(&self.banks.staging)?;
         self.banks.commit();
+        self.unsent = false;
         Ok(())
+    }
+
+    /// Send the newest picture if it has not gone out. The panels keep one without being
+    /// told again.
+    fn service(&mut self) -> io::Result<bool> {
+        if !self.unsent || self.output.closed {
+            return Ok(false);
+        }
+        self.transmit().and(Ok(true))
     }
 
     fn close(&mut self, blackout: bool) {
@@ -114,7 +131,11 @@ impl NanoleafEngine {
         let receiver = destination.receiver(override_destination)?;
         let output = Output::open(receiver, mode, backend, batch_size)?;
         Ok(Self {
-            inner: Mutex::new(State { banks, output }),
+            inner: Mutex::new(State {
+                banks,
+                unsent: false,
+                output,
+            }),
             channels: ids.len() * 3,
         })
     }
@@ -133,9 +154,9 @@ impl NanoleafEngine {
         output.check_open()?;
         py.detach(|| output.transport.connect()).map_err(os_error)
     }
-    /// The panels keep a picture without being told again.
     fn service(&self, py: Python<'_>) -> PyResult<bool> {
-        lock(py, &self.inner).and(Ok(false))
+        let state = &mut *lock(py, &self.inner)?;
+        pace::work(py, state, self.channels, |state| state.service()).map_err(send_error)
     }
     fn close(&self, py: Python<'_>, blackout: bool) -> PyResult<()> {
         let state = &mut *lock(py, &self.inner)?;
@@ -188,6 +209,7 @@ mod tests {
     #[test]
     fn rejected_datagram_does_not_commit_or_count_acceptance() {
         let mut state = State {
+            unsent: false,
             banks: banks(1, &[7]).unwrap(),
             output: Output::new(Refuse, "127.0.0.1:60222".parse().unwrap()),
         };

@@ -75,8 +75,8 @@ description only.
 A light leaves its real-time mode, and shows its own effect, "after some time without any UDP
 datagrams". The description doesn't say how long that is. `service_interval` is 1 second, which is
 our choice: call `service()` that often, and
-[a picture stays](../senders.md#a-picture-that-stands-still). After a `send` that failed part of the
-way `service()` sends that frame.
+[a picture stays](../senders.md#a-picture-that-stands-still). After a `send` that failed
+`service()` sends that frame at once.
 
 ## What your program does
 

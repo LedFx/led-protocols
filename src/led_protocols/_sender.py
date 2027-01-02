@@ -127,7 +127,10 @@ class Sender(ABC):
         self._engine.connect()
 
     def service(self) -> None:
-        """Keep the light awake: send the last frame again if that is due.
+        """Keep the light awake: send the newest frame again if that is due.
+
+        It is due service_interval after a frame went out, and at once if send() could
+        not send it.
 
         Or the newest one that send had to drop, as soon as the light can take it.
 
@@ -241,7 +244,7 @@ class _PacketSender(Sender):
 
 
 class _StatefulSender(Sender):
-    """UDP realtime and OSC: they know the last frame, and can leave out its repeat."""
+    """UDP realtime and OSC: they know the last frame and can leave out its repeat."""
 
     _engine: _native.StatefulEngine
     _protocol: ClassVar[Literal["realtime", "osc"]]
@@ -289,7 +292,7 @@ class _StatefulSender(Sender):
         """Send one frame. False if it was left out as unchanged. See Sender.send().
 
         Frames are compared by their original levels, also those of different dtypes.
-        After an error the same frame counts as new.
+        After an error every frame counts as new.
         """
         sent = self._engine.send_common(frame)
         if sent is None:

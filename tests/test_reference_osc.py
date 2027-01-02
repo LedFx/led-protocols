@@ -55,6 +55,16 @@ def test_service_mends_a_still_picture_whose_messages_got_lost(mode: Arguments) 
     assert server.leds == [led[:3] for led in shown(frame)]
 
 
+def test_the_usual_messages_need_no_arrays() -> None:
+    sender = captured(lambda: OSCSender("127.0.0.1", 2))
+    sender.send(bytes([0, 255, 0, 255, 0, 255]))
+    assert all(b",fff\0" in packet for packet in sent(sender))
+    server = OscServer(["/led/0", "/led/1"])
+    for packet in sent(sender):
+        server.receive(packet)
+    assert server.methods == {"/led/0": [0.0, 1.0, 0.0], "/led/1": [1.0, 0.0, 1.0]}
+
+
 @pytest.mark.parametrize("length", range(1, 10))
 def test_an_address_of_any_length(length: int) -> None:
     """Its zeros fill it to four bytes, at least one of them."""

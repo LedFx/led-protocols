@@ -159,6 +159,8 @@ struct State<T: DatagramTransport> {
     channels: Channels,
     output: Output<T>,
     clock: Clock,
+    /// Whether the packets have a picture that has not gone out, or only in part.
+    unsent: bool,
     /// When a whole picture last went out.
     last: Option<Instant>,
 }
@@ -168,6 +170,7 @@ impl<T: DatagramTransport> State<T> {
     fn send(&mut self) -> Result<(), SendError> {
         let pixels = self.channels.convert().map_err(SendError::Frame)?;
         self.datagrams.fill(pixels);
+        self.unsent = true;
         self.transmit().map_err(SendError::Transport)
     }
 
@@ -176,16 +179,17 @@ impl<T: DatagramTransport> State<T> {
         self.output
             .send_before(now + FRAME_TIMEOUT, &self.datagrams.packets)?;
         self.last = Some(self.clock.at(now));
+        self.unsent = false;
         Ok(())
     }
 
-    /// Send the picture in the packets again if that is due. False if not. After a send
-    /// that failed it is that frame, which the light may have in part.
+    /// Send the newest picture if that is due: at once if it has not gone out yet.
     fn service(&mut self) -> io::Result<bool> {
-        let Some(last) = self.last.filter(|_| !self.output.closed) else {
-            return Ok(false);
+        let repeat = || {
+            self.last
+                .is_some_and(|last| self.clock.at(Instant::now()) - last >= SERVICE_INTERVAL)
         };
-        if self.clock.at(Instant::now()) - last < SERVICE_INTERVAL {
+        if self.output.closed || !(self.unsent || repeat()) {
             return Ok(false);
         }
         self.transmit().and(Ok(true))
@@ -259,6 +263,7 @@ impl TwinklyEngine {
                 channels: Channels::default(),
                 output,
                 clock: Clock::new(clock.map(python_clock)),
+                unsent: false,
                 last: None,
             }),
         })

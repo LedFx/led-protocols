@@ -46,6 +46,7 @@ fn a_frame_that_goes_out_in_part_is_an_error() {
         channels: Channels::default(),
         output: Output::new(AcceptsOne, "127.0.0.1:7777".parse().unwrap()),
         clock: Clock::new(None),
+        unsent: false,
         last: None,
     };
     state.channels.test_bytes(vec![0; 903]);

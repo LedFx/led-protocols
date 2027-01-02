@@ -43,8 +43,8 @@ newest frame instead of a queue of old ones, and one that never answers gets two
 second. The dark picture of `close(blackout=True)` doesn't wait.
 
 If the last frame of your program is a dropped one, the light goes on showing an older one. Call
-`service()` then: it sends the newest dropped frame once the light has answered, or once its answer
-is a second late. It does nothing if none was dropped.
+`service()` then: it sends the newest frame once the light has answered, or once its answer is a
+second late. It does nothing if that frame went out already.
 
 A frame has 200 ms to go out. After that `send` raises [`OSError`](../errors.md).
 

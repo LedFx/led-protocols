@@ -33,7 +33,7 @@ Some lights need more, or something else:
 | --- | --- |
 | `send(frame)` | Sends a [frame](frames.md). Gives `True` if something went out, and `False` if the sender left the frame out, as unchanged or as too early. |
 | `connect(timeout=5.0)` | Opens the way to the light. `with` does it, and so does the first `send`, but [not for Hue and Yeelight](#lights-with-a-session). |
-| `service()` | Sends the last frame again if that is due, or the newest one that had to be dropped. See below. |
+| `service()` | Sends the newest frame again if that is due. See below. |
 | `service_interval` | How often to call `service()` at least, in seconds, or `None` if never. |
 | `close(blackout=False)` | Ends the sender for good. `with` does it. The light keeps what it shows. |
 | `connected`, `closed` | |
@@ -56,12 +56,11 @@ with DDPSender("192.0.2.10", 100) as light:
         light.service()
 ```
 
-It sends the last frame again if that is due, or the newest one that had to be dropped. LIFX and
-WiZ lights don't take every frame: `send` gives `False` for one that comes too soon. If that was
-your last frame, `service()` sends it as soon as the light can take it.
-
-Before the first frame and after `close()` it does nothing. It raises
-[the errors of `send`](errors.md).
+It sends the newest frame that you gave to `send`, and only if none went out for that long. If that
+frame could not go out, `service` tries again at once: because `send` raised an `OSError`, or because
+it gave `False` for a frame that came too soon, as LIFX, WiZ and Yeelight lights don't take every
+one. A frame that `send` refused with a `ValueError` doesn't count. Before the first frame and after
+`close()` `service` does nothing. It raises [the errors of `send`](errors.md).
 
 ## Lights with a session
 

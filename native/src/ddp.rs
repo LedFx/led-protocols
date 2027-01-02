@@ -55,6 +55,8 @@ struct State<T: DatagramTransport> {
     ddp: bool,
     sequence: u8,
     clock: Clock,
+    /// Whether staging has a picture that has not gone out.
+    unsent: bool,
     /// When a picture last went out.
     last: Option<Instant>,
     /// After how long without one `service` repeats it, if ever.
@@ -65,17 +67,16 @@ impl<T: DatagramTransport> State<T> {
         self.banks
             .prepare(kind)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-        self.transmit(false)?;
-        self.banks.commit();
-        Ok(())
+        self.unsent = true;
+        self.transmit()
     }
 
-    /// Send the next picture, or the last one again.
-    fn transmit(&mut self, again: bool) -> io::Result<()> {
-        let packets = if again {
-            &mut self.banks.committed
-        } else {
+    /// Send the newest picture, also if it went out already.
+    fn transmit(&mut self) -> io::Result<()> {
+        let packets = if self.unsent {
             &mut self.banks.staging
+        } else {
+            &mut self.banks.committed
         };
         if self.ddp {
             self.sequence = self.sequence % 15 + 1;
@@ -86,25 +87,31 @@ impl<T: DatagramTransport> State<T> {
         let now = Instant::now();
         self.output.send_before(now + FRAME_TIMEOUT, packets)?;
         self.last = Some(self.clock.at(now));
+        if self.unsent {
+            self.banks.commit();
+            self.unsent = false;
+        }
         Ok(())
     }
 
-    /// Send the last picture again if that is due. False if not.
+    /// Send the newest picture if that is due: at once if it has not gone out yet.
     fn service(&mut self) -> io::Result<bool> {
-        let (Some(last), Some(interval)) = (self.last, self.service_interval) else {
-            return Ok(false);
+        let repeat = match (self.last, self.service_interval) {
+            (Some(last), Some(interval)) => self.clock.at(Instant::now()) - last >= interval,
+            _ => false,
         };
-        if self.output.closed || self.clock.at(Instant::now()) - last < interval {
+        if self.output.closed || !(self.unsent || repeat) {
             return Ok(false);
         }
-        self.transmit(true).and(Ok(true))
+        self.transmit().and(Ok(true))
     }
 
     fn close(&mut self, blackout: bool) {
         if blackout && !self.output.closed {
             self.banks.darken();
+            self.unsent = true;
             // The light may be off already. Its counters have the error.
-            let _ = self.transmit(false);
+            let _ = self.transmit();
         }
         self.output.close();
     }
@@ -185,6 +192,7 @@ impl PacketEngine {
                 ddp: protocol == "ddp",
                 sequence: 1,
                 clock: Clock::new(clock.map(python_clock)),
+                unsent: false,
                 last: None,
                 service_interval,
             }),

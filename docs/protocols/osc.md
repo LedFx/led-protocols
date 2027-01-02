@@ -6,7 +6,7 @@ OSC, such as media servers and lighting software.
 ```python
 from led_protocols import OSCSender
 
-with OSCSender("192.0.2.10", 100, "/led/{address}", arguments="three") as lights:
+with OSCSender("192.0.2.10", 100) as lights:
     lights.send(bytes(300))  # red, green and blue for each of the 100 LEDs
 ```
 
@@ -18,14 +18,14 @@ It is used [like every sender](../senders.md).
 | `pixel_count` | | LEDs in a frame, 1 to 1,000,000. |
 | `path` | `"/led/{address}"` | The OSC address. `{address}` in it becomes the number of the message. |
 | `port` | 9000 | |
-| `arguments` | `"one"` | What a message carries, see below. |
+| `arguments` | `"three"` | What a message carries, see below. |
 | `first_address` | 0 | The number of the first message. |
 | `keepalive_interval` | 1.0 | See below. |
 
 | `arguments` | Messages in a frame | Arguments of each |
 | --- | --- | --- |
-| `"one"` | one for each LED | one array of red, green and blue |
 | `"three"` | one for each LED | red, green, blue |
+| `"one"` | one for each LED | one array of red, green and blue |
 | `"three_addresses"` | one for each channel, three for each LED | one level |
 | `"all"` | one | an array of red, green and blue for each LED |
 
@@ -47,7 +47,7 @@ If your program has no new frame, call [`service()`](../senders.md#a-picture-tha
 every `service_interval` seconds, which is `keepalive_interval`. It sends what an equal frame would
 send.
 
-The first frame is always sent. After a `send` that failed, the same frame counts as new.
+The first frame is always sent. After a `send` that failed, every frame counts as new.
 Frames are compared by their original values: 7.2 after 7.1 is a change, although both are sent
 as 7. Equal levels of different types are equal, and so are 0.0 and -0.0. Wider integers than
 `uint8`, and a `longdouble` frame that `float64` can't hold exactly, are compared by what they

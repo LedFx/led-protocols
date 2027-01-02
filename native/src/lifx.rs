@@ -11,6 +11,7 @@ use crate::{
 };
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::{
+    io,
     ops::Range,
     sync::Mutex,
     time::{Duration, Instant},
@@ -278,7 +279,8 @@ struct State<T: DatagramTransport> {
     in_flight: InFlight,
     next_sequence: u8,
     channels: Channels,
-    /// Whether `channels` has a frame that did not go out.
+    /// The newest frame, and whether it did not go out.
+    newest: Vec<u8>,
     waiting: bool,
     output: Output<T>,
     clock: Clock,
@@ -287,37 +289,40 @@ impl<T: DatagramTransport> State<T> {
     /// Send the snapshot in `channels`, or drop it and return false if the light
     /// is behind.
     fn send(&mut self, now: Instant) -> Result<bool, SendError> {
-        self.waiting = false;
         let pixels = self.channels.convert().map_err(SendError::Frame)?;
+        self.newest.clear();
+        self.newest.extend_from_slice(pixels);
         self.waiting = true;
+        self.send_newest(now).map_err(SendError::Transport)
+    }
+
+    fn send_newest(&mut self, now: Instant) -> io::Result<bool> {
         self.output
             .transport
             .receive(&mut |datagram| self.in_flight.take_answer(datagram))
-            .inspect_err(|_| self.in_flight.frames.clear())
-            .map_err(SendError::Transport)?;
+            .inspect_err(|_| self.in_flight.frames.clear())?;
         if self.in_flight.is_full(now) {
             return Ok(false);
         }
-        self.packets.fill(pixels);
+        self.packets.fill(&self.newest);
         let acknowledged = self.packets.number(&mut self.next_sequence);
         self.output
             .send_frame(&self.packets.bytes)
             // A light that is gone answers no more: the first frame after it is
             // back must not wait for those before.
-            .inspect_err(|_| self.in_flight.frames.clear())
-            .map_err(SendError::Transport)?;
+            .inspect_err(|_| self.in_flight.frames.clear())?;
         self.in_flight.add(acknowledged, now);
         self.waiting = false;
         Ok(true)
     }
 
-    /// Send the newest frame if the light was behind and is no more. It keeps a picture
-    /// without being told again.
-    fn service(&mut self, now: Instant) -> Result<bool, SendError> {
+    /// Send the newest frame if it did not go out, because the light was behind or gone. It
+    /// keeps a picture without being told again.
+    fn service(&mut self, now: Instant) -> io::Result<bool> {
         if !self.waiting || self.output.closed {
             return Ok(false);
         }
-        self.send(now)
+        self.send_newest(now)
     }
 
     /// The dark picture goes out also to a light that is behind.
@@ -395,6 +400,7 @@ impl LifxEngine {
                 },
                 next_sequence: 0,
                 channels: Channels::default(),
+                newest: Vec::new(),
                 waiting: false,
                 output,
                 clock: Clock::new(clock.map(python_clock)),
@@ -420,9 +426,10 @@ impl LifxEngine {
     }
     fn service(&self, py: Python<'_>) -> PyResult<bool> {
         let state = &mut *lock(py, &self.inner)?;
-        Ok(pace::work(py, state, self.channels, |state| {
+        pace::work(py, state, self.channels, |state| {
             state.service(state.clock.at(Instant::now()))
-        })?)
+        })
+        .map_err(os_error)
     }
     fn close(&self, py: Python<'_>, blackout: bool) -> PyResult<()> {
         let state = &mut *lock(py, &self.inner)?;

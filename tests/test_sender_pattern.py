@@ -103,24 +103,24 @@ def gone(name: str, clock: Clock) -> Iterator[Sender]:
     sender.close()
 
 
-def pictures(sender: Sender) -> list[bytes]:
-    """The levels in each datagram: here they fit in one."""
+def levels(sender: Sender, packet: bytes) -> bytes:
+    """The levels in a datagram: here they fit in one."""
     if isinstance(sender, OSCSender):
         floats = struct.Struct(f">{len(DARK)}f")
-        return [
-            bytes(round(level * 255) for level in floats.unpack(packet[-floats.size :]))
-            for packet in sent(sender)
-        ]
+        return bytes(
+            round(level * 255) for level in floats.unpack(packet[-floats.size :])
+        )
     make = LIGHTS.get(type(sender).__name__)
     if make is None:
-        return [packet[-len(DARK) :] for packet in sent(sender)]
-    shown = []
-    for packet in sent(sender):
-        light = make()
-        light.receive(packet)
-        assert not light.refused
-        shown.append(bytes(itertools.chain(*light.leds)))
-    return shown
+        return packet[-len(DARK) :]
+    light = make()
+    light.receive(packet)
+    assert not light.refused
+    return bytes(itertools.chain(*light.leds))
+
+
+def pictures(sender: Sender) -> list[bytes]:
+    return [levels(sender, packet) for packet in sent(sender)]
 
 
 def test_a_block_connects_and_closes(light: Sender) -> None:
@@ -171,7 +171,7 @@ def test_service_before_the_first_frame_sends_nothing(
     assert sent(light) == []
 
 
-def test_service_repeats_the_last_picture_when_it_is_due(
+def test_service_repeats_the_newest_picture_when_it_is_due(
     name: str, light: Sender, clock: Clock
 ) -> None:
     light.send(FRAME[::-1])
@@ -235,6 +235,36 @@ def test_a_refused_frame_is_not_what_service_repeats(
     clock.now += 1000
     light.service()
     assert set(pictures(light)) == {FRAME}
+
+
+def test_service_sends_the_newest_frame_also_if_it_failed(
+    name: str, clock: Clock
+) -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
+        receiver.bind(("127.0.0.1", 0))
+        address = receiver.getsockname()
+        with _on_wire(Wire(receiver=f"127.0.0.1:{address[1]}", clock=clock)):
+            sender = SENDERS[name](HOST)
+        sender.send(FRAME)
+    newest = FRAME
+    with pytest.raises(ConnectionRefusedError):
+        for level in range(100):
+            time.sleep(0.01)
+            clock.now += 1.01  # Some lights don't take the next one sooner.
+            newest = bytes([level]) + FRAME[1:]
+            sender.send(newest)
+    with pytest.raises(ValueError, match="NaN"):
+        sender.send(np.full((LEDS, 3), np.nan))
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
+        receiver.bind(address)
+        receiver.settimeout(SECONDS)
+        for _ in range(3):
+            sender.service()  # It is due at once, and then no more.
+        assert levels(sender, receiver.recv(65535)) == newest
+        receiver.setblocking(False)
+        with pytest.raises(BlockingIOError):
+            receiver.recv(65535)
+    sender.close()
 
 
 def test_only_a_blackout_sends_a_dark_picture(name: str) -> None:

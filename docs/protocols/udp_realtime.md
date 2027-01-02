@@ -66,7 +66,7 @@ If your program has no new frame, call [`service()`](../senders.md#a-picture-tha
 every `service_interval` seconds, which is `keepalive_interval`. It sends what an equal frame would
 send.
 
-The first frame is always sent. After a `send` that failed, the same frame counts as new.
+The first frame is always sent. After a `send` that failed, every frame counts as new.
 Frames are compared by their original values, before they become bytes, and `WARLS` finds
 the changed LEDs in the same way. Equal numbers of different types are equal, and so are 0.0
 and -0.0.
