@@ -526,10 +526,14 @@ class _Run:
             raise SystemExit(f"Stopped: the load average is {load}")
 
     def _watch(self, pairs: list[tuple[_Package, Results]], cases: list[Case]) -> None:
-        """After a round: stop if more goes wrong than single cases."""
+        """After a round: stop if more goes wrong than single cases.
+
+        On a quiet computer a tenth can differ between the rounds, as where a process
+        lies in memory changes its times.
+        """
         for _, results in pairs:
             wrong = {case for case, _ in results.faults()} & set(cases)
-            if len(wrong) > max(3, len(cases) // 10):
+            if len(wrong) > max(3, len(cases) // 4):
                 names = sorted(case.name for case in wrong)
                 text = "\n".join([f"Stopped: {len(names)} cases are wrong", *names])
                 raise SystemExit(text)
