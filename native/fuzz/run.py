@@ -257,6 +257,12 @@ def tests(
     flags = ["-Cinstrument-coverage"] if output else []
     if sanitizer == "address":
         flags.append("-Zsanitizer=address")
+        if of == "library" and target == "aarch64-unknown-linux-gnu":
+            # The library leaves Python's functions open, as Python has them when it loads it.
+            # The tests call none. But with a sanitizer GNU's linker, which Rust uses there,
+            # wants them all the same.
+            version = sysconfig.get_config_var("LDVERSION")
+            flags.append(f"-Clink-arg=-lpython{version}")
     os.environ["RUSTFLAGS"] = " ".join(flags)
     if under:
         # Cargo starts each test with it: an emulator of another processor.
