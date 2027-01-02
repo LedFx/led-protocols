@@ -57,7 +57,7 @@ stops if one fails:
 - With `--like FOLDER`: no sender but ours differs from those earlier results by more than 1.5
   times, or what `--within` says.
 
-Later it stops when more than a quarter of the cases go wrong after a round, and with `--stop-above 7`
+Later it stops when more than a tenth of the cases go wrong after a round, and with `--stop-above 7`
 when the load average is higher, as somebody else uses the computer then. What was measured until
 then stays in the folder. Measure the missing parts with `--into`, `--only` and `--part`.
 
@@ -65,8 +65,7 @@ then stays in the folder. Measure the missing parts with `--into`, `--only` and 
 
 The tables leave a case out, and say why, when its sender reported an error or connected again, when
 packets were lost without `netem`, or when its rounds differ by more than 5 %. Measure such a case
-again with `--into`, once and with `--processes 9`: where a process lies in memory changes its
-times, and more of them even that out.
+again with `--into`.
 
 ## What it needs
 
