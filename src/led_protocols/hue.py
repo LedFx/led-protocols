@@ -26,7 +26,7 @@ class HueSender(Sender):
 
     send_timeout and close_timeout are in seconds. Call connect() again after a send() or
     service() that raised an OSError: the sender keeps the key in memory until close(),
-    which overwrites it.
+    which overwrites the sender's own copies. docs/protocols/hue.md says what can stay.
     """
 
     _engine: _native.HueEngine
