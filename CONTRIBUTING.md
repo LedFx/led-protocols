@@ -151,9 +151,10 @@ installed and its extension loaded, and the one for Debian's Python 3.13 runs th
 and the suite too, without the Hue oracle.
 
 Repaired wheels are audited with `auditwheel show`, `delocate-listdeps` or
-`dumpbin /DEPENDENTS`. OpenSSL, mbedTLS, AWS-LC or the test oracle in one blocks the release. DTLS
-comes from the locked `rtc` crates with `ring` only. The audit's artifact has the commit and the
-SHA-256 of each wheel.
+`dumpbin /DEPENDENTS`. A wheel may have nothing at its top level but `led_protocols` and its
+`.dist-info`, since others share the folder it is installed into. OpenSSL, mbedTLS, AWS-LC or the
+test oracle in one blocks the release. DTLS comes from the locked `rtc` crates with `ring` only.
+The audit's artifact has the commit and the SHA-256 of each wheel.
 
 The source distribution has the Rust sources, the locked dependencies, the build hook, the
 documentation, the tests with their fixtures, and the CI scripts. It leaves out the simulated

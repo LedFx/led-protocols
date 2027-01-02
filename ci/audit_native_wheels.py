@@ -18,6 +18,9 @@ FORBIDDEN = re.compile(
     re.IGNORECASE,
 )
 LIBRARY = re.compile(r"\.(?:so|pyd|dll|dylib)(?:\.|$)", re.IGNORECASE)
+# An install unpacks the wheel into a folder that others share, so only these two are
+# allowed at its top level.
+TOP_LEVEL = re.compile(r"led_protocols(-[\w.]+\.dist-info)?/")
 
 
 def platform_tool() -> str:
@@ -71,6 +74,9 @@ def audit(wheel: Path) -> dict[str, str]:
             raise RuntimeError(
                 f"wheel must contain one native extension and no library: {native}"
             )
+        strays = [member for member in members if not TOP_LEVEL.match(member)]
+        if strays:
+            raise RuntimeError(f"files that don't belong in the wheel: {strays}")
         licenses = [
             archive.read(member)
             for member in members
