@@ -149,7 +149,7 @@ def test_a_universe_counts_its_packets_from_1_to_255() -> None:
     for universe in (254, 255, 256):
         numbers = [number for address, number, _ in receipts if address == universe]
         # 0 would say that the packet has no number.
-        assert numbers == [*range(1, 256), 1, 2, 3]
+        assert numbers == [*range(1, 256), 1, 2, 3, 4, 5]
 
 
 def test_an_art_sync_follows_every_frame_and_the_blackout() -> None:
@@ -161,10 +161,10 @@ def test_an_art_sync_follows_every_frame_and_the_blackout() -> None:
     assert {to for _, to in s._engine.captures()} == {"127.0.0.1:6454"}
     # ID, OpSync 0x5200 with the low byte first, version 14, Aux1 and Aux2.
     sync = b"Art-Net\0" + bytes([0x00, 0x52, 0, 14, 0, 0])
-    assert packets[3::4] == [sync] * 3
+    assert packets[3::4] == [sync] * 5
     levels = [decode(p)[2][0] for i, p in enumerate(packets) if i % 4 != 3]
-    assert levels == [5, 5, 5, 6, 6, 6, 0, 0, 0]
-    assert s._engine.counters() == (12, sum(map(len, packets)), 0)
+    assert levels == [5, 5, 5, 6, 6, 6, *[0] * 9]
+    assert s._engine.counters() == (20, sum(map(len, packets)), 0)
 
 
 @pytest.mark.parametrize("sync", [False, True])
@@ -183,12 +183,15 @@ def test_every_configured_universe_gets_a_blackout() -> None:
     s.send(np.ones((86, 3), dtype=np.uint8))
     s.close(blackout=True)
     receipts = [decode(p) for p, _ in s._engine.captures()]
-    assert len(receipts) == 516
+    # Three times, as a packet can get lost.
+    assert len(receipts) == 258 * 4
     assert all(x[2] == b"\0\0" for x in receipts[258:])
+    for dark in (receipts[258 * i : 258 * (i + 1)] for i in (1, 2, 3)):
+        assert [x[0] for x in dark] == [x[0] for x in receipts[:258]]
     s.close()
     with pytest.raises(RuntimeError, match="closed"):
         s.send(np.ones((86, 3), dtype=np.uint8))
-    assert len(s._engine.captures()) == 516
+    assert len(s._engine.captures()) == 258 * 4
 
 
 @pytest.mark.parametrize("operation", ["send", "close"])
@@ -373,9 +376,9 @@ def test_concurrent_send_close_orders_blackout_after_any_accepted_frame() -> Non
         closing.result(timeout=SECONDS)
     assert s.closed and not gate.timed_out
     payloads = [decode(p)[2] for p, _ in s._engine.captures()]
-    assert len(payloads) in (6, 12)
-    assert payloads[-6:] == [b"\0\0"] * 6
-    if len(payloads) == 12:
+    assert len(payloads) in (18, 24)
+    assert payloads[-18:] == [b"\0\0"] * 18
+    if len(payloads) == 24:
         assert b"".join(payloads[:6]) == b"x" + bytes([7]) * 9 + b"y\0"
 
 

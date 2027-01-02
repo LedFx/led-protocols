@@ -300,6 +300,7 @@ fn expired_connect_has_no_io() {
         "127.0.0.1:3100".parse().unwrap(),
         &Cancellation::new(),
         Instant::now(),
+        &mut || Ok(()),
     );
     assert!(matches!(result, Err(HueError::Timeout)));
     let state = observed.lock().unwrap();
@@ -323,6 +324,7 @@ fn deadline_is_not_renewed_by_noise() {
                 "127.0.0.1:3100".parse().unwrap(),
                 &Cancellation::new(),
                 start + Duration::from_millis(30),
+                &mut || Ok(()),
             ))
             .unwrap();
     });
@@ -350,6 +352,7 @@ fn close_wakes_injected_handshake_wait() {
                 "127.0.0.1:3100".parse().unwrap(),
                 &worker_cancel,
                 Instant::now() + Duration::from_secs(5),
+                &mut || Ok(()),
             ))
             .unwrap();
     });
@@ -462,6 +465,7 @@ fn close_wakes_handshake_wait() {
                 &config,
                 &worker_cancel,
                 Instant::now() + Duration::from_secs(5),
+                &mut || Ok(()),
             ))
             .unwrap();
     });
@@ -576,6 +580,7 @@ fn continuous_noise_does_not_hide_cancellation() {
                 "127.0.0.1:3100".parse().unwrap(),
                 &worker_cancel,
                 Instant::now() + Duration::from_secs(5),
+                &mut || Ok(()),
             ))
             .unwrap();
     });

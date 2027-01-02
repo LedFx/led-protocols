@@ -80,10 +80,12 @@ lights.close()
 | `led_protocols.udp_realtime` in 0.12 | 0.13 |
 | --- | --- |
 | `UDPRealtimeSender(destination=..., pixel_count=...)` | `UDPRealtimeSender(host, pixel_count)` |
+| more than 500 LEDs for HyperHDR went out as `DNRGB` | `ValueError`: HyperHDR doesn't read that |
+| packets with only the LEDs that changed, as long as the picture changed | with `WARLS` and `adaptive_smallest`, once in `keepalive_interval` a packet has every LED |
 | `packet_type` and `timeout` had to be given | `"DNRGB"` and 2 if they are not |
 | `minimise_traffic=`, had to be given | `skip_unchanged=`, `True` if it is not given |
 | `rgb_order=`, `white_mode=` | `color_order=`, `white_mode=` as in the table for DDP |
-| for HyperHDR an equal frame went out again after half of `timeout` | after 1.5 seconds at most, as HyperHDR waits only 3. `keepalive_interval=` sets another time |
+| an equal frame went out again after half of `timeout` | after a third, so that one packet may get lost, and for HyperHDR after 0.83 seconds at most, as it waits only 3 and WLED, which takes these packets too, 2.5. `keepalive_interval=` sets another time |
 | `send(frame, now)`, gave nothing | `send(frame)`: the sender has a clock of its own. `False` if it left the frame out |
 | `UDPRealtimeSender.channel_count` | `pixel_count`, LEDs |
 | `SocketDestination` | `led_protocols.Host`, for an address |
@@ -149,7 +151,8 @@ assert sacn.channel_positions == range(521, 821)
 | `close()` | `close(blackout=True)` |
 | `close(False)` | `close()` |
 | `send` gave nothing | it gives `True` |
-| a service of your own | `service()`, once a second |
+| a service of your own | `service()`, every `service_interval` seconds |
+| one dark picture for a light that is removed, and for `close()` | three, as [one can get lost](shared_universes.md) |
 | `SocketDestination` | `led_protocols.Host`, for an address |
 
 | `led_protocols.e131` in 0.12 | 0.13 |
@@ -232,7 +235,7 @@ for light, channels in ((panels, 3), (string, 4), (strip, 3)):
 | `source_pixels=tuple(range(...))` | leave it out |
 | `send` gave nothing | it gives `True` |
 
-`service()` is new for LIFX and Twinkly. Call it once a second
+`service()` is new for LIFX and Twinkly. Call it every `service_interval` seconds
 [if your program has no new frame](senders.md#a-picture-that-stands-still).
 
 LIFX gets hue and saturation rounded to the nearest number, where they were rounded down. The hue

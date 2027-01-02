@@ -76,6 +76,19 @@ def digest(packets: list[tuple[bytes, str]], *, numbered: bool = True) -> str:
     return result.hexdigest()
 
 
+def dark_once(packets: list[tuple[bytes, str]], start: int) -> list[tuple[bytes, str]]:
+    """The dark picture goes out three times since 0.13.0. Leave out the second and the
+    third of those from `start` on, also in the numbers of what follows."""
+    closing = packets[start:]
+    ends = [(p, d) for p, d in closing if len(p) == 638 and p[112] & 0x40]
+    size, rest = divmod(len(closing) - len(ends), 3)
+    assert size and not rest
+    return [
+        *packets[: start + size],
+        *((p[:111] + bytes([(p[111] - 2) % 256]) + p[112:], d) for p, d in ends),
+    ]
+
+
 def art_net() -> Iterator[tuple[str, str]]:
     layouts = [
         # pixels, universe, packet size, even, first channel, LEDs each, before, after
@@ -118,10 +131,12 @@ def art_net() -> Iterator[tuple[str, str]]:
         )
         for frame in frames(pixels, dtype):
             sender.send(frame)
+        start = len(sender._engine.captures())
         sender.close(blackout=True)
+        packets = dark_once(sender._engine.captures(), start)
         yield (
             f"art-net layout {number} {order} {white} {dtype}",
-            digest(sender._engine.captures(), numbered=False),
+            digest(packets, numbered=False),
         )
 
 
@@ -154,6 +169,7 @@ def udp_realtime() -> Iterator[tuple[str, str]]:
                 pixels,
                 packet_type=packet_type,
                 skip_unchanged=skip_unchanged,
+                keepalive_interval=1.0,
             )
         for number, frame in enumerate([*frames(pixels, dtype), bytes(pixels * 3)]):
             clock.now = number * 0.7
@@ -208,8 +224,10 @@ def e131() -> Iterator[tuple[str, str]]:
             send_at(sender, frame, 0.0)
         service_at(sender, 0.5)
         service_at(sender, 1.5)
+        start = len(sender._engine.captures())
         sender.close(blackout=True)
-        packets = [(announced_as_then(p), d) for p, d in sender._engine.captures()]
+        captures = dark_once(sender._engine.captures(), start)
+        packets = [(announced_as_then(p), d) for p, d in captures]
         yield f"e1.31 {name} {layout} {dtype}", digest(packets)
     # Channels need not be whole LEDs.
     source = captured(
