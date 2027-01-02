@@ -1,15 +1,17 @@
 #![allow(dead_code)]
 #[path = "../../src/hue/config.rs"]
 mod config;
+#[path = "../../src/deadline.rs"]
+mod deadline;
 #[path = "../../src/hue/io.rs"]
 mod io;
 #[path = "../../src/hue/session.rs"]
 mod session;
 
 use config::{Cancellation, HueConfig, HueError};
+use deadline::Deadline;
 use io::Client;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn unhex(input: &str) -> Result<Vec<u8>, HueError> {
@@ -52,20 +54,13 @@ fn run() -> Result<(), HueError> {
             .parse()
             .map_err(|_| HueError::Configuration("invalid probe argument"))?,
     );
-    let config = HueConfig::new(
-        SocketAddr::new(ip, port),
-        identity,
-        key,
-        budget,
-        budget,
-        budget,
-    )?;
-    let cancel = Arc::new(Cancellation::new());
+    let config = HueConfig::new(SocketAddr::new(ip, port), identity, key)?;
+    let cancel = Cancellation::new();
     let deadline = Instant::now()
         .checked_add(budget)
         .ok_or(HueError::Configuration("invalid probe argument"))?;
-    let mut client = Client::connect(config, cancel.clone(), deadline)?;
-    client.send(&payload, deadline, &cancel)
+    let mut client = Client::connect(&config, &cancel, deadline)?;
+    client.send(&payload, &mut Deadline::at(deadline), &cancel)
 }
 
 fn main() {

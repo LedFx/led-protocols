@@ -3,6 +3,8 @@
 //! operating system and can refuse it. Nothing here needs Python.
 #![allow(dead_code)] // the library has more callers
 
+#[path = "../../../src/deadline.rs"]
+mod deadline;
 #[cfg(test)]
 #[allow(unused_imports)] // a macro for the library's other files
 #[path = "../../../src/output.rs"]
@@ -12,6 +14,7 @@ mod recording;
 #[path = "../../../bench/receiver/socket.rs"]
 mod socket;
 #[cfg(not(miri))]
+#[allow(unused_imports)] // the time of a frame, for the library
 #[path = "../../../src/transport.rs"]
 mod transport;
 /// See `build.rs`.

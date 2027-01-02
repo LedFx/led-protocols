@@ -86,14 +86,10 @@ static BRIDGE: LazyLock<Arc<HandshakeConfig>> = LazyLock::new(|| {
 
 pub fn run(steps: &[Step]) {
     let local: SocketAddr = "127.0.0.1:3100".parse().unwrap();
-    let second = Duration::from_secs(1);
     let config = HueConfig::new(
         "127.0.0.1:2100".parse().unwrap(),
         b"id".to_vec(),
         vec![42; 16],
-        second,
-        second,
-        second,
     )
     .unwrap();
     let server = Some(Arc::clone(&BRIDGE));

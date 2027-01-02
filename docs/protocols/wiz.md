@@ -13,9 +13,8 @@ One color for the whole lamp:
 ```python
 from led_protocols import WizSender
 
-lamp = WizSender(destination="192.0.2.10")
-lamp.send(bytes([255, 100, 0]))  # one pixel: the color of the whole lamp
-lamp.close()
+with WizSender("192.0.2.10") as lamp:
+    lamp.send(bytes([255, 100, 0]))  # one pixel: the color of the whole lamp
 ```
 
 A strip or lamp with segments shows up to 12 runs of color. `run_widths` has how many
@@ -28,14 +27,16 @@ segments = 18
 runs = min(12, segments)
 widths = tuple((i + 1) * segments // runs - i * segments // runs for i in range(runs))
 
-strip = WizSender(destination="192.0.2.11", run_widths=widths)
-strip.send(bytes(runs * 3))
-strip.close()
+with WizSender("192.0.2.11", run_widths=widths) as strip:
+    strip.send(bytes(runs * 3))
 ```
+
+It is used [like every sender](../senders.md), but takes no number of LEDs: that is 1, or the
+number of runs.
 
 | Argument | Default | |
 | --- | --- | --- |
-| `destination` | | The lamp: a host name, an IPv4 address or an `IPv4Address`. |
+| `host` | | The lamp: a host name, an IPv4 address or an `IPv4Address`. |
 | `port` | 38899 | |
 | `run_widths` | `None` | A tuple of 1 to 12 widths, each 1 to 255, or `None` for one color. Segments after the last run stay dark. |
 | `scene_id` | 258 | The custom mode that [runs](#before-the-first-frame) are sent as, 256 to 65535. |
@@ -65,9 +66,11 @@ falls behind or stops answering, set `frames_per_second` to 10.
 `send` returns whether something went out. A frame that comes too soon is dropped. A frame
 that shows the same as the last one goes out once a second, because messages get lost and
 the sender doesn't wait for the lamp's answer. So keep calling `send`, also for a picture that
-stands still.
+stands still, or call `service()` every second, which is `service_interval`. It sends the last frame
+again after 0.8 seconds already, so that a call that comes a little early is not in vain, or, once the pace allows it, the newest one that came too soon.
 
-WiZ publishes no description of this protocol. Everything here comes from people who
+WiZ publishes no description of this protocol: its [reference for
+programs](https://docs.pro.wizconnected.com/) is for the cloud only. Everything here comes from people who
 looked at their own lamps. What was seen on which lamp, and what is only reported, is in
 [the simulated lamp's list](../../tests/reference/wiz/SOURCE.md).
 
@@ -97,8 +100,11 @@ that flashes between black and a color then switches the lamp each time. Nobody 
 measured what that does over months.
 
 Runs of segments need neither: brightness 0 makes a run dark while the lamp stays on
-([seen on a floor light, firmware 1.38.0][segments]). The sender never switches such a lamp
-off.
+([seen on a floor light, firmware 1.38.0][segments]). A frame never switches such a lamp off.
+
+`close(blackout=True)` switches every lamp off, also without `off_for_black`: nothing else is sure to
+be dark. Leave it out for firmware 1.39.1. The first frame of the next sender switches the lamp on
+again.
 
 ## Before the first frame
 
@@ -149,7 +155,7 @@ There are two ways out, both in the WiZ app:
 from led_protocols import WizSender
 
 key = bytes.fromhex("00" * 16)  # in place of the zeros, your home's udp_signing_key
-lamp = WizSender(destination="192.0.2.10", key=key)
+lamp = WizSender("192.0.2.10", key=key)
 lamp.send(bytes([255, 100, 0]))
 lamp.close()
 ```
@@ -182,8 +188,21 @@ A color, and the same one signed:
   another time in `trans`; the sender doesn't use it, as nobody knows what other firmware does
   with it.
 
+## Sources
+
+Nothing here is from WiZ. Its [WiZ Pro API reference](https://docs.pro.wizconnected.com/), as it was on
+2 January 2027, has nothing about commands on the local network.
+
+- [pywizlight][pywizlight]: the commands, their answers, and the lamps it simulates.
+- [setPilot][setpilot], [OpenRGB][openrgb] and [openHAB][openhab]: what a lamp refuses, and how many
+  commands it stands.
+- Owners' measurements: [segments][segments], [a strip][strip], [video][film], [sleep][sleep],
+  [the hang][hang], [the key][key] and [signing][signing].
+
+Which lamp each one saw is in [the simulated lamp's list](../../tests/reference/wiz/SOURCE.md).
+
 [setpilot]: https://github.com/Aaron-Rumpler/setPilot/blob/060d137084c568bb41037691ac10b464ed7eeac3/docs/UDP-API.md
-[openrgb]: https://gitlab.com/CalcProgrammer1/OpenRGB/-/blob/master/Controllers/PhilipsWizController/PhilipsWizController.cpp
+[openrgb]: https://gitlab.com/CalcProgrammer1/OpenRGB/-/blob/a162efbd79b7cf56871ff06a8508844921ed0bf5/Controllers/PhilipsWizController/PhilipsWizController.cpp
 [hang]: https://github.com/sbidy/pywizlight/issues/222
 [segments]: https://github.com/sbidy/pywizlight/pull/220
 [strip]: https://github.com/TechAntohere/WizScreenSyncController/tree/4af3d96b680a9bb22871e62ad10cf25fe5112c83

@@ -17,28 +17,25 @@ network can't control the lamp without it
 ([Home Assistant](https://www.home-assistant.io/integrations/yeelight/) asks for the same).
 
 ```python
-import time
-
 from led_protocols import YeelightSender
 
-sender = YeelightSender(
-    destination="192.0.2.10",
-    method="set_scene",  # or "bg_set_scene" or "bg_set_rgb"
-)
-sender.open_session()
-time.sleep(0.5)  # the answer takes a moment
-if sender.has_session():
-    sender.send(bytes([255, 128, 0]))  # one pixel
-else:
-    print("No answer yet: ask again, or look whether LAN Control is on.")
-sender.close()
+lamp = YeelightSender("192.0.2.10", method="set_scene")  # or bg_set_scene or bg_set_rgb
+try:
+    lamp.connect(timeout=0.5)
+    lamp.send(bytes([255, 128, 0]))  # one pixel
+except TimeoutError:
+    print("No answer. Is LAN Control on?")
+lamp.close()
 ```
+
+It is used [like every sender](../senders.md), but has one LED, and
+[it has a session](../senders.md#lights-with-a-session).
 
 | Argument | Default | |
 | --- | --- | --- |
-| `destination` | | The lamp: a host name, an IPv4 address or an `IPv4Address`. |
-| `port` | 55444 | |
+| `host` | | The lamp: a host name, an IPv4 address or an `IPv4Address`. |
 | `method` | | The lamp's command for a color. |
+| `port` | 55444 | |
 
 A lamp has one color, or one at its back. Take the first `method` that it lists as supported:
 
@@ -60,16 +57,20 @@ percent. The light is right to 2 levels of 255.
 No brightness is black, since the least is 1. Black switches the light off, and the next color
 switches it on. The maker's own client has the same command for it. One model says yes to
 "off" but ignores it for a second after a color, so a light that is on goes to 1 percent
-first, and "off" is sent again 1.25 seconds later.
+first, and "off" is sent again 1.2 seconds later.
+
+`close(blackout=True)` does the same, but can't send "off" again. Such a model may stay at 1
+percent if it got a color less than a second before.
 
 ## Pace
 
-`send` keeps to 20 messages a second on average. It returns `False` when no color goes out: there
-is no session, the lamp had a message less than 50 ms before, or it has this color already. Send the next frame as
-usual. The lamp answers no frame, so a color that stays is sent again every 1.25 seconds.
+`send` keeps to 20 messages a second on average. After a pause two may go out at once, so that a
+program that is late once catches up. It returns `False` when no color goes out: there is no session,
+it would be more than 20 a second, or the lamp has this color already. Send the next frame as usual. The lamp answers no frame, so a color that stays is sent again every 1.2 seconds.
 
-Keep calling `send`, also while nothing changes: it sends the keep-alive every 10 seconds and
-reads the answers.
+If your program has no new frame, call `service()` every 1.5 seconds, which is `service_interval`, or more often. It
+sends the newest frame, also one that came too soon, and again if that is due. Both `send` and
+`service()` send the keep-alive every 10 seconds and read the answers.
 
 ## Finding a lamp
 
@@ -95,15 +96,36 @@ Lamps also announce themselves to the same address and port, with `NOTIFY` inste
 
 ## The session
 
-`open_session` asks the lamp for a session and doesn't wait. `has_session` reads the answers and
-tells when it is there. The question or the answer can get lost, so ask again, but not
-more often than once a second: each question can open another session. Give up at some point,
-since a lamp whose "LAN Control" is off opens none.
+`connect(timeout=5.0)` asks the lamp for a session and waits for the answer. `connect(0)` asks and
+doesn't wait: it raises `TimeoutError` at once, and `connected` then tells when the answer is here. The question or the answer can get lost, so the
+lamp is asked again after a second, by `connect` itself while it waits and by your next call. It is
+never asked more often, as each question can open another session. So a program with a loop of its
+own needs no more than this:
+
+```python
+import contextlib
+import time
+
+from led_protocols import YeelightSender
+
+lamp = YeelightSender("192.0.2.10", method="set_scene")
+for frame in (bytes([255, 128, 0]), bytes([0, 128, 255])):
+    if not lamp.connected:
+        with contextlib.suppress(TimeoutError):
+            lamp.connect(0)
+    lamp.send(frame)  # False as long as there is no session
+    time.sleep(0.05)
+lamp.close()
+```
 
 A lamp has four sessions. A fifth replaces the oldest, and a lamp that lost power has none. It
-then ignores the frames without a word, and `has_session` can't know. `unanswered_keep_alives`
-tells: the specification opens a new session after more than 4, the maker's client after 3. Call
-`open_session` again then. The next frame after the answer goes out whole.
+then ignores the frames without a word. `connected` is `False` when two keep-alives in a row had no
+answer, so about 20 seconds later. The specification opens a new session after more than 4, the
+maker's client after 3. Until the new session is here, frames go on in the old one. `service()` then
+sends the newest frame again, whole.
+
+`connected` never raises. If the system reports that the lamp can't be reached, it is `False`, and the
+next call raises [the error](../errors.md).
 
 These are the messages, to UDP port 55444 and back:
 
@@ -134,7 +156,7 @@ connects back to your program, and there is no limit:
 ```python
 from led_protocols.encoders import encode_yeelight
 
-lines = encode_yeelight(bytes([255, 128, 0]), "set_scene")
+lines = encode_yeelight(bytes([255, 128, 0]), method="set_scene")
 # b'{"id":1,"method":"set_scene","params":["color",16744448,100]}\r\n'
 ```
 
@@ -154,10 +176,10 @@ set `off_for_black=True`, and start again from step 2 for the next color.
 | 30 a second answered, half of 40 lost | measured by others, on Cube Lites | [yeelight-cube-ha](https://github.com/Max-src/yeelight-cube-ha/blob/768a30477dc4650b0a713aabbdbe676d53b6c319/custom_components/yeelight_cube/udp_session.py) |
 | A token works only from the socket that asked | measured by others, on Cube Lites | the same, and [cube-lite-ddp](https://github.com/mjaksn/toolshed/blob/67780546a4a4119a62f5d76781c408a31ca39ae1/cube-lite-ddp/cube_lite_ddp.py) |
 | A session ends about 40 seconds after the last keep-alive | measured by others, on a Cube Lite | cube-lite-ddp |
-| A dark color does not dim | measured by others | [OpenRGB](https://gitlab.com/CalcProgrammer1/OpenRGB/-/blob/master/Controllers/YeelightController/YeelightController.cpp), [yeelight-ambilight](https://github.com/r1st0r/yeelight-ambilight/tree/ce159df25c7b5cb411eb2a2eef0f82618696aace) |
+| A dark color does not dim | measured by others | [OpenRGB](https://gitlab.com/CalcProgrammer1/OpenRGB/-/blob/a162efbd79b7cf56871ff06a8508844921ed0bf5/Controllers/YeelightController/YeelightController.cpp), [yeelight-ambilight](https://github.com/r1st0r/yeelight-ambilight/tree/ce159df25c7b5cb411eb2a2eef0f82618696aace) |
 | Power and brightness ignored for 1.05 seconds after a color | measured by others, on lamp15 and with `set_segment_rgb` | yeelight-ambilight |
 | "Off" ends the music mode | reported | [Hyperion](https://github.com/hyperion-project/hyperion.ng/blob/2ad23e8296cdc4e100af30cca120d1f7ee5a299f/libsrc/leddevice/dev_net/LedDeviceYeelight.cpp), [HyperHDR](https://github.com/awawa-dev/HyperHDR/blob/56912d746cebd3c7fa78186991574758554cce7c/sources/led-drivers/net/DriverNetYeelight.cpp) |
-| The same pace for every other lamp, and a refresh every 1.25 seconds | a guess | |
+| The same pace for every other lamp, and a refresh every 1.2 seconds | a guess | |
 
 ## Left out
 
@@ -173,3 +195,14 @@ strength, so a dark frame would light the wall.
 
 **The first version of the session**, `udp_new`, which the maker's client still knows. No
 document describes it.
+
+## Sources
+
+- Yeelight's [Inter-Operation Specification](https://www.yeelight.com/download/Yeelight_Inter-Operation_Spec.pdf),
+  the copy whose SHA-256 starts with `9f454a97`: the commands, their limits, and how to find a lamp.
+- Yeelight's [extension for UDP](https://github.com/Yeelight/Yeelight-Chroma-Connector/blob/769a616b9012877baf7fa3df426b38ca6697a167/Yeelight_Inter_Operation_Spec_UDP_R2_en.pdf),
+  R2: the session, its token and the keep-alive.
+- Yeelight's own [client](https://github.com/Yeelight/Yeelight-Chroma-Connector/blob/769a616b9012877baf7fa3df426b38ca6697a167/ChromaBroadcastSampleApplication/CUdpLight.cpp):
+  what neither document says about scenes. The tests run it against the
+  [simulated lamp](../../tests/reference/yeelight/SOURCE.md).
+- What others measured is in [the table above](#what-is-known), each with its link.

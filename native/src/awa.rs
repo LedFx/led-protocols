@@ -16,7 +16,7 @@ pub fn encode_awa(
     kind: u8,
     count: usize,
     order: &str,
-    white: &str,
+    white: Option<&str>,
     calibration: Option<[u8; 4]>,
 ) -> PyResult<Py<PyBytes>> {
     if !(1..=MOST_LEDS).contains(&count) {
@@ -28,16 +28,18 @@ pub fn encode_awa(
             "a calibration is for the white that the receiver makes",
         ));
     }
-    encode(py, frame, kind, count, |rgb| pack(rgb, color, calibration))
+    encode(py, frame, kind, count * color.given_channels(), |levels| {
+        pack(levels, color, calibration)
+    })
 }
 
-fn pack(rgb: &[u8], color: Color, calibration: Option<[u8; 4]>) -> Vec<u8> {
+fn pack(levels: &[u8], color: Color, calibration: Option<[u8; 4]>) -> Vec<u8> {
     let letters = match (color.white, calibration) {
         (White::None, None) => b"Awa",
         (White::None, Some(_)) => b"AwA",
         _ => b"AWa",
     };
-    let mut out = pack_serial(letters, rgb, color, 4 + 3);
+    let mut out = pack_serial(letters, levels, color, 4 + 3);
     out.extend(calibration.into_iter().flatten());
     let check = check_bytes(&out[6..]);
     out.extend_from_slice(&check);

@@ -1,4 +1,5 @@
 //! Protocol-independent, deadline-bounded UDP transport.
+pub use crate::deadline::{Deadline, FRAME_TIMEOUT};
 use pyo3::{
     PyErr, PyResult,
     exceptions::{PyOSError, PyValueError},
@@ -6,29 +7,7 @@ use pyo3::{
 use std::cell::Cell;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
-use std::time::{Duration, Instant};
-
-/// How long a frame waits for the OS to take its datagrams.
-pub const FRAME_TIMEOUT: Duration = Duration::from_millis(200);
-
-/// When to give up. The time of a frame begins when the OS doesn't take a datagram: most
-/// frames go out without that, and then nobody has to read the clock.
-pub struct Deadline(Option<Instant>);
-impl Deadline {
-    pub fn of_frame() -> Self {
-        Self(None)
-    }
-    pub fn at(end: Instant) -> Self {
-        Self(Some(end))
-    }
-    /// Its end, which is set now if the time hasn't begun yet.
-    pub fn end(&mut self, now: impl Fn() -> Instant) -> Instant {
-        *self.0.get_or_insert_with(|| now() + FRAME_TIMEOUT)
-    }
-    pub fn is_over(&self, now: impl Fn() -> Instant) -> bool {
-        self.0.is_some_and(|end| now() >= end)
-    }
-}
+use std::time::Instant;
 
 pub struct Datagram<'a> {
     pub bytes: &'a [u8],
@@ -46,6 +25,13 @@ pub trait DatagramTransport: Send {
     /// An error is the OS's report that the receiver is gone.
     fn receive(&mut self, _each: &mut dyn FnMut(&[u8])) -> io::Result<()> {
         Ok(())
+    }
+    /// Connect to the one receiver, if there is one. A send does it too.
+    fn connect(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn connected(&self) -> bool {
+        true
     }
     fn close(&mut self);
     /// Say that the thread holds the GIL, and how a send lets it go: for more than
@@ -159,6 +145,18 @@ impl DatagramTransport for Transport {
         match self {
             Self::Socket(socket) => socket.receive(each),
             Self::Memory(memory) => memory.receive(each),
+        }
+    }
+    fn connect(&mut self) -> io::Result<()> {
+        match self {
+            Self::Socket(socket) => socket.connect(),
+            Self::Memory(memory) => memory.connect(),
+        }
+    }
+    fn connected(&self) -> bool {
+        match self {
+            Self::Socket(socket) => socket.connected(),
+            Self::Memory(memory) => memory.connected(),
         }
     }
     fn close(&mut self) {
@@ -863,6 +861,8 @@ use tests::sendmmsg;
 pub struct SocketTransport {
     receiver: Option<ReceiverSocket>,
     groups: Option<UdpSocket>,
+    /// Whether `connect` or a send came, for the socket that connects to nobody.
+    opened: std::cell::Cell<bool>,
     pub batched: bool,
     pub batch_size: usize,
     pub syscalls: std::cell::Cell<u64>,
@@ -922,6 +922,7 @@ impl SocketTransport {
         Ok(Self {
             receiver,
             groups,
+            opened: std::cell::Cell::new(false),
             batched,
             batch_size,
             syscalls: std::cell::Cell::new(0),
@@ -944,7 +945,10 @@ impl SocketTransport {
             (Some(receiver), _) if receiver.address == destination => {
                 Ok(Route::Receiver(receiver.connected()?))
             }
-            (_, Some(groups)) => Ok(Route::Groups(groups)),
+            (_, Some(groups)) => {
+                self.opened.set(true);
+                Ok(Route::Groups(groups))
+            }
             (None, None) => Err(io::Error::new(io::ErrorKind::NotConnected, "closed socket")),
             (Some(_), None) => Err(io::Error::new(
                 io::ErrorKind::AddrNotAvailable,
@@ -1222,6 +1226,23 @@ impl DatagramTransport for SocketTransport {
         match &self.receiver {
             Some(receiver) => receiver.receive(each),
             None => Ok(()),
+        }
+    }
+
+    fn connect(&mut self) -> io::Result<()> {
+        match &self.receiver {
+            Some(receiver) => receiver.connected().and(Ok(())),
+            None => {
+                self.opened.set(true);
+                Ok(())
+            }
+        }
+    }
+
+    fn connected(&self) -> bool {
+        match &self.receiver {
+            Some(receiver) => receiver.connected.get(),
+            None => self.groups.is_some() && self.opened.get(),
         }
     }
 

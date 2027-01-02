@@ -1,7 +1,7 @@
 """Destinations shared by the UDP senders."""
 
 import socket
-from ipaddress import IPv4Address, IPv6Address
+from ipaddress import IPv4Address, IPv6Address, ip_address
 from typing import TypeAlias
 
 # What a native UDP engine takes: "address:port", or an address object and
@@ -9,10 +9,23 @@ from typing import TypeAlias
 SocketDestination: TypeAlias = str | tuple[IPv4Address | IPv6Address, int]
 
 
+def address_of(host: str | IPv4Address | IPv6Address) -> IPv4Address | IPv6Address:
+    """Look up a name. An address of a class stays as it is."""
+    if host == "":
+        raise ValueError("host is empty")
+    if isinstance(host, str):
+        return a_light(ip_address(socket.gethostbyname(host)))
+    return a_light(host)
+
+
+def a_light(address: IPv4Address | IPv6Address) -> IPv4Address | IPv6Address:
+    """Refuse 0.0.0.0, which the system takes for this computer. "" means it too."""
+    if address.is_unspecified:
+        raise ValueError(f"host {address} is not the address of a light")
+    return address
+
+
 def socket_destination(
     destination: str | IPv4Address | IPv6Address, port: int
 ) -> SocketDestination:
-    """Pass a typed address to the engine as it is; resolve anything else as before."""
-    if isinstance(destination, (IPv4Address, IPv6Address)):
-        return (destination, port)
-    return f"{socket.gethostbyname(destination)}:{port}"
+    return (address_of(destination), port)

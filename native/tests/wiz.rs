@@ -45,10 +45,12 @@ fn state(frames_per_second: u32) -> State<Lamp> {
         },
         sent: Vec::new(),
         next: Vec::new(),
+        waiting: false,
         request: Vec::new(),
         refusal: None,
         channels: Channels::default(),
         output: Output::new(Lamp::default(), "127.0.0.1:38899".parse().unwrap()),
+        clock: Clock::new(None),
     };
     state.channels.test_bytes(vec![0; 3]);
     state

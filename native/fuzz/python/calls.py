@@ -15,38 +15,51 @@ import random
 import sys
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
-from typing import Protocol, cast
+from typing import Protocol, TypeVar, cast
 from uuid import UUID
 
 import numpy as np
 
 from led_protocols import (
+    ArtNetLayout,
     ArtNetSender,
+    ColorOrder,
     DDPSender,
     DmxUsbProEncoder,
+    DmxUsbProLayout,
+    E131Layout,
+    E131Sender,
+    HueSender,
+    LedProfile,
     LifxSender,
     NanoleafSender,
     OPCSender,
+    OSCArguments,
     OSCSender,
+    PacketType,
+    Part,
+    SharedArtNetSender,
+    SharedE131Sender,
     TwinklySender,
     UDPRealtimeSender,
+    WhiteMode,
     WizSender,
+    YeelightMethod,
     YeelightSender,
     _native,
     encoders,
 )
-from led_protocols.artnet import ArtNetLayout, ArtNetPart, SharedArtNetSender
-from led_protocols.dmx_usb_pro import DmxUsbProLayout
-from led_protocols.e131 import ChannelLayout, E131Destinations, E131Sender
+from led_protocols._sender import Wire, _on_wire, _Output, _wire
 from led_protocols.frames import Frame
 
 # What a wrong frame or a closed sender may raise.
 ORDINARY = (ValueError, TypeError, OSError, RuntimeError, OverflowError, BufferError)
-ORDERS = ("RGB", "RBG", "GRB", "GBR", "BRG", "BGR")
-WHITES = ("None", "Zero", "Brighter", "Accurate")
+ORDERS: tuple[ColorOrder, ...] = ("RGB", "RBG", "GRB", "GBR", "BRG", "BGR")
+WHITES: tuple[WhiteMode | None, ...] = (None, "zero", "brighter", "accurate", "given")
 HOST = "127.0.0.1"
 
 
@@ -74,6 +87,15 @@ class Source:
         return (some * (count // len(some) + 1))[:count]
 
 
+class Clock:
+    """The time by which a sender goes, in seconds."""
+
+    now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
 @dataclass
 class Light:
     """A sender or encoder of any protocol."""
@@ -81,37 +103,99 @@ class Light:
     pixels: int
     send: Callable[[Frame], object]
     packets: Callable[[], list[bytes]]
-    close: Callable[[], object]
+    # With or without a dark picture.
+    close: Callable[[bool], object]
     # The packets for these levels, if they are simple to say.
     model: Callable[[bytes], list[bytes]] | None = None
     # Whether only whole levels give the same as bytes.
     whole_levels: bool = False
-    # Whether the time decides which frames go out after the first.
-    paced: bool = False
+    # How many levels a frame has for each LED.
+    each: int = 3
+    # The sender, if there is one.
+    output: _Output | None = None
+    clock: Clock = field(default_factory=Clock)
     # The extension without the checks in Python, which takes any numeric kind and count.
     native: Callable[[object, int, int], object] | None = None
 
 
-def colored(levels: bytes, order: str, white: str) -> bytes:
-    out = bytearray()
-    for at in range(0, len(levels), 3):
-        led = levels[at : at + 3]
-        least = min(led)
-        less = least if white == "Accurate" else 0
-        out += bytes(led["RGB".index(color)] - less for color in order)
-        if white != "None":
-            out.append(0 if white == "Zero" else least)
-    return bytes(out)
+S = TypeVar("S", bound=_Output)
+T = TypeVar("T")
+
+
+def captured(clock: Clock, make: Callable[[], S]) -> S:
+    """A sender that keeps its packets instead of sending them, if it isn't made within
+    discarding()."""
+    mode = _wire.get().mode
+    with _on_wire(Wire(mode="capture" if mode == "socket" else mode, clock=clock)):
+        return make()
+
+
+def discarding(make: Callable[[], T]) -> T:
+    """What is made here sends nothing and keeps nothing."""
+    with _on_wire(Wire(mode="discard")):
+        return make()
 
 
 class Engine(Protocol):
-    """A sender of the extension that keeps its packets instead of sending them."""
-
     def captures(self) -> list[tuple[bytes, str]]: ...
+    def send(self, frame: object) -> object: ...
 
 
-def captured(engine: Engine) -> list[bytes]:
-    return [packet for packet, _ in engine.captures()]
+class Captures(Protocol):
+    @property
+    def _engine(self) -> Engine: ...
+
+
+def light_of(
+    sender: _Output,
+    send: Callable[[Frame], object],
+    clock: Clock,
+    pixels: int,
+    *,
+    each: int = 3,
+    whole_levels: bool = False,
+    model: Callable[[bytes], list[bytes]] | None = None,
+    changing: int | None = None,
+    native: Callable[[object], object] | None = None,
+) -> Light:
+    """A light of a captured() sender. The byte at `changing` in each packet is its number,
+    and comes as 0."""
+    engine = cast(Captures, sender)._engine
+    straight = native or engine.send
+
+    def packets() -> list[bytes]:
+        sent = [packet for packet, _ in engine.captures()]
+        if changing is None:
+            return sent
+        return [p[:changing] + b"\0" + p[changing + 1 :] for p in sent]
+
+    return Light(
+        pixels,
+        send,
+        packets,
+        lambda blackout: sender.close(blackout=blackout),
+        model,
+        whole_levels,
+        each,
+        sender,
+        clock,
+        lambda frame, kind, count: straight(frame),
+    )
+
+
+def colored(levels: bytes, order: str, white: WhiteMode | None) -> bytes:
+    out = bytearray()
+    each = 4 if white == "given" else 3
+    for at in range(0, len(levels), each):
+        led = levels[at : at + each]
+        least = min(led[:3])
+        less = least if white == "accurate" else 0
+        out += bytes(led["RGB".index(color)] - less for color in order)
+        if white == "given":
+            out.append(led[3])
+        elif white:
+            out.append(0 if white == "zero" else least)
+    return bytes(out)
 
 
 def count_of(s: Source, most: int) -> int:
@@ -119,15 +203,21 @@ def count_of(s: Source, most: int) -> int:
     return 1 + (s.below(40) if s.byte() % 4 else s.below(most)) % most
 
 
+def colors(s: Source) -> tuple[ColorOrder, WhiteMode | None, int]:
+    """Also how many levels a frame then has for each LED."""
+    order, white = ORDERS[s.below(6)], WHITES[s.below(5)]
+    return order, white, 4 if white == "given" else 3
+
+
 def ddp(s: Source) -> Light:
-    pixels, order, white = count_of(s, 2000), ORDERS[s.below(6)], WHITES[s.below(4)]
-    sender = DDPSender._test_sender(
-        pixels * 3, destination=HOST, mode="capture", rgb_order=order, white_mode=white
+    pixels, (order, white, each), clock = count_of(s, 2000), colors(s), Clock()
+    sender = captured(
+        clock, lambda: DDPSender(HOST, pixels, color_order=order, white_mode=white)
     )
 
     def model(levels: bytes) -> list[bytes]:
         data = colored(levels, order, white)
-        kind = 0x0B if white == "None" else 0x1B
+        kind = 0x1B if white else 0x0B
         packets = []
         for at in range(0, len(data), 1440):
             part = data[at : at + 1440]
@@ -138,117 +228,137 @@ def ddp(s: Source) -> Light:
             )
         return packets
 
-    def packets() -> list[bytes]:
-        # Without the sequence number.
-        return [p[:1] + b"\0" + p[2:] for p in captured(sender._engine)]
-
-    return Light(
-        pixels,
-        sender.send,
-        packets,
-        sender.close,
-        model,
-        native=lambda f, kind, count: sender._engine.send(f),
+    return light_of(
+        sender, sender.send, clock, pixels, each=each, model=model, changing=1
     )
 
 
 def opc(s: Source) -> Light:
-    pixels = count_of(s, 21834)
-    sender = OPCSender._test_sender(pixels, destination=HOST, mode="capture", channel=7)
-    return Light(
-        pixels,
-        sender.send,
-        partial(captured, sender._engine),
-        sender.close,
-        lambda levels: [b"\x07\0" + len(levels).to_bytes(2, "big") + levels],
-        native=lambda f, kind, count: sender._engine.send(f),
-    )
+    pixels, clock = count_of(s, 21834), Clock()
+    sender = captured(clock, lambda: OPCSender(HOST, pixels, channel=7))
+
+    def model(levels: bytes) -> list[bytes]:
+        return [b"\x07\0" + len(levels).to_bytes(2, "big") + levels]
+
+    return light_of(sender, sender.send, clock, pixels, model=model)
 
 
 def realtime(s: Source) -> Light:
-    kinds = {"DRGB": 486, "WARLS": 255, "DRGBW": 364, "DNRGB": 2000}
-    kinds |= {"adaptive_smallest": 255, "RGB (HyperHDR)": 500}
-    kind = list(kinds)[s.below(len(kinds))]
-    pixels, order, white = (
-        count_of(s, kinds[kind]),
-        ORDERS[s.below(6)],
-        WHITES[s.below(4)],
+    kinds: tuple[PacketType, ...] = (
+        "DRGB",
+        "WARLS",
+        "DRGBW",
+        "DNRGB",
+        "adaptive_smallest",
+        "RGB (HyperHDR)",
     )
-    minimise = bool(s.byte() & 1)
-    sender = UDPRealtimeSender._test_sender(
-        destination=HOST,
-        pixel_count=pixels,
-        packet_type=kind,
-        timeout=3,
-        minimise_traffic=minimise,
-        rgb_order=order,
-        white_mode=white,
-        mode="capture",
+    kind, clock = kinds[s.below(6)], Clock()
+    # Beyond the limit of a kind the sender takes another one.
+    pixels = count_of(s, 500 if kind == "RGB (HyperHDR)" else 2000)
+    order, white, each = colors(s)
+    skip = bool(s.byte() & 1)
+    sender = captured(
+        clock,
+        lambda: UDPRealtimeSender(
+            HOST,
+            pixels,
+            packet_type=kind,
+            timeout=3,
+            skip_unchanged=skip,
+            color_order=order,
+            white_mode=white,
+        ),
     )
-    model: Callable[[bytes], list[bytes]] | None = None
-    if kind == "DRGB" and not minimise:
-        model = lambda levels: [b"\x02\x03" + colored(levels, order, "None")]
-    return Light(
-        pixels,
+
+    def model(levels: bytes) -> list[bytes]:
+        return [b"\x02\x03" + colored(levels, order, None)]
+
+    return light_of(
+        sender,
         sender.send,
-        partial(captured, sender._engine),
-        sender.close,
-        model,
+        clock,
+        pixels,
+        each=each,
+        model=model if kind == "DRGB" and not skip and pixels <= 490 else None,
         # A change too small for the bytes is one too.
-        whole_levels=minimise or kind in ("WARLS", "adaptive_smallest"),
-        native=lambda f, kind, count: sender._engine.send(f, kind, None),
+        whole_levels=skip or kind in ("WARLS", "adaptive_smallest"),
     )
 
 
 def osc(s: Source) -> Light:
-    kind = ("One_Argument", "Three_Arguments", "Three_Addresses", "All_To_One")[
-        s.below(4)
-    ]
-    pixels = count_of(s, 300)
-    sender = OSCSender._test_sender(
-        destination=HOST,
-        pixel_count=pixels,
-        path="/led/{address}",
-        send_type=kind,
-        mode="capture",
+    kinds: tuple[OSCArguments, ...] = ("one", "three", "three_addresses", "all")
+    kind, pixels, clock = kinds[s.below(4)], count_of(s, 300), Clock()
+    interval = (None, 0.0, 1.0)[s.below(3)]
+    sender = captured(
+        clock,
+        lambda: OSCSender(HOST, pixels, arguments=kind, keepalive_interval=interval),
     )
-    return Light(
+    return light_of(sender, sender.send, clock, pixels, whole_levels=True)
+
+
+@dataclass
+class Placed:
+    """Where a light is in its universes."""
+
+    start: int
+    size: int
+    group: int
+    before: bytes
+    after: bytes
+
+
+def placed(s: Source) -> Placed:
+    return Placed(
+        1 + s.below(512),
+        1 + s.below(512),
+        s.below(20),
+        s.take(s.below(4)),
+        s.take(s.below(4)),
+    )
+
+
+def artnet_layout(s: Source) -> tuple[ArtNetLayout, Placed]:
+    pixels, (order, white, _), place = count_of(s, 1500), colors(s), placed(s)
+    layout = ArtNetLayout(
         pixels,
-        sender.send,
-        partial(captured, sender._engine),
-        sender.close,
-        whole_levels=True,
-        native=lambda f, kind, count: sender._engine.send(f, kind, 1.0),
+        universe=1,
+        start_channel=place.start,
+        universe_size=place.size,
+        pixels_per_device=place.group,
+        pre_amble=place.before,
+        post_amble=place.after,
+        color_order=order,
+        white_mode=white,
     )
+    return layout, place
 
 
 def artnet(s: Source) -> Light:
-    pixels, order, white = count_of(s, 1500), ORDERS[s.below(6)], WHITES[s.below(4)]
-    size, start, group = 1 + s.below(512), 1 + s.below(512), s.below(20)
-    before, after = s.take(s.below(4)), s.take(s.below(4))
-    sender = ArtNetSender._test_sender(
-        destination=HOST,
-        port=6454,
-        universe=1,
-        packet_size=size,
-        even_packet_size=True,
-        dmx_start_address=start,
-        pixel_count=pixels,
-        pixels_per_device=group,
-        pre_amble=before,
-        post_amble=after,
-        rgb_order=order,
-        white_mode=white,
-        broadcast=False,
-        mode="capture",
+    layout, place = artnet_layout(s)
+    pixels, order, white = layout.pixel_count, layout.color_order, layout.white_mode
+    clock = Clock()
+    sender = captured(
+        clock,
+        lambda: ArtNetSender(
+            HOST,
+            pixels,
+            universe=1,
+            start_channel=place.start,
+            universe_size=place.size,
+            pixels_per_device=place.group,
+            pre_amble=place.before,
+            post_amble=place.after,
+            color_order=order,
+            white_mode=white,
+        ),
     )
 
     def model(levels: bytes) -> list[bytes]:
-        data, width = colored(levels, order, white), 3 if white == "None" else 4
-        each = (group if 0 < group <= pixels else pixels) * width
-        channels = bytearray(start - 1)
+        data, width, size = colored(levels, order, white), 4 if white else 3, place.size
+        each = (place.group if 0 < place.group <= pixels else pixels) * width
+        channels = bytearray(place.start - 1)
         for at in range(0, len(data) // each * each, each):
-            channels += before + data[at : at + each] + after
+            channels += place.before + data[at : at + each] + place.after
         packets = []
         for number, at in enumerate(range(0, len(channels), size)):
             wire = max(size + size % 2, 2)
@@ -257,172 +367,279 @@ def artnet(s: Source) -> Light:
             packets.append(head + wire.to_bytes(2, "big") + part)
         return packets
 
-    def packets() -> list[bytes]:
-        return [p[:12] + b"\0" + p[13:] for p in captured(sender._engine)]
-
-    return Light(
-        pixels,
+    return light_of(
+        sender,
         sender.send,
-        packets,
-        partial(sender.close, False),
-        model,
+        clock,
+        pixels,
+        each=layout._levels_each,
+        model=model,
         # White comes out of the floats before they become bytes.
-        whole_levels=white == "Accurate",
-        native=lambda f, kind, count: sender._part.send(f, kind),
+        whole_levels=white == "accurate",
+        changing=12,
+        native=sender._part.send,
+    )
+
+
+def shared_artnet(s: Source) -> Light:
+    """A light beside a raw universe, or the other way round."""
+    layout, _ = artnet_layout(s)
+    clock, sync = Clock(), bool(s.byte() & 1)
+    sender = captured(clock, lambda: SharedArtNetSender(HOST, sync=sync))
+    size = count_of(s, 512)
+    parts = sender.add(layout), sender.add_universe(30000, size)
+    return shared(s, sender, clock, parts, (layout, size))
+
+
+def shared_e131(s: Source) -> Light:
+    layout = e131_layout(s)
+    clock, sync = Clock(), 63999 if s.byte() & 1 else None
+    cid = UUID(int=1)
+    if s.byte() & 1:
+        sender = captured(
+            clock, lambda: SharedE131Sender(HOST, cid=cid, sync_universe=sync)
+        )
+    else:
+        sender = captured(
+            clock, lambda: SharedE131Sender.multicast(cid=cid, sync_universe=sync)
+        )
+    size = count_of(s, 512)
+    parts = sender.add(layout), sender.add_universe(60000, size)
+    return shared(s, sender, clock, parts, (layout, size))
+
+
+def shared(
+    s: Source,
+    sender: SharedArtNetSender | SharedE131Sender,
+    clock: Clock,
+    parts: tuple[Part, Part],
+    of: tuple[ArtNetLayout | E131Layout, int],
+) -> Light:
+    (layout, size), choice = of, s.byte()
+    first, second = parts if choice & 1 else parts[::-1]
+    if choice & 2:
+        second.fill(
+            bytes(size if choice & 1 else layout.pixel_count * layout._levels_each)
+        )
+
+    def send(frame: Frame) -> None:
+        first.fill(frame)
+        sender.send()
+        if choice & 4:
+            second.remove()
+
+    return light_of(
+        sender,
+        send,
+        clock,
+        layout.pixel_count if choice & 1 else size,
+        each=layout._levels_each if choice & 1 else 1,
+        whole_levels=True,
+        native=first._native.fill,
+    )
+
+
+def e131_layout(s: Source) -> E131Layout:
+    pixels, (order, white, _), place = count_of(s, 1500), colors(s), placed(s)
+    return E131Layout(
+        pixels,
+        # It may be beyond the first universe.
+        start_channel=place.start + s.below(600),
+        universe_size=place.size,
+        pixels_per_device=place.group,
+        pre_amble=place.before,
+        post_amble=place.after,
+        color_order=order,
+        white_mode=white,
     )
 
 
 def e131(s: Source) -> Light:
-    pixels, order, white = count_of(s, 1500), ORDERS[s.below(6)], WHITES[s.below(4)]
-    layout = ChannelLayout(
-        pixels * 3,
-        universe_size=1 + s.below(512),
-        channel_offset=s.below(600),
-        pixels_per_device=s.below(20),
-        pre_amble=s.take(s.below(4)),
-        post_amble=s.take(s.below(4)),
-        rgb_order=order,
-        white_mode=white,
+    layout, clock = e131_layout(s), Clock()
+    sync, has_groups = 63999 if s.byte() & 1 else None, bool(s.byte() & 1)
+    make = E131Sender.multicast if has_groups else partial(E131Sender, HOST)
+    sender = captured(
+        clock,
+        lambda: make(
+            layout.pixel_count,
+            start_channel=layout.start_channel,
+            universe_size=layout.universe_size,
+            pixels_per_device=layout.pixels_per_device,
+            pre_amble=layout.pre_amble,
+            post_amble=layout.post_amble,
+            color_order=layout.color_order,
+            white_mode=layout.white_mode,
+            source_name="fuzz",
+            cid=UUID(int=1),
+            sync_universe=sync,
+        ),
     )
-    sender = E131Sender._test_sender(
-        layout,
-        E131Destinations.unicast(HOST),
-        source_name="fuzz",
-        mode="capture",
-        cid=UUID(int=1),
-        sync_universe=63999 if s.byte() & 1 else None,
-        clock=lambda: 1.0,
-    )
-    return Light(
-        pixels,
+    return light_of(
+        sender,
         sender.send,
-        partial(captured, sender._engine),
-        sender.close,
-        native=lambda f, kind, count: sender._part.send(f, 1.0),
+        clock,
+        layout.pixel_count,
+        each=layout._levels_each,
+        native=sender._part.send,
     )
 
 
 def nanoleaf(s: Source) -> Light:
-    version = 1 + s.below(2)
+    version, clock = 1 + s.below(2), Clock()
     pixels = count_of(s, 255 if version == 1 else 1000)
-    sender = NanoleafSender._test_sender(
-        destination=HOST,
-        port=60222,
-        version=version,
-        panel_ids=tuple(range(pixels)),
-        mode="capture",
-    )
-    return Light(pixels, sender.send, partial(captured, sender._engine), sender.close)
+    panels = tuple(range(pixels))
+    sender = captured(clock, lambda: NanoleafSender(HOST, panels, version=version))
+    return light_of(sender, sender.send, clock, pixels)
 
 
 def twinkly(s: Source) -> Light:
-    pixels = count_of(s, 600)
+    pixels, clock = count_of(s, 600), Clock()
     sources = tuple(s.below(pixels) for _ in range(1 + s.below(min(pixels, 200))))
     if s.byte() & 1:
         sources = tuple(range(pixels))
     version = 1 + s.below(3) if len(sources) < 256 else 3
-    order = ((0, 1, 2), (2, 0, 1))[s.below(2)]
-    sender = TwinklySender._test_sender(
-        version=version,
-        token=b"12345678",
-        pixel_count=pixels,
-        source_pixels=sources,
-        channel_order=order,
+    profile: LedProfile = "RGBW" if s.byte() & 1 else "RGB"
+    sender = captured(
+        clock,
+        lambda: TwinklySender(
+            HOST,
+            pixels,
+            token=b"12345678",
+            version=version,
+            led_profile=profile,
+            source_pixels=sources,
+        ),
     )
-    return Light(
-        pixels,
-        sender.send,
-        partial(captured, sender._engine),
-        sender.close,
-        native=lambda f, kind, count: sender._engine.send(f, kind),
-    )
+    return light_of(sender, sender.send, clock, pixels, each=len(profile))
 
 
 def lifx(s: Source) -> Light:
-    pixels = count_of(s, 500)
+    pixels, clock = count_of(s, 500), Clock()
     tile = (1 + s.below(64), 1 + s.below(20)) if s.byte() & 1 else None
     leds = tile[0] * tile[1] * (1 + s.below(3)) if tile else 1 + s.below(300)
     choices = s.take(leds)
-    sender = LifxSender._test_sender(
-        serial=b"123456",
-        source=2,
-        tile_size=tile,
-        pixel_count=pixels,
-        source_pixels=tuple(None if c == 255 else c % pixels for c in choices),
+    sender = captured(
+        clock,
+        lambda: LifxSender(
+            HOST,
+            pixels,
+            serial=b"123456",
+            source=2,
+            tile_size=tile,
+            source_pixels=tuple(None if c == 255 else c % pixels for c in choices),
+        ),
     )
-    return Light(
-        pixels,
-        sender.send,
-        partial(captured, sender._engine),
-        sender.close,
-        paced=True,
-        native=lambda f, kind, count: sender._engine.send(f, kind),
-    )
+    return light_of(sender, sender.send, clock, pixels)
 
 
 def wiz(s: Source) -> Light:
-    runs = s.below(13)
-    sender = WizSender._test_sender(
-        run_widths=(1,) * runs or None, off_for_black=bool(s.byte() & 1)
+    runs, clock = s.below(13), Clock()
+    off = bool(s.byte() & 1)
+    sender = captured(
+        clock,
+        lambda: WizSender(HOST, run_widths=(1,) * runs or None, off_for_black=off),
     )
-    packets = partial(captured, sender._engine)
-    return Light(max(runs, 1), sender.send, packets, sender.close, paced=True)
+    return light_of(sender, sender.send, clock, max(runs, 1))
 
 
 def yeelight(s: Source) -> Light:
-    methods = ("set_scene", "bg_set_scene", "bg_set_rgb")
-    sender = YeelightSender._test_sender(method=methods[s.below(3)], clock=lambda: 1.0)
-    sender.open_session()
+    methods: tuple[YeelightMethod, ...] = ("set_scene", "bg_set_scene", "bg_set_rgb")
+    method, clock = methods[s.below(3)], Clock()
+    sender = captured(clock, lambda: YeelightSender(HOST, method=method))
+    sender._engine.connect()
     sender._engine._test_answer(
         b'{"method":"udp_sess_token","params":{"token":"' + b"0aF9" * 8 + b'"}}'
     )
-    packets = partial(captured, sender._engine)
-    return Light(1, sender.send, packets, sender.close, paced=True)
+    return light_of(sender, sender.send, clock, 1)
+
+
+def hue(s: Source) -> Light:
+    """Without a bridge, which python_dtls has: what happens to a frame before that."""
+    pixels = 1 + s.below(50)
+    sender = HueSender(
+        HOST,
+        tuple(range(pixels)),
+        psk_identity=b"id",
+        client_key=bytes(16),
+        entertainment_id=str(UUID(int=7)),
+    )
+
+    def send(frame: Frame) -> None:
+        try:
+            sender.send(frame)
+        except RuntimeError:
+            pass  # there is no session
+
+    return Light(
+        pixels,
+        send,
+        list,
+        lambda blackout: sender.close(blackout=blackout),
+        native=lambda frame, kind, count: sender._engine.send(frame),
+    )
 
 
 def dmx_usb_pro(s: Source) -> Light:
     encoder = DmxUsbProEncoder(ports=2)
-    pixels = 1 + s.below(100)
+    order, white, each = colors(s)
     layout = DmxUsbProLayout(
-        pixel_count=pixels,
+        1 + s.below(100),
         port=1 + s.below(2),
-        dmx_start_address=1 + s.below(100),
-        rgb_order=ORDERS[s.below(6)],
-        white_mode=WHITES[s.below(4)],
+        start_channel=1 + s.below(100),
+        color_order=order,
+        white_mode=white,
     )
     part = encoder.add(layout)
-    return Light(pixels, part.fill, lambda: [encoder.encode()], part.remove)
+
+    def close(blackout: bool) -> None:
+        if blackout:
+            assert not any(encoder.blackout()[5:517]), "not dark"
+        part.remove()
+
+    return Light(
+        layout.pixel_count,
+        part.fill,
+        lambda: [encoder.encode()],
+        close,
+        each=each,
+        native=lambda frame, kind, count: part._native.fill(frame),
+    )
 
 
 def encoder(s: Source) -> Light:
-    pixels, order, sent = 1 + s.below(256), ORDERS[s.below(6)], list[bytes]()
-    which = s.below(7)
+    which, sent = s.below(8), deque[bytes](maxlen=100)
+    pixels = 1 + s.below((256, 256, 256, 20, 255, 256, 256, 1)[which])
+    order, white, each = colors(s)
+    if which != 1:
+        white, each = None, 3  # only AWA has one
     ids = tuple(range(pixels))
-    white = WHITES[s.below(4)]
     permutation = tuple(reversed(ids))
-    gather = encoders.RGBGather(permutation)
+    gather = encoders.RGBGather(permutation, color_order=order)
     of_protocol: tuple[Callable[[Frame], bytes], ...] = (
-        lambda f: encoders.encode_adalight(f, order),
-        lambda f: encoders.encode_awa(f, order, white_mode=white),
+        lambda f: encoders.encode_adalight(f, color_order=order),
+        lambda f: encoders.encode_awa(f, color_order=order, white_mode=white),
         lambda f: encoders.encode_openrgb(f, 9),
-        lambda f: encoders.encode_hue(f, str(UUID(int=7)), ids, 1),
-        lambda f: encoders.encode_govee(f, True) if pixels < 256 else b"",
-        lambda f: encoders.encode_nanoleaf_anim_data(f, 2, ids).encode(),
+        lambda f: encoders.encode_hue(f, ids, entertainment_id=str(UUID(int=7))),
+        lambda f: encoders.encode_govee(f),
+        lambda f: encoders.encode_nanoleaf_anim_data(f, ids).encode(),
         gather.encode,
+        lambda f: encoders.encode_yeelight(f, method="bg_set_rgb"),
     )
     encode = of_protocol[which]
     model: Callable[[bytes], list[bytes]] | None = None
     if which == 0:
         high, low = divmod(pixels - 1, 256)
         head = b"Ada" + bytes([high, low, high ^ low ^ 0x55])
-        model = lambda levels: [head + colored(levels, order, "None")]
+        model = lambda levels: [head + colored(levels, order, None)]
     elif which == 2:
         size = (pixels * 4 + 6).to_bytes(4, "little")
         start = b"ORGB\x09\0\0\0\x1a\x04\0\0" + size * 2 + pixels.to_bytes(2, "little")
-        model = lambda levels: [start + colored(levels, "RGB", "Zero")]
+        model = lambda levels: [start + colored(levels, "RGB", "zero")]
     elif which == 6:
         model = lambda levels: [
-            b"".join(levels[i * 3 : i * 3 + 3] for i in permutation)
+            b"".join(
+                colored(levels[i * 3 : i * 3 + 3], order, None) for i in permutation
+            )
         ]
 
     def send(frame: Frame) -> None:
@@ -438,9 +655,18 @@ def encoder(s: Source) -> Light:
             lambda: _native.encode_govee(frame, kind, count, True),
             lambda: _native.encode_nanoleaf_anim_data(frame, kind, count, 2, ids),
             lambda: gather._engine.encode(frame, kind),
+            lambda: _native.encode_yeelight(frame, kind, "set_scene", 1, True),
         )[which]()
 
-    return Light(pixels, send, lambda: list(sent), lambda: None, model, native=call)
+    return Light(
+        pixels,
+        send,
+        lambda: list(sent),
+        lambda blackout: None,
+        model,
+        each=each,
+        native=call,
+    )
 
 
 LIGHTS = (
@@ -457,16 +683,19 @@ LIGHTS = (
     yeelight,
     dmx_usb_pro,
     encoder,
+    shared_artnet,
+    shared_e131,
+    hue,
 )
 
 
 class Calling:
     """A buffer whose exporter calls the same light again, when it is asked and let go."""
 
-    def __init__(self, light: Light, levels: bytes, closes: bool) -> None:
+    def __init__(self, light: Light, levels: bytes, how: int) -> None:
         self.light = light
         self.levels = levels
-        self.closes = closes
+        self.how = how
         self.busy = False
 
     def again(self) -> None:
@@ -474,8 +703,13 @@ class Calling:
             return
         self.busy = True
         try:
-            if self.closes:
-                self.light.close()
+            if self.how < 2:
+                self.light.close(self.how == 1)
+            output = self.light.output
+            if output and self.how == 2:
+                output.connect(0)
+            if output and self.how == 3:
+                output.service()
             self.light.send(self.levels)
         except ORDINARY:
             pass
@@ -497,9 +731,9 @@ class Liar(np.ndarray[tuple[int, ...], np.dtype[np.uint8]]):
         return {"size": 3, "shape": (1, 3)}.get(name) or super().__getattribute__(name)
 
 
-def valid_frame(s: Source, light: Light, levels: bytes) -> Frame:
+def valid_frame(s: Source, light: Light, levels: bytes, each: int) -> Frame:
     """These levels in one of the forms that every sender takes."""
-    rgb = np.frombuffer(levels, np.uint8).reshape(-1, 3)
+    rgb = np.frombuffer(levels, np.uint8).reshape(-1, each)
     kind = s.below(18)
     part = 0 if light.whole_levels else s.below(4) / 4
     if kind == 0:
@@ -526,7 +760,7 @@ def valid_frame(s: Source, light: Light, levels: bytes) -> Frame:
         # Not aligned.
         raw = bytearray(1 + len(levels) * 8)
         raw[1:] = (rgb.astype(np.float64) + part).tobytes()
-        return np.frombuffer(raw, np.float64, len(levels), 1).reshape(-1, 3)
+        return np.frombuffer(raw, np.float64, len(levels), 1).reshape(-1, each)
     if kind in (11, 12):
         return (rgb.astype(np.float64) + part).astype(">f4" if kind == 11 else ">f8")
     if kind == 13:
@@ -534,20 +768,20 @@ def valid_frame(s: Source, light: Light, levels: bytes) -> Frame:
     if kind == 14:
         return rgb.astype(np.longdouble) + np.longdouble(part)
     if kind == 15:
-        wide = (rgb.astype(np.float32) + np.float32(part)).reshape(-1, 3)
+        wide = (rgb.astype(np.float32) + np.float32(part)).reshape(-1, each)
         wide.setflags(write=False)
         return wide
     if kind == 16:
         pages = mmap.mmap(-1, len(levels))
         pages[:] = levels
-        return np.frombuffer(pages, np.uint8).reshape(-1, 3)
+        return np.frombuffer(pages, np.uint8).reshape(-1, each)
     # With nothing around it: a read outside is found at once.
     return np.array(rgb, order="C")
 
 
-def odd_frame(s: Source, light: Light, levels: bytes) -> object:
+def odd_frame(s: Source, light: Light, levels: bytes, each: int) -> object:
     """What a sender may take or refuse, but has to survive."""
-    rgb = np.frombuffer(levels, np.uint8).reshape(-1, 3)
+    rgb = np.frombuffer(levels, np.uint8).reshape(-1, each)
     kind = s.below(24)
     size = len(levels)
     if kind == 0:
@@ -558,13 +792,13 @@ def odd_frame(s: Source, light: Light, levels: bytes) -> object:
         formats = ("c", "b", "B", "?")
         return memoryview(levels).cast(formats[s.below(4)])
     if kind == 3:
-        return memoryview(levels).cast("B", (size // 3, 3))
+        return memoryview(levels).cast("B", (size // each, each))
     if kind == 4:
         return memoryview(levels)[::-1]
     if kind == 5:
         return memoryview(levels[:1]).cast("B", ())
     if kind in (6, 7):
-        return Calling(light, levels, kind == 7)
+        return Calling(light, levels, s.below(5))
     if kind == 8:
         wild = (np.nan, np.inf, -np.inf, -1.0, 256.0, 1e300, -2147483649.0, 9.3e18)
         floats = rgb.astype(np.float64)
@@ -577,13 +811,13 @@ def odd_frame(s: Source, light: Light, levels: bytes) -> object:
         return rgb.view(Liar)
     if kind == 11:
         return np.zeros(
-            (size // 3, 3),
+            (size // each, each),
             dtype=("V3", "S0", "V0", "U1", "O", "M8[s]", "c8", "?")[s.below(8)],
         )
     if kind == 12:
-        return np.zeros((size // 3, 0, 3), np.uint8)
+        return np.zeros((size // each, 0, each), np.uint8)
     if kind == 13:
-        return np.broadcast_to(np.float32(7), (size // 3, 3))
+        return np.broadcast_to(np.float32(7), (size // each, each))
     if kind == 14:
         return rgb.reshape(-1)
     if kind == 15:
@@ -645,6 +879,24 @@ def difference(ours: list[bytes], theirs: list[bytes]) -> str:
     return "none"
 
 
+def other_call(s: Source, lights: list[Light]) -> None:
+    """Time goes by, and then something else than a frame."""
+    later, call = s.below(40) / 10, s.below(4)
+    for light in lights:
+        light.clock.now += later
+        if light.output is None:
+            continue
+        if call == 0:
+            light.output.service()
+        elif call == 1:
+            try:
+                light.output.connect(0)
+            except TimeoutError:
+                pass  # the lamp was asked for a new session
+        elif call == 2:
+            assert light.output.connected is not light.output.closed
+
+
 def run(data: bytes) -> None:
     s = Source(data)
     make = LIGHTS[s.below(len(LIGHTS))]
@@ -654,32 +906,41 @@ def run(data: bytes) -> None:
     except ValueError:
         return  # settings that don't go together
     twin: Light | None = make(Source(data, settings))
-    for turn in range(1 + s.below(3)):
-        levels = s.take(light.pixels * 3)
+    for turn in range(1 + s.below(4)):
+        if s.byte() % 3 == 0:
+            try:
+                other_call(s, [light, twin] if twin else [light])
+            except RuntimeError:
+                assert twin is None, "a sender that is open refused a call"
+        each = light.each
         if light.native and s.byte() % 4 == 0:
             form = odd_frame if s.byte() & 1 else valid_frame
             kind, count = s.below(8), light.pixels + s.below(4) - 1
+            # With white a frame may have the channels as they go out.
+            each = 4 if s.byte() % 4 == 0 else each
+            levels = s.take(light.pixels * each)
             try:
-                light.native(form(s, light, levels), kind, count)
+                light.native(form(s, light, levels, each), kind, count)
             except ORDINARY:
                 pass
             twin = None
             continue
+        levels = s.take(light.pixels * each)
         if s.byte() % 3 == 0:
             try:
-                light.send(cast(Frame, odd_frame(s, light, levels)))
+                light.send(cast(Frame, odd_frame(s, light, levels, each)))
             except ORDINARY:
                 pass
             twin = None  # the two may have sent something else now
             continue
-        frame = valid_frame(s, light, levels)
+        frame = valid_frame(s, light, levels, each)
         before = len(light.packets()) if twin and light.model else 0
         try:
             light.send(frame)
         except RuntimeError:
             assert twin is None, "a sender that is open refused a valid frame"
             continue
-        if twin is None or (light.paced and turn):
+        if twin is None:
             continue
         twin.send(levels)
         packets, plain = light.packets(), twin.packets()
@@ -692,29 +953,108 @@ def run(data: bytes) -> None:
             assert packets == model, (
                 f"not as the model: {about}: {difference(packets, model)}"
             )
-    light.close()
-    light.packets()
+    blackout = bool(s.byte() & 1)
+    light.close(blackout)
+    last = light.packets()
+    if twin:
+        twin.close(blackout)
+        assert last == twin.packets(), f"{make.__name__}: closed in another way"
+    if light.output is None:
+        return
+    # Nothing goes out any more.
+    light.output.service()
+    try:
+        light.send(bytes(light.pixels * light.each))
+    except RuntimeError:
+        assert light.output.closed and light.packets() == last
+    else:
+        raise AssertionError(f"{make.__name__}: a closed sender took a frame")
+
+
+def one_level(packets: list[bytes], number: bytes, at: int, first: int) -> None:
+    """All levels of the universe with this number, which stands at `at`, are of one frame."""
+    for packet in packets:
+        if packet[at : at + 2] == number:
+            assert len(set(packet[first : first + 510])) == 1, "frames got mixed"
 
 
 def shared_senders(stop: threading.Event) -> list[Callable[[], None]]:
-    """What several threads do at once, each with one thing that it checks."""
-    sender = SharedArtNetSender._test_sender(destination=HOST, mode="discard")
-    numbers = iter(range(1 << 30))
-    ddp_sender = DDPSender._test_sender(3000, destination=HOST, mode="discard")
-    gather = encoders.RGBGather(tuple(reversed(range(1000))))
-    lights = [make(Source(bytes([1, 30, 1, 1, 1, 9, 1]))) for make in LIGHTS]
+    """What several threads do at once, each with one thing that it checks.
 
-    def parts() -> None:
+    All that they share is made here and kept: ThreadSanitizer doesn't see how Python hands
+    an object from one thread to another, or finds out which one was the last to have it.
+    """
+    artnet_sender = discarding(lambda: SharedArtNetSender(HOST))
+    e131_sender = discarding(lambda: SharedE131Sender(HOST, sync_universe=63999))
+    numbers = iter(range(1 << 30))
+    ddp_sender = discarding(lambda: DDPSender(HOST, 1000))
+    gather = encoders.RGBGather(tuple(reversed(range(1000))))
+    settings = bytes([1, 30, 1, 1, 1, 9, 1])
+    lights = discarding(lambda: [make(Source(settings)) for make in LIGHTS])
+    # Each is closed while other threads use it.
+    short = discarding(
+        lambda: [
+            (SharedArtNetSender(HOST), SharedE131Sender(HOST)) for _ in range(3000)
+        ]
+    )
+    closed = iter(range(len(short) - 1))
+    current = [0]
+
+    def add(sender: SharedArtNetSender | SharedE131Sender) -> Part:
+        """Raises ValueError if another thread has these channels."""
+        universe = 1 + next(numbers) % 900
+        if isinstance(sender, SharedArtNetSender):
+            return sender.add(ArtNetLayout(5, universe=universe))
+        return sender.add(E131Layout(5, universe=universe))
+
+    def parts(sender: SharedArtNetSender | SharedE131Sender) -> None:
         while not stop.is_set():
-            layout = ArtNetLayout(pixel_count=5, universe=next(numbers) % 900)
             try:
-                part: ArtNetPart = sender.add(layout)
+                part = add(sender)
             except ValueError:
-                continue  # another thread has these channels
+                continue
             for level in range(20):
                 part.fill(bytes([level]) * 15)
                 sender.send()
+            sender.service()
             part.remove()
+
+    def same_part(
+        sender: SharedArtNetSender | SharedE131Sender, part: Part
+    ) -> Callable[[], None]:
+        """Each part has a lock of its own, and the picture another one."""
+        number, at, first = (1000).to_bytes(2, "little"), 14, 18
+        if isinstance(sender, SharedE131Sender):
+            number, at, first = (1000).to_bytes(2, "big"), 113, 126
+
+        def work() -> None:
+            while not stop.is_set():
+                for level, kind in ((1, np.float32), (200, np.uint8), (30, np.float64)):
+                    part.fill(np.full((170, 3), level, kind))
+                    sender.send()
+                    one_level(sender._engine.committed_copy(), number, at, first)
+
+        return work
+
+    def closing() -> None:
+        for number in closed:
+            if stop.wait(0.05):
+                return
+            current[0] = number + 1
+            for sender in short[number]:
+                sender.close(blackout=True)
+
+    def beside_closing() -> None:
+        while not stop.is_set():
+            for sender in short[current[0]]:
+                try:
+                    part = add(sender)
+                    part.fill(bytes(15))
+                    sender.send()
+                    sender.service()
+                    part.remove()
+                except (RuntimeError, ValueError):
+                    pass  # it is closed, or the channels are taken
 
     def gathered() -> None:
         while not stop.is_set():
@@ -725,13 +1065,27 @@ def shared_senders(stop: threading.Event) -> list[Callable[[], None]]:
     def one_sender() -> None:
         while not stop.is_set():
             ddp_sender.send(np.zeros((1000, 3), np.float64))
+            ddp_sender.service()
 
     def every_light() -> None:
         while not stop.is_set():
             for light in lights:
-                light.send(bytes(light.pixels * 3))
+                light.send(bytes(light.pixels * light.each))
+                light.clock.now += 0.1
+                if light.output:
+                    light.output.service()
 
-    return [parts, gathered, one_sender, every_light]
+    return [
+        partial(parts, artnet_sender),
+        partial(parts, e131_sender),
+        same_part(artnet_sender, artnet_sender.add(ArtNetLayout(170, universe=1000))),
+        same_part(e131_sender, e131_sender.add(E131Layout(170, universe=1000))),
+        closing,
+        beside_closing,
+        gathered,
+        one_sender,
+        every_light,
+    ]
 
 
 def threads(seconds: float, races: bool) -> None:
@@ -744,8 +1098,15 @@ def threads(seconds: float, races: bool) -> None:
         gil = getattr(sys, "_is_gil_enabled", lambda: True)()
         frame = np.zeros((20000, 3), np.float64)
         buffer = bytearray(3000)
-        target = DDPSender._test_sender(60000, destination=HOST, mode="discard")
-        small = DDPSender._test_sender(3000, destination=HOST, mode="discard")
+        small = discarding(lambda: DDPSender(HOST, 1000))
+        artnet_sender = discarding(lambda: SharedArtNetSender(HOST))
+        targets: list[tuple[Callable[[Frame], object], object]] = [
+            (discarding(lambda: DDPSender(HOST, 20000)).send, frame),
+            (small.send, buffer),
+            # These copy the frame with the lock of a part.
+            (artnet_sender.add(ArtNetLayout(20000)).fill, frame),
+            (discarding(lambda: E131Sender(HOST, 20000)).send, frame),
+        ]
 
         def write() -> None:
             while not stop.is_set():
@@ -763,9 +1124,9 @@ def threads(seconds: float, races: bool) -> None:
 
         def send() -> None:
             while not stop.is_set():
-                for sender, data in ((target, frame), (small, buffer)):
+                for take, data in targets:
                     try:
-                        sender.send(cast(Frame, data))
+                        take(cast(Frame, data))
                     except (ValueError, BufferError):
                         pass  # its length changed on the way
 

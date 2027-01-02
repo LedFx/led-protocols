@@ -47,12 +47,12 @@ def main() -> None:
         listener.settimeout(2)
         sender = checked(
             lambda: HueSender(
-                destination="127.0.0.1",
+                "127.0.0.1",
+                (7,),
                 port=listener.getsockname()[1],
                 psk_identity=b"wheel-smoke-dummy",
                 client_key=bytes(range(16)),
                 entertainment_id="12345678-1234-1234-1234-123456789abc",
-                channel_ids=(7,),
             )
         )
         assert not checked(lambda: sender.connected)
@@ -60,7 +60,7 @@ def main() -> None:
         checked(sender.service)
         try:
             checked(lambda: sender.send(bytes(3)))
-        except ConnectionError:
+        except RuntimeError:
             pass
         else:
             raise AssertionError("unconnected session accepted a frame")
@@ -68,7 +68,7 @@ def main() -> None:
         def connect() -> None:
             try:
                 checked(sender.connect)
-            except (ConnectionError, TimeoutError) as exc:
+            except RuntimeError as exc:
                 failures.append(exc)
 
         worker = threading.Thread(target=connect, name="hue-smoke-connect", daemon=True)
@@ -85,14 +85,11 @@ def main() -> None:
         checked(sender.close)
         assert checked(lambda: sender.closed)
         assert not checked(lambda: sender.connected)
-        for operation in (
-            sender.connect,
-            lambda: sender.send(bytes(3)),
-            sender.service,
-        ):
+        checked(sender.service)
+        for operation in (sender.connect, lambda: sender.send(bytes(3))):
             try:
                 checked(operation)
-            except ConnectionError:
+            except RuntimeError:
                 pass
             else:
                 raise AssertionError("closed session accepted an operation")

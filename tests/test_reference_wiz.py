@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from colors import DTYPES, frame_of, sent, shown
+from colors import DTYPES, captured, frame_of, sent, shown
 from hypothesis import given
 from hypothesis import strategies as st
 from reference.light import Light
@@ -213,11 +213,14 @@ def packet(
     key: bytes | None = None,
 ) -> bytes:
     """What a new sender makes of one frame."""
-    sender = WizSender._test_sender(
-        run_widths=run_widths,
-        min_dimming=min_dimming,
-        off_for_black=off_for_black,
-        key=key,
+    sender = captured(
+        lambda: WizSender(
+            "127.0.0.1",
+            run_widths=run_widths,
+            min_dimming=min_dimming,
+            off_for_black=off_for_black,
+            key=key,
+        )
     )
     assert sender.send(frame)
     [data] = sent(sender)

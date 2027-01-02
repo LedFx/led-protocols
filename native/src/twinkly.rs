@@ -1,14 +1,21 @@
 //! Twinkly's real-time frames over UDP. HTTP login, mode and pace stay outside.
+//! By https://github.com/scrool/xled-docs, as the maker describes nothing.
 use crate::{
+    clock::{Clock, due_after, python_clock},
     destination::SocketDestination,
     encoders::{Channels, SendError},
     input::Input,
     output::{Output, lock},
     pace::{self, Sends},
-    transport::{DatagramTransport, LetGo, Transport},
+    transport::{DatagramTransport, LetGo, Transport, os_error},
 };
 use pyo3::{exceptions::PyValueError, prelude::*};
-use std::{ops::Range, sync::Mutex};
+use std::{
+    io,
+    ops::Range,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 type Token = [u8; 8];
 /// Every version has its number first, then the token.
@@ -18,30 +25,28 @@ const TOKEN: Range<usize> = 1..9;
 const FRAGMENT_BYTES: usize = 900;
 const MAX_FRAGMENTS: usize = 256;
 const MAX_DATAGRAM: usize = 65507;
+/// A light leaves its real-time mode "after some time without any UDP datagrams". The
+/// description doesn't say how long that is.
+const SERVICE_INTERVAL: Duration = Duration::from_secs(1);
 
-/// For each byte of an LED on the wire, the channel of its pixel.
-#[derive(Clone, Copy)]
-enum ChannelOrder {
-    Three([usize; 3]),
-    Four([usize; 4]),
+/// The LEDs of a light, by the profile that it reports. On the wire white comes first.
+#[derive(Clone, Copy, PartialEq)]
+enum Profile {
+    Rgb,
+    Rgbw,
 }
-impl ChannelOrder {
-    fn new(order: &[usize]) -> Result<Self, &'static str> {
-        if !(0..order.len()).all(|channel| order.contains(&channel)) {
-            return Err("channel_order must name every channel once");
-        }
-        if let Ok(order) = order.try_into() {
-            Ok(Self::Three(order))
-        } else if let Ok(order) = order.try_into() {
-            Ok(Self::Four(order))
-        } else {
-            Err("channel_order must have 3 or 4 channels")
+impl Profile {
+    fn new(channels: usize) -> Result<Self, &'static str> {
+        match channels {
+            3 => Ok(Self::Rgb),
+            4 => Ok(Self::Rgbw),
+            _ => Err("an LED has 3 or 4 channels"),
         }
     }
     fn channels(self) -> usize {
         match self {
-            Self::Three(_) => 3,
-            Self::Four(_) => 4,
+            Self::Rgb => 3,
+            Self::Rgbw => 4,
         }
     }
 }
@@ -61,7 +66,7 @@ struct Datagrams {
     header_bytes: usize,
     leds_per_packet: usize,
     sources: Vec<usize>,
-    order: ChannelOrder,
+    profile: Profile,
     /// Whether the LEDs are the frame as it is.
     copied: bool,
 }
@@ -71,13 +76,13 @@ impl Datagrams {
         token: Token,
         pixel_count: usize,
         sources: Vec<usize>,
-        order: ChannelOrder,
+        profile: Profile,
     ) -> Result<Self, &'static str> {
         if sources.is_empty() || sources.iter().any(|&source| source >= pixel_count) {
             return Err("source_pixels must name pixels of the frame");
         }
         let leds = sources.len();
-        let frame_bytes = leds * order.channels();
+        let frame_bytes = leds * profile.channels();
         // What follows the token, for each datagram.
         let (tails, packet_bytes): (Vec<Vec<u8>>, usize) = match version {
             1 => {
@@ -111,17 +116,13 @@ impl Datagrams {
                 packet
             })
             .collect();
-        let in_order = match order {
-            ChannelOrder::Three(order) => order == [0, 1, 2],
-            ChannelOrder::Four(order) => order == [0, 1, 2, 3],
-        };
         Ok(Self {
             packets,
             header_bytes,
-            leds_per_packet: packet_bytes / order.channels(),
-            copied: in_order && sources.iter().copied().eq(0..pixel_count),
+            leds_per_packet: packet_bytes / profile.channels(),
+            copied: profile == Profile::Rgb && sources.iter().copied().eq(0..pixel_count),
             sources,
-            order,
+            profile,
         })
     }
     fn set_token(&mut self, token: Token) {
@@ -132,7 +133,7 @@ impl Datagrams {
     fn fill(&mut self, pixels: &[u8]) {
         if self.copied {
             let bodies = self.packets.iter_mut();
-            let pieces = pixels.chunks(self.leds_per_packet * self.order.channels());
+            let pieces = pixels.chunks(self.leds_per_packet * self.profile.channels());
             for (packet, piece) in bodies.zip(pieces) {
                 packet[self.header_bytes..].copy_from_slice(piece);
             }
@@ -141,10 +142,15 @@ impl Datagrams {
         let fragments = self.sources.chunks(self.leds_per_packet);
         for (packet, sources) in self.packets.iter_mut().zip(fragments) {
             let leds = &mut packet[self.header_bytes..];
-            match self.order {
-                ChannelOrder::Three(order) => gather(pixels, sources, order, leds),
-                ChannelOrder::Four(order) => gather(pixels, sources, order, leds),
+            match self.profile {
+                Profile::Rgb => gather(pixels, sources, [0, 1, 2], leds),
+                Profile::Rgbw => gather(pixels, sources, [3, 0, 1, 2], leds),
             }
+        }
+    }
+    fn darken(&mut self) {
+        for packet in &mut self.packets {
+            packet[self.header_bytes..].fill(0);
         }
     }
 }
@@ -153,6 +159,11 @@ struct State<T: DatagramTransport> {
     datagrams: Datagrams,
     channels: Channels,
     output: Output<T>,
+    clock: Clock,
+    /// Whether the packets have a picture that has not gone out, or only in part.
+    unsent: bool,
+    /// When a whole picture last went out.
+    last: Option<Instant>,
 }
 impl<T: DatagramTransport> State<T> {
     /// Send the snapshot in `channels`. The packets change only once every
@@ -160,9 +171,37 @@ impl<T: DatagramTransport> State<T> {
     fn send(&mut self) -> Result<(), SendError> {
         let pixels = self.channels.convert().map_err(SendError::Frame)?;
         self.datagrams.fill(pixels);
-        self.output
-            .send_frame(&self.datagrams.packets)
-            .map_err(SendError::Transport)
+        self.unsent = true;
+        self.transmit().map_err(SendError::Transport)
+    }
+
+    fn transmit(&mut self) -> io::Result<()> {
+        self.output.send_frame(&self.datagrams.packets)?;
+        self.last = Some(self.clock.at(Instant::now()));
+        self.unsent = false;
+        Ok(())
+    }
+
+    /// Send the newest picture if that is due: at once if it has not gone out yet.
+    fn service(&mut self) -> io::Result<bool> {
+        let repeat = || {
+            self.last.is_some_and(|last| {
+                self.clock.at(Instant::now()) - last >= due_after(SERVICE_INTERVAL)
+            })
+        };
+        if self.output.closed || !(self.unsent || repeat()) {
+            return Ok(false);
+        }
+        self.transmit().and(Ok(true))
+    }
+
+    fn close(&mut self, blackout: bool) {
+        if blackout && !self.output.closed {
+            self.datagrams.darken();
+            // The light may be off already. The counters have the error.
+            let _ = self.transmit();
+        }
+        self.output.close();
     }
 }
 
@@ -195,29 +234,37 @@ impl TwinklyEngine {
 #[pymethods]
 impl TwinklyEngine {
     #[new]
-    #[pyo3(signature=(destination, version, token, pixel_count, source_pixels, channel_order, mode="socket"))]
+    #[pyo3(signature=(destination, version, token, pixel_count, source_pixels, channels, mode="socket", backend="batched", batch_size=64, override_destination=None, clock=None))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         destination: SocketDestination,
         version: u8,
         token: Token,
         pixel_count: usize,
-        source_pixels: Vec<usize>,
-        channel_order: Vec<usize>,
+        source_pixels: Option<Vec<usize>>,
+        channels: usize,
         mode: &str,
+        backend: &str,
+        batch_size: usize,
+        override_destination: Option<SocketDestination>,
+        clock: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
-        let receiver = destination.receiver(None)?;
-        let datagrams = ChannelOrder::new(&channel_order)
-            .and_then(|order| Datagrams::new(version, token, pixel_count, source_pixels, order))
+        let receiver = destination.receiver(override_destination)?;
+        let sources = source_pixels.unwrap_or_else(|| (0..pixel_count).collect());
+        let datagrams = Profile::new(channels)
+            .and_then(|profile| Datagrams::new(version, token, pixel_count, sources, profile))
             .map_err(PyValueError::new_err)?;
-        let output = Output::open(receiver, mode, "batched", datagrams.packets.len())?;
-        let each = datagrams.order.channels();
+        let output = Output::open(receiver, mode, backend, batch_size)?;
         Ok(Self {
-            channels: pixel_count * each,
-            each,
+            channels: pixel_count * channels,
+            each: channels,
             inner: Mutex::new(State {
                 datagrams,
                 channels: Channels::default(),
                 output,
+                clock: Clock::new(clock.map(python_clock)),
+                unsent: false,
+                last: None,
             }),
         })
     }
@@ -228,8 +275,10 @@ impl TwinklyEngine {
         };
         self.send_input(py, input, kind).and(Ok(true))
     }
-    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<()> {
-        self.send_input(py, Input::new(frame)?, kind)
+    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<()> {
+        let input = Input::new(frame)?;
+        let kind = input.kind().unwrap_or(2);
+        self.send_input(py, input, kind)
     }
     fn set_token(&self, py: Python<'_>, token: Token) -> PyResult<()> {
         let mut state = lock(py, &self.inner)?;
@@ -237,10 +286,23 @@ impl TwinklyEngine {
         state.datagrams.set_token(token);
         Ok(())
     }
-    fn close(&self, py: Python<'_>) -> PyResult<()> {
+    fn connect(&self, py: Python<'_>) -> PyResult<()> {
         let output = &mut lock(py, &self.inner)?.output;
-        py.detach(|| output.close());
+        output.check_open()?;
+        py.detach(|| output.transport.connect()).map_err(os_error)
+    }
+    fn service(&self, py: Python<'_>) -> PyResult<bool> {
+        let state = &mut *lock(py, &self.inner)?;
+        pace::work(py, state, self.channels, |state| state.service()).map_err(os_error)
+    }
+    fn close(&self, py: Python<'_>, blackout: bool) -> PyResult<()> {
+        let state = &mut *lock(py, &self.inner)?;
+        py.detach(|| state.close(blackout));
         Ok(())
+    }
+    #[getter]
+    fn connected(&self, py: Python<'_>) -> PyResult<bool> {
+        Ok(lock(py, &self.inner)?.output.connected())
     }
     #[getter]
     fn closed(&self, py: Python<'_>) -> PyResult<bool> {

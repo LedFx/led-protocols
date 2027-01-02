@@ -24,7 +24,6 @@ from led_protocols import (
     WizSender,
     YeelightSender,
 )
-from led_protocols.e131 import ChannelLayout
 
 
 class _Sender(Protocol):
@@ -40,119 +39,65 @@ def _frame(value: int) -> NDArray[np.uint8]:
 
 
 def _ddp(port: int) -> Opened:
-    sender = DDPSender(3, destination="127.0.0.1", port=port)
+    sender = DDPSender("127.0.0.1", 1, port=port)
     return sender, lambda value: sender.send(_frame(value))
 
 
 def _opc(port: int) -> Opened:
-    sender = OPCSender(1, destination="127.0.0.1", port=port)
+    sender = OPCSender("127.0.0.1", 1, port=port)
     return sender, lambda value: sender.send(_frame(value))
 
 
 def _e131(port: int) -> Opened:
-    sender = E131Sender.unicast(
-        ChannelLayout(3), "127.0.0.1", source_name="test", port=port
-    )
+    sender = E131Sender("127.0.0.1", 1, port=port)
     # Discovery still goes to its group: keep it on loopback.
     sender._engine._test_loopback_multicast()
     return sender, lambda value: sender.send(_frame(value))
 
 
 def _artnet(port: int) -> Opened:
-    sender = ArtNetSender(
-        destination="127.0.0.1",
-        port=port,
-        universe=0,
-        packet_size=510,
-        even_packet_size=True,
-        dmx_start_address=1,
-        pixel_count=1,
-        pixels_per_device=0,
-        pre_amble=b"",
-        post_amble=b"",
-        rgb_order="RGB",
-        white_mode="None",
-        broadcast=False,
-    )
+    sender = ArtNetSender("127.0.0.1", 1, port=port)
     return sender, lambda value: sender.send(_frame(value))
 
 
 def _osc(port: int) -> Opened:
-    sender = OSCSender(
-        destination="127.0.0.1",
-        port=port,
-        pixel_count=1,
-        path="/x",
-        send_type="One_Argument",
-    )
-    return sender, lambda value: sender.send(_frame(value), now=time.monotonic())
+    sender = OSCSender("127.0.0.1", 1, port=port)
+    return sender, lambda value: sender.send(_frame(value))
 
 
 def _realtime(port: int) -> Opened:
-    sender = UDPRealtimeSender(
-        destination="127.0.0.1",
-        port=port,
-        pixel_count=1,
-        packet_type="DRGB",
-        timeout=1,
-        minimise_traffic=False,
-    )
-    return sender, lambda value: sender.send(_frame(value), now=time.monotonic())
+    sender = UDPRealtimeSender("127.0.0.1", 1, port=port, skip_unchanged=False)
+    return sender, lambda value: sender.send(_frame(value))
 
 
 def _nanoleaf(port: int) -> Opened:
-    sender = NanoleafSender(
-        destination="127.0.0.1", port=port, version=1, panel_ids=(7,)
-    )
+    sender = NanoleafSender("127.0.0.1", (7,), port=port)
     return sender, lambda value: sender.send(_frame(value))
 
 
 def _twinkly(port: int) -> Opened:
-    sender = TwinklySender(
-        destination="127.0.0.1",
-        port=port,
-        version=3,
-        token=bytes(8),
-        pixel_count=1,
-        source_pixels=(0,),
-        channel_order=(0, 1, 2),
-    )
+    sender = TwinklySender("127.0.0.1", 1, token=bytes(8), port=port)
     return sender, lambda value: sender.send(_frame(value))
 
 
 def _lifx(port: int) -> Opened:
-    sender = LifxSender(
-        destination="127.0.0.1",
-        port=port,
-        serial=bytes(6),
-        source=2,
-        tile_size=None,
-        pixel_count=1,
-        source_pixels=(0,),
-    )
-
-    def send(value: int) -> None:
-        sender.send(_frame(value))
-
-    return sender, send
+    sender = LifxSender("127.0.0.1", 1, serial=bytes(6), port=port)
+    return sender, lambda value: sender.send(_frame(value))
 
 
 def _wiz(port: int) -> Opened:
-    sender = WizSender(destination="127.0.0.1", port=port)
-
-    def send(value: int) -> None:
-        sender.send(_frame(value))
-
-    return sender, send
+    sender = WizSender("127.0.0.1", port=port)
+    return sender, lambda value: sender.send(_frame(value))
 
 
 def _yeelight(port: int) -> Opened:
-    sender = YeelightSender(destination="127.0.0.1", port=port, method="set_scene")
+    sender = YeelightSender("127.0.0.1", method="set_scene", port=port)
     answer = {"id": 1, "method": "udp_sess_token", "params": {"token": "0" * 32}}
 
     def send(value: int) -> None:
-        if not sender.has_session():
-            sender.open_session()
+        if not sender.connected:
+            with pytest.raises(TimeoutError):
+                sender.connect(0)  # the answer comes below
             sender._engine._test_answer(json.dumps(answer).encode())
         sender.send(_frame(value))
 
@@ -221,30 +166,22 @@ def test_a_closed_receiver_is_refused_until_it_is_bound_again(name: str) -> None
 def test_an_unchanged_osc_frame_finds_the_receiver_gone() -> None:
     receiver = _receiver(0)
     port = int(receiver.getsockname()[1])
-    sender = OSCSender(
-        destination="127.0.0.1",
-        port=port,
-        pixel_count=1,
-        path="/x",
-        send_type="One_Argument",
-        keepalive_interval=0.01,
-    )
+    sender = OSCSender("127.0.0.1", 1, port=port, keepalive_interval=0.01)
     try:
-        sender.send(_frame(1), now=time.monotonic())
+        sender.send(_frame(1))
         assert receiver.recv(65535)
         receiver.close()
-        error = _refused(lambda _: sender.send(_frame(1), now=time.monotonic()))
+        error = _refused(lambda _: sender.send(_frame(1)))
         assert error.errno == errno.ECONNREFUSED
     finally:
         sender.close()
 
 
 def test_multicast_e131_never_raises_without_a_receiver() -> None:
-    sender = E131Sender.multicast(ChannelLayout(3), source_name="test")
+    sender = E131Sender.multicast(1)
     sender._engine._test_loopback_multicast()
     for value in range(50):
         sender.send(_frame(value))
         time.sleep(0.005)
     sender.service()
-    sender.close(False)
-    assert sender._engine.cleanup_error() is None
+    assert sender._engine.close(False) is None

@@ -2,9 +2,9 @@
 use super::*;
 use crate::fuzz::Light;
 
-/// Each step: what the light answers before a frame, the frame, and milliseconds since the
-/// last one.
-pub fn run(source: u32, steps: &[(Vec<Vec<u8>>, [u8; 6], u16)]) {
+/// Each step: what the light answers before a call, the frame to send or None for
+/// `service`, and milliseconds since the last one.
+pub fn run(source: u32, steps: &[(Vec<Vec<u8>>, Option<[u8; 6]>, u16)]) {
     let sources = vec![Some(1), None, Some(0)];
     let packets = Packets::new([7; 6], source, Shape::Strip, 2, sources).unwrap();
     let mut state = State {
@@ -15,36 +15,70 @@ pub fn run(source: u32, steps: &[(Vec<Vec<u8>>, [u8; 6], u16)]) {
         },
         next_sequence: 0,
         channels: Channels::default(),
+        newest: Vec::new(),
+        waiting: false,
         output: Output::new(Light::default(), "127.0.0.1:56700".parse().unwrap()),
+        clock: Clock::new(None),
     };
     let start = Instant::now();
     let (mut now, mut sequence) = (0_u64, 0_u8);
-    // The model: the number of each frame that waits, and when it went out.
-    let mut waiting: Vec<(u8, u64)> = Vec::new();
+    // The model: the number of each frame that waits for its answer and when it went out, the
+    // newest frame if it did not go out, and the answers that nobody has read.
+    let mut in_flight: Vec<(u8, u64)> = Vec::new();
+    let mut unsent: Option<[u8; 6]> = None;
+    let mut unread: Vec<Vec<u8>> = Vec::new();
     for (answers, frame, pause) in steps {
         now += u64::from(*pause);
-        state.output.transport.answers = answers.iter().cloned().collect();
-        state.channels.test_bytes(frame.to_vec());
-        let sent = state.send(start + Duration::from_millis(now)).unwrap();
+        let time = start + Duration::from_millis(now);
+        state
+            .output
+            .transport
+            .answers
+            .extend(answers.iter().cloned());
+        unread.extend(answers.iter().cloned());
+        let (sent, patience) = if let Some(frame) = frame {
+            unsent = Some(*frame);
+            state.channels.test_bytes(frame.to_vec());
+            (state.send(time).unwrap(), 1000)
+        } else {
+            (state.service(time).unwrap(), 800)
+        };
+        let Some(newest) = unsent else {
+            assert!(!sent, "nothing waits");
+            continue;
+        };
 
-        for answer in answers {
+        for answer in unread.drain(..) {
             let field = |at: usize, n: usize| answer.get(at..at + n);
             if field(0, 36).is_some()
                 && field(32, 2) == Some(&[45, 0])
                 && field(4, 4) == Some(&source.to_le_bytes())
             {
-                waiting.retain(|(number, _)| Some(&[*number][..]) != field(23, 1));
+                in_flight.retain(|(number, _)| Some(&[*number][..]) != field(23, 1));
             }
         }
-        waiting.retain(|(_, at)| now - at <= 1000);
-        assert_eq!(sent, waiting.len() < 2, "paced as the acknowledgements say");
+        in_flight.retain(|(_, at)| now - at <= patience);
+        assert_eq!(
+            sent,
+            in_flight.len() < 2,
+            "paced as the acknowledgements say"
+        );
         if sent {
-            waiting.retain(|(number, _)| *number != sequence);
-            waiting.push((sequence, now));
+            in_flight.retain(|(number, _)| *number != sequence);
+            in_flight.push((sequence, now));
             sequence = sequence.wrapping_add(1);
+            unsent = None;
+            // The light's first LED shows the second one of the frame.
+            let packet = state.output.transport.got.last().unwrap();
+            let shown = color([newest[3], newest[4], newest[5]]);
+            assert_eq!(packet[44..52], shown, "the newest frame goes out");
         }
     }
-    for packet in &state.output.transport.got {
+    state.close(true);
+    let got = &state.output.transport.got;
+    for packet in got {
         assert_eq!(packet.len(), 36 + 8 + 82 * 8);
     }
+    let dark = got.last().unwrap()[44..].as_chunks::<8>().0;
+    assert!(dark.iter().all(|led| *led == color([0; 3])));
 }

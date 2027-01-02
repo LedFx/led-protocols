@@ -3,6 +3,9 @@
 A port of frame_length_ok(), FrameReader.feed() and parse_v2() in
 BridgeEmulator/services/entertainment_stream.py, and of the loop in entertainment.py that
 gives the colors to the lights. Copyright the diyHue project, Apache License 2.0.
+
+One rule is the maker's: a message has at most 20 channels. diyHue takes 255.
+https://developers.meethue.com/hue-entertainment/hue-entertainment-api/ (needs an account)
 """
 
 from collections.abc import Sequence
@@ -12,6 +15,7 @@ HEADER = 52
 CHANNEL = 7
 MAX_FRAME = HEADER + 255 * CHANNEL
 RGB = 0
+MOST_CHANNELS = 20
 
 
 class HueArea:
@@ -80,6 +84,9 @@ class HueArea:
         self.messages.append((message[11], message[16:HEADER], list(found)))
         if message[14] != RGB:
             self.refused.append("color space")
+            return
+        if len(found) > MOST_CHANNELS:
+            self.refused.append("more than 20 channels")
             return
         for channel, *color in found:
             if channel in self.channels:

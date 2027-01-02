@@ -34,6 +34,10 @@ fn state(count: usize) -> State<Probe> {
         ),
         ddp: true,
         sequence: 1,
+        clock: Clock::new(None),
+        unsent: false,
+        last: None,
+        service_interval: None,
     }
 }
 #[test]
@@ -88,7 +92,7 @@ fn all_chunks_share_one_200ms_budget() {
 }
 #[test]
 fn warmed_ddp_discard_allocates_nothing() {
-    for color in [Color::RGB, Color::new("GRB", "Accurate").unwrap()] {
+    for color in [Color::RGB, Color::new("GRB", Some("accurate")).unwrap()] {
         let mut s = State {
             banks: banks(150_000, 1, color).unwrap(),
             output: Output::new(
@@ -100,6 +104,10 @@ fn warmed_ddp_discard_allocates_nothing() {
             ),
             ddp: true,
             sequence: 1,
+            clock: Clock::new(None),
+            unsent: false,
+            last: None,
+            service_interval: None,
         };
         s.send(0).unwrap();
         let before = crate::buffer::test_allocation_count();

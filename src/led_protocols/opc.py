@@ -1,21 +1,22 @@
 """Open Pixel Control sender with an owned native UDP transport."""
 
-from ipaddress import IPv4Address, IPv6Address
-
-from led_protocols._sender import _PacketSender
+from led_protocols._sender import Host, _PacketSender
+from led_protocols._validation import _integer
 
 
 class OPCSender(_PacketSender):
-    """One UDP OPC packet; finite RGB values clamp then truncate."""
+    """Open Pixel Control over UDP, which most servers don't take: one datagram a frame."""
 
     _protocol = "opc"
 
     def __init__(
         self,
+        host: Host,
         pixel_count: int,
         *,
-        destination: str | IPv4Address | IPv6Address,
         port: int = 7890,
         channel: int = 0,
     ) -> None:
-        self._initialize(pixel_count, destination, port, channel)
+        _integer(channel, "channel", 0, 255)
+        # What fits in a datagram.
+        self._open(host, pixel_count, 21834, port, channel)

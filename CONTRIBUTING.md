@@ -152,8 +152,8 @@ SHA-256 of each wheel.
 
 The source distribution has the Rust sources, the locked dependencies, the build hook, the
 documentation, the tests with their fixtures, and the CI scripts. It leaves out the simulated
-lights under a copyleft license and their tests, which `excludes` in `pyproject.toml` names. CI
-builds and tests it outside a checkout.
+lights under a copyleft license and their tests, and the program in `native/bench/registered_io`.
+`excludes` in `pyproject.toml` names them. CI builds and tests it outside a checkout.
 
 Which wheels are built is set in `[tool.cibuildwheel]` in `pyproject.toml`, and on which runner
 in `[[tool.release-ci.targets]]`. cibuildwheel's version is pinned once, in the `wheel-build`
@@ -227,6 +227,13 @@ sender tries that first: `send_common`, or `common_pixels` for what only makes b
 nothing for another frame and says so. Only then Python checks the frame, makes an array of it that
 the native code takes, and raises the errors. `tests/test_common_frames.py` sends every kind of
 frame both ways and compares the packets and the errors. Add a new sender to it.
+
+What all senders have in common is the class `Sender` in `src/led_protocols/_sender.py`. Each has its
+own `send`, which calls the engine directly: another Python call in between costs a small frame several
+percent. Tests make a sender inside `_on_wire(Wire(...))` to keep its datagrams, to send them to
+127.0.0.1 in place of the light, or to set the clock. `tests/test_sender_pattern.py` has the rules for
+all of them: add a new sender to its table, and to that of `tests/test_wrong_calls.py`, which calls
+them with wrong settings.
 
 A release build is one unit with link time optimization (`[profile.release]` in
 `native/Cargo.toml`), so measure with `--release`.
@@ -355,6 +362,7 @@ What was found so far:
   before it compares.
 
 `validation/` lists the evidence of earlier measurements, and the commit that has it.
+[`docs/speed-ideas.md`](docs/speed-ideas.md) has ideas that were measured and left out. Add yours there.
 
 ### The recorder
 

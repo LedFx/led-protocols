@@ -12,6 +12,8 @@ pub enum White {
     Brighter,
     /// The least of red, green and blue, taken out of the three.
     Accurate,
+    /// A frame has it: four channels for each LED.
+    Given,
 }
 
 /// The order of a light's color channels, and its white LEDs.
@@ -26,7 +28,7 @@ impl Color {
         order: [0, 1, 2],
         white: White::None,
     };
-    pub fn new(order: &str, white: &str) -> Result<Self, &'static str> {
+    pub fn new(order: &str, white: Option<&str>) -> Result<Self, &'static str> {
         let order = match order {
             "RGB" => [0, 1, 2],
             "RBG" => [0, 2, 1],
@@ -34,41 +36,64 @@ impl Color {
             "GBR" => [1, 2, 0],
             "BRG" => [2, 0, 1],
             "BGR" => [2, 1, 0],
-            _ => return Err("invalid RGB order"),
+            _ => return Err("invalid color order"),
         };
         let white = match white {
-            "None" => White::None,
-            "Zero" => White::Zero,
-            "Brighter" => White::Brighter,
-            "Accurate" => White::Accurate,
+            None => White::None,
+            Some("zero") => White::Zero,
+            Some("brighter") => White::Brighter,
+            Some("accurate") => White::Accurate,
+            Some("given") => White::Given,
             _ => return Err("invalid white mode"),
         };
         Ok(Self { order, white })
+    }
+    /// How many channels an LED has in a frame.
+    pub fn given_channels(self) -> usize {
+        if self.white == White::Given { 4 } else { 3 }
+    }
+    /// Whether a frame goes out as it is.
+    pub fn keeps_frame(self) -> bool {
+        self.order == Self::RGB.order && matches!(self.white, White::None | White::Given)
     }
     /// How many channels an LED has.
     pub fn channels(self) -> usize {
         if self.white == White::None { 3 } else { 4 }
     }
-    /// How many bytes go out for `count` channels of red, green and blue.
+    /// How many bytes go out for `count` channels of a frame.
     pub fn sent_count(self, count: usize) -> Result<usize, &'static str> {
-        if self == Self::RGB {
+        if self.keeps_frame() {
             return Ok(count);
         }
-        if !count.is_multiple_of(3) {
+        let given = self.given_channels();
+        if !count.is_multiple_of(given) {
             return Err("a color order or white LEDs need three channels for each LED");
         }
-        (count / 3)
+        (count / given)
             .checked_mul(self.channels())
             .ok_or("too many channels")
     }
     /// Levels that are bytes already, in this order and with this white. Panics unless
     /// `output` has the channels of exactly the LEDs in `input`.
     pub fn apply(self, input: &[u8], output: &mut [u8]) {
-        // The kernels below write without looking at the lengths.
-        assert!(input.len().is_multiple_of(3));
-        assert_eq!(input.len() / 3 * self.channels(), output.len());
+        if self.white == White::Given {
+            assert!(input.len().is_multiple_of(4));
+            assert_eq!(input.len(), output.len());
+            return given_u8(input, output, self.order);
+        }
         u8(input, output, self.order, self.white);
     }
+}
+
+/// How many levels the kernels below make of `levels` in red, green and blue. They write so
+/// many without a look at the output, and can't take a white that is given.
+fn made_of(levels: usize, white: White) -> Option<usize> {
+    let width = match white {
+        White::None => 3,
+        White::Zero | White::Brighter | White::Accurate => 4,
+        White::Given => return None,
+    };
+    levels.is_multiple_of(3).then(|| levels / 3 * width)
 }
 
 macro_rules! scalar {
@@ -94,27 +119,28 @@ macro_rules! scalar {
 scalar!(scalar_f32, f32);
 scalar!(scalar_f64, f64);
 
-/// Panics, or writes past the end, unless `output` has the channels of exactly the LEDs in
-/// `input`: the NEON kernels don't look at the length. So has each frame of Art-Net.
+/// Like `u8`, for levels that are not bytes yet.
 pub(crate) fn f32(input: &[f32], output: &mut [f32], order: [usize; 3], white: White) {
+    assert_eq!(Some(output.len()), made_of(input.len(), white));
     // Native Linux ARM measurements win for white modes. Mac's compiler wins
     // the large cases; retain its block-SIMD route instead of a size heuristic.
     #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
     if white != White::None && std::arch::is_aarch64_feature_detected!("neon") {
-        // SAFETY: the CPU has NEON. The caller sees to the lengths.
+        // SAFETY: checked feature and lengths; whole blocks, and a scalar tail.
         unsafe {
             return neon_f32(input, output, order, white);
         }
     }
     scalar_f32(input, output, order, white)
 }
-/// As `f32`.
+/// Like `u8`, for levels that are not bytes yet.
 pub(crate) fn f64(input: &[f64], output: &mut [f64], order: [usize; 3], white: White) {
+    assert_eq!(Some(output.len()), made_of(input.len(), white));
     #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
     if matches!(white, White::Brighter | White::Accurate)
         && std::arch::is_aarch64_feature_detected!("neon")
     {
-        // SAFETY: the CPU has NEON. The caller sees to the lengths.
+        // SAFETY: checked feature and lengths; whole blocks, and a scalar tail.
         unsafe {
             return neon_f64(input, output, order, white);
         }
@@ -345,22 +371,32 @@ pub(crate) fn scalar_u8(input: &[u8], output: &mut [u8], order: [usize; 3], whit
         }
     }
 }
-/// Only for `Color::apply`, which checks the lengths. The kernels don't.
+/// Put the colors of LEDs with four channels in order, and leave their white.
+fn given_u8(input: &[u8], output: &mut [u8], order: [usize; 3]) {
+    let leds = input.as_chunks::<4>().0;
+    for (led, out) in leds.iter().zip(output.as_chunks_mut::<4>().0) {
+        *out = [led[order[0]], led[order[1]], led[order[2]], led[3]];
+    }
+}
+/// Put the colors of LEDs in order, and add their white. Panics unless `output` has the
+/// channels of exactly the LEDs in `input`, and for a white that is given.
 fn u8(input: &[u8], output: &mut [u8], order: [usize; 3], white: White) {
+    assert_eq!(Some(output.len()), made_of(input.len(), white));
     if order == [0, 1, 2] && white == White::None {
         output.copy_from_slice(input);
         return;
     }
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("ssse3") {
-        // SAFETY: the CPU has SSSE3, and `apply` has checked the lengths.
+        // SAFETY: checked feature and lengths; bounded loads
+        // and stores in kernel leave the short tail to the portable path.
         unsafe {
             return ssse3_u8(input, output, order, white);
         }
     }
     #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
     if white != White::None && std::arch::is_aarch64_feature_detected!("neon") {
-        // SAFETY: the CPU has NEON, and `apply` has checked the lengths.
+        // SAFETY: checked feature and lengths; whole blocks, and a scalar tail.
         unsafe {
             return neon_u8(input, output, order, white);
         }
@@ -390,6 +426,7 @@ pub(crate) unsafe fn ssse3_u8(input: &[u8], output: &mut [u8], order: [usize; 3]
             White::Zero => ssse3_blocks::<ZERO>(input, output, order, white),
             White::Brighter => ssse3_blocks::<BRIGHTER>(input, output, order, white),
             White::Accurate => ssse3_blocks::<ACCURATE>(input, output, order, white),
+            White::Given => given_u8(input, output, order),
         }
     }
 }
@@ -545,12 +582,38 @@ mod tests {
     }
     #[test]
     fn apply_refuses_an_output_of_another_size() {
-        let color = Color::new("GRB", "Accurate").unwrap();
+        let color = Color::new("GRB", Some("accurate")).unwrap();
         for (input, output) in [(30, 39), (30, 41), (30, 0), (31, 40), (0, 4)] {
             let apply = || color.apply(&vec![1; input], &mut vec![0; output]);
             assert!(std::panic::catch_unwind(apply).is_err());
         }
         color.apply(&[1; 30], &mut [0; 40]);
+    }
+    /// The kernels for ARM rely on it, so each computer has to find it out.
+    #[test]
+    fn every_way_to_a_kernel_refuses_what_it_could_not_take() {
+        fn refuses<L: Copy + Default>(transform: fn(&[L], &mut [L], [usize; 3], White)) {
+            let refused = |input, output, white| {
+                let (input, mut output) = (vec![L::default(); input], vec![L::default(); output]);
+                let call = std::panic::AssertUnwindSafe(|| {
+                    transform(&input, &mut output, [1, 0, 2], white);
+                });
+                std::panic::catch_unwind(call).is_err()
+            };
+            for white in [White::None, White::Zero, White::Brighter, White::Accurate] {
+                let sent = if white == White::None { 300 } else { 400 };
+                assert!(!refused(300, sent, white), "{white:?}");
+                for (input, output) in [(300, sent - 1), (300, sent + 1), (300, 0), (301, sent)] {
+                    assert!(refused(input, output, white), "{white:?} {input} {output}");
+                }
+            }
+            // Four levels for each LED, which the kernels would take for three.
+            assert!(refused(400, 400, White::Given));
+            assert!(refused(300, 400, White::Given));
+        }
+        refuses(super::u8);
+        refuses(super::f32);
+        refuses(super::f64);
     }
     #[test]
     fn all_orders_modes_offsets_and_tails() {

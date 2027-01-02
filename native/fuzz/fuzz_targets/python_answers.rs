@@ -80,8 +80,14 @@ impl Answer {
 struct Step {
     answers: Vec<Answer>,
     color: [u8; 6],
-    again: bool,
+    call: u8,
     pause: u16,
+}
+impl Step {
+    /// Whether a LIFX or WiZ light gets a frame. Else it is `service`.
+    fn sends(&self) -> bool {
+        self.call % 4 != 2
+    }
 }
 
 #[derive(Arbitrary, Debug)]
@@ -100,18 +106,28 @@ fuzz_target!(|input: Input| {
     let steps = input.steps.iter();
     match input.light % 3 {
         0 => {
-            let steps: Vec<_> = steps.map(|s| (answers(s), s.color, s.pause)).collect();
+            let steps: Vec<_> = steps
+                .map(|s| (answers(s), s.sends().then_some(s.color), s.pause))
+                .collect();
             lifx::run(input.source, &steps);
         }
         1 => {
             let steps: Vec<_> = steps
-                .map(|s| (answers(s), three(s.color), s.again, s.pause))
+                .map(|s| {
+                    let call = match s.call % 8 {
+                        1 => yeelight::Call::Connect,
+                        2 => yeelight::Call::Service,
+                        4 => yeelight::Call::Connected,
+                        _ => yeelight::Call::Send(three(s.color)),
+                    };
+                    (answers(s), call, s.pause)
+                })
                 .collect();
             yeelight::run(input.light / 3, &steps);
         }
         _ => {
             let steps: Vec<_> = steps
-                .map(|s| (answers(s), three(s.color), s.pause))
+                .map(|s| (answers(s), s.sends().then_some(three(s.color)), s.pause))
                 .collect();
             wiz::run(input.key, &steps);
         }

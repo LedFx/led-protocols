@@ -14,7 +14,7 @@ The network card cuts the piece into the packets, or the system does if the card
 This is done for a sender to one address. It isn't
 
 - for multicast, the usual way of sACN: each universe goes to a group of its own, and a piece
-  has only one address. With many universes `E131Sender.unicast` is much faster.
+  has only one address. With many universes an `E131Sender` for one receiver is much faster.
 - for a broadcast.
 - for a receiver on the same computer. It would get the packets faster than it can read them.
 
@@ -25,6 +25,8 @@ like it for programs.
 `ethtool -k eth0 | grep tx-udp-segmentation` says whether a card cuts the pieces itself. If it
 does, a capture made on the sending computer (Wireshark, tcpdump) shows the piece as one large
 packet. Capture at the light or at a switch to see the real ones.
+
+[Ideas for speed that we tried](speed-ideas.md) has what is not in the library, and why.
 
 ## Lights that are off
 

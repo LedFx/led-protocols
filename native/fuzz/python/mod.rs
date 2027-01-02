@@ -1,6 +1,9 @@
 //! What the fuzz targets need from inside the library. Only a build with `--cfg fuzzing`, as
 //! cargo-fuzz makes it, has this.
-use crate::transport::{Datagram, DatagramTransport, Deadline};
+use crate::{
+    deadline::Deadline,
+    transport::{Datagram, DatagramTransport},
+};
 use std::{collections::VecDeque, io};
 
 pub mod embed;

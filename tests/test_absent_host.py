@@ -16,7 +16,6 @@ from network_namespace import run_in_network_namespace
 _LAN = """
 import shutil, subprocess, time
 from led_protocols import DDPSender, E131Sender, UDPRealtimeSender
-from led_protocols.e131 import ChannelLayout
 
 HOST = '''
 import os, socket, subprocess, sys
@@ -54,6 +53,7 @@ if made.returncode:
 # A DDP sender with a receiver on loopback, and ICMP errors about its datagrams.
 _FORGED = """
 from led_protocols import DDPSender
+from led_protocols._sender import Wire, _on_wire
 
 receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 # Some systems have a default that holds less than the largest frame here.
@@ -63,10 +63,8 @@ receiver.settimeout(2)
 port = receiver.getsockname()[1]
 
 def open_sender(datagrams, backend, batch_size=64):
-    return DDPSender._test_sender(
-        1440 * datagrams, destination="127.0.0.1", port=port, mode="socket",
-        backend=backend, batch_size=batch_size,
-    )
+    with _on_wire(Wire(backend=backend, batch_size=batch_size)):
+        return DDPSender("127.0.0.1", 480 * datagrams, port=port)
 
 def checksum(data):
     total = sum(struct.unpack(f"!{len(data) // 2}H", data))
@@ -88,7 +86,7 @@ raw = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP)
 
 def outcome(sender, value):
     try:
-        sender.send(bytes([value]) * sender.channel_count)
+        sender.send(bytes([value]) * 3 * sender.pixel_count)
         return None
     except OSError as error:
         return error.errno
@@ -113,25 +111,23 @@ def test_an_absent_host_is_reported_until_it_is_back() -> None:
     result = run_in_network_namespace(
         _LAN
         + """
+import itertools
+
 senders = {
-    "ddp": DDPSender(30, destination="10.9.0.2"),
-    "ddp, seven datagrams": DDPSender(9000, destination="10.9.0.2"),
-    "e131": E131Sender.unicast(
-        ChannelLayout(1024), "10.9.0.2", source_name="test", port=4048
-    ),
-    "realtime": UDPRealtimeSender(
-        destination="10.9.0.2", port=4048, pixel_count=10, packet_type="DRGB",
-        timeout=2, minimise_traffic=False,
-    ),
+    "ddp": DDPSender("10.9.0.2", 10),
+    "ddp, seven datagrams": DDPSender("10.9.0.2", 3000),
+    "e131": E131Sender("10.9.0.2", 341, port=4048),
+    "realtime": UDPRealtimeSender("10.9.0.2", 10, port=4048, skip_unchanged=False),
 }
 
-def send(name, value):
+values = itertools.cycle(range(1, 250))
+
+def send(name):
     sender = senders[name]
-    frame = bytes([value]) * (1024 if name == "e131" else sender.channel_count)
-    if name == "realtime":
-        sender.send(frame, time.monotonic())
-    else:
-        sender.send(frame)
+    leds = {"ddp": 10, "ddp, seven datagrams": 3000, "e131": 341, "realtime": 10}
+    # It changes each time: sACN leaves out a picture that stays the same.
+    frame = bytes([next(values)]) * 3 * leds[name]
+    sender.send(frame)
 
 def tell_host():
     host.stdin.write("\\n")
@@ -143,7 +139,7 @@ def send_for(seconds):
     while time.monotonic() - start < seconds:
         for name in senders:
             try:
-                send(name, 1)
+                send(name)
             except OSError as error:
                 errors[name].append(error.errno)
         time.sleep(0.02)
@@ -186,12 +182,12 @@ def test_an_absent_host_makes_no_send_wait(leds: int) -> None:
     result = run_in_network_namespace(
         _LAN
         + f"""
-sender = DDPSender({leds} * 3, destination="10.9.0.2")
+sender = DDPSender("10.9.0.2", {leds})
 errors, longest = [], 0.0
 for _ in range(120):
     start = time.monotonic()
     try:
-        sender.send(bytes(sender.channel_count))
+        sender.send(bytes(3 * sender.pixel_count))
     except OSError as error:
         errors.append(error.errno)
     longest = max(longest, time.monotonic() - start)
@@ -267,10 +263,7 @@ def test_a_sender_that_reads_answers_tells_these_errors_apart_too(
         + f"""
 from led_protocols import LifxSender
 
-sender = LifxSender(
-    destination="127.0.0.1", port=port, serial=bytes(6), source=2,
-    tile_size=None, pixel_count=1, source_pixels=(0,),
-)
+sender = LifxSender("127.0.0.1", 1, serial=bytes(6), port=port)
 sender.send(bytes(3))
 source_port = receiver.recvfrom(2048)[1][1]
 for _ in range(3):
@@ -342,7 +335,7 @@ def test_errors_during_a_batch_never_split_or_repeat_a_frame(
 import threading
 
 sender = open_sender(40, {backend!r}, {batch_size})
-sender.send(bytes(sender.channel_count))
+sender.send(bytes(3 * sender.pixel_count))
 source_port = receiver.recvfrom(2048)[1][1]
 # From here on Linux answers each datagram with port unreachable. A raw socket
 # still sees them all.
@@ -390,7 +383,7 @@ def test_a_batch_that_an_error_stops_goes_on_from_there(
 import itertools, re, signal, time
 
 sender = open_sender(40, "batched")
-sender.send(bytes(sender.channel_count))
+sender.send(bytes(3 * sender.pixel_count))
 source_port = receiver.recvfrom(2048)[1][1]
 arrived()
 # This sees datagrams and errors in the order in which they arrive.

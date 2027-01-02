@@ -1,5 +1,6 @@
 """A small frame is sent with the GIL, and nobody waits for a send that waits."""
 
+import functools
 import sys
 import sysconfig
 import threading
@@ -9,6 +10,7 @@ from contextlib import contextmanager
 
 import numpy as np
 import pytest
+from colors import CLOCK, captured, sent
 from network_namespace import run_in_network_namespace
 from test_segmentation import (
     Sender,
@@ -23,11 +25,17 @@ from test_segmentation import (
 )
 
 from led_protocols import (
+    DDPSender,
     DmxUsbProEncoder,
     NanoleafSender,
+    OSCSender,
+    TwinklySender,
+    UDPRealtimeSender,
     WizSender,
     YeelightSender,
 )
+from led_protocols import Sender as AnySender
+from led_protocols._sender import Wire
 from led_protocols.dmx_usb_pro import DmxUsbProLayout
 from led_protocols.encoders import encode_openrgb
 from led_protocols.frames import Frame
@@ -64,12 +72,9 @@ def _a_busy_thread() -> Generator[None]:
 
 
 def nanoleaf(leds: int, way: Way) -> NanoleafSender:
-    return NanoleafSender._test_sender(
-        destination=way.host,
-        port=way.port,
-        version=2,
-        panel_ids=tuple(range(leds)),
-        mode=way.mode,
+    panels = tuple(range(leds))
+    return captured(
+        lambda: NanoleafSender(way.host, panels, port=way.port), Wire(mode=way.mode)
     )
 
 
@@ -94,16 +99,47 @@ def test_a_small_frame_does_not_wait_for_a_busy_thread(
     assert waits < 15
 
 
+@pytest.mark.parametrize(
+    "make",
+    [
+        DDPSender,
+        OSCSender,
+        UDPRealtimeSender,
+        functools.partial(TwinklySender, token=bytes(8)),
+    ],
+    ids=["ddp", "osc", "realtime", "twinkly"],
+)
+def test_a_repeat_does_not_wait_for_a_busy_thread(
+    make: Callable[[str, int], AnySender],
+) -> None:
+    sender = captured(lambda: make("127.0.0.1", LEDS))
+    sender.send(bytes(LEDS * 3))
+
+    def repeat(_: Frame) -> None:
+        CLOCK.now += 10
+        sender.service()
+
+    with _a_busy_thread():
+        waits = _waits(repeat)
+    assert waits < 15
+    assert len(sent(sender)) >= FRAMES
+
+
 def test_a_few_pixels_do_not_wait_for_a_busy_thread() -> None:
-    lamp = YeelightSender._test_sender(method="set_scene")
-    bar = WizSender._test_sender(run_widths=(20,) * 12)
+    lamp = captured(lambda: YeelightSender("127.0.0.1", method="set_scene"))
+    with pytest.raises(TimeoutError):
+        lamp.connect(0)  # without waiting for the answer
+    bar = captured(lambda: WizSender("127.0.0.1", run_widths=(20,) * 12))
     box = DmxUsbProEncoder()
     light = box.add(DmxUsbProLayout(pixel_count=LEDS))
 
     def send(frame: Frame) -> None:
         assert isinstance(frame, np.ndarray)
         lamp.send(frame[:1])
+        lamp.service()
+        assert not lamp.connected
         bar.send(frame[:12])
+        bar.service()
         light.fill(frame)
         box.encode()
 
@@ -143,7 +179,7 @@ def tick():
 
 thread = threading.Thread(target=tick, daemon=True)
 thread.start()
-sender = DDPSender(1440, destination="127.0.0.1", port=light.getsockname()[1])
+sender = DDPSender("127.0.0.1", 480, port=light.getsockname()[1])
 error = None
 for frame in range(10000):
     before = ticks

@@ -85,13 +85,28 @@ fn add<T: DatagramTransport>(
 /// Three universes with a channel each, part 0, with sync universe 63999.
 fn sender_to(receiver: Option<&str>) -> Sender<Script> {
     let address = receiver.map(|a| a.parse().unwrap());
-    let mut s = Sender::new(script(), address, sync_packet(63999), None).unwrap();
+    let mut s = Sender::new(script(), address, sync_packet(63999), None, clock()).unwrap();
     add(&mut s, 1, placement(3, 0, 1), receiver);
     s
 }
 fn send(s: &mut Sender<Script>, bytes: &[u8], now: f64) -> io::Result<()> {
     assert!(s.universes.fill(0, bytes));
-    s.send(now)
+    send_all(s, now).and(Ok(()))
+}
+thread_local! {
+    static NOW: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+/// The time that `send`, `send_all` and `service` have set, in seconds.
+fn clock() -> Clock {
+    Clock::new(Some(Box::new(|| Duration::from_secs_f64(NOW.get()))))
+}
+fn send_all<T: DatagramTransport>(s: &mut Sender<T>, now: f64) -> io::Result<bool> {
+    NOW.set(now);
+    s.send()
+}
+fn service<T: DatagramTransport>(s: &mut Sender<T>, now: f64) -> io::Result<bool> {
+    NOW.set(now);
+    s.service()
 }
 fn committed(s: &mut Sender<Script>) -> Vec<Vec<u8>> {
     s.universes.packets(Bank::Committed).1.to_vec()
@@ -108,11 +123,11 @@ fn addresses(destinations: &[SocketAddrV4]) -> Vec<String> {
     destinations.iter().map(ToString::to_string).collect()
 }
 #[test]
-fn prefixes_failure_preserves_commit_and_replays_committed() {
+fn a_frame_that_failed_goes_out_with_the_next_service() {
     for prefix in 0..=3 {
         let mut s = sender();
         send(&mut s, &[1, 2, 3], 0.0).unwrap();
-        s.service(0.0).unwrap();
+        service(&mut s, 0.0).unwrap();
         let before = committed(&mut s);
         let counters = s.counters.datagrams;
         s.transport.steps = if prefix == 0 {
@@ -125,12 +140,15 @@ fn prefixes_failure_preserves_commit_and_replays_committed() {
         assert_eq!(s.counters.datagrams, counters + prefix as u64);
         s.transport.steps.clear();
         let start = s.transport.packets.len();
-        s.service(1.0).unwrap();
+        assert!(service(&mut s, 0.1).unwrap());
         assert_eq!(s.transport.packets.len() - start, 4);
         for (i, p) in s.transport.packets[start..start + 3].iter().enumerate() {
             assert_eq!(p[111], if i < prefix { 2 } else { 1 });
-            assert_eq!(p[126..], before[i][126..]);
+            assert_eq!(p[126], 9 - i as u8);
         }
+        // Then it is due again after its interval.
+        assert!(!service(&mut s, 0.8).unwrap());
+        assert!(service(&mut s, 1.0).unwrap());
     }
 }
 #[test]
@@ -139,13 +157,13 @@ fn partial_first_frame_requires_only_used_termination() {
     s.transport.steps = VecDeque::from([Ok(1), Err(io::Error::other("fail"))]);
     assert!(send(&mut s, &[1, 2, 3], 0.0).is_err());
     let start = s.transport.packets.len();
-    s.close(false, 0.0);
+    s.close(false);
     assert_eq!(s.transport.packets.len() - start, 3);
     assert!(s.transport.packets[start..].iter().all(|p| p[112] == 0x40));
     assert!(s.transport.closed);
-    s.close(true, 0.0);
+    s.close(true);
     assert_eq!(s.transport.packets.len() - start, 3);
-    s.service(100.0).unwrap();
+    service(&mut s, 100.0).unwrap();
 }
 #[test]
 fn deadline_stops_shutdown_and_releases_transport() {
@@ -156,7 +174,7 @@ fn deadline_stops_shutdown_and_releases_transport() {
     s.native_clock = Box::new(move || *clock.lock().unwrap());
     s.transport.time = Some(time);
     let start = s.counters.datagrams;
-    s.close(true, 0.0);
+    s.close(true);
     assert!(s.counters.datagrams - start <= 7);
     assert!(s.transport.closed);
 }
@@ -167,7 +185,7 @@ fn no_deadline_ends_what_goes_into_memory() {
         packets: Vec::new(),
     });
     let receiver = RECEIVER.parse().unwrap();
-    let mut s = Sender::new(memory, Some(receiver), sync_packet(63999), None).unwrap();
+    let mut s = Sender::new(memory, Some(receiver), sync_packet(63999), None, clock()).unwrap();
     add(&mut s, 1, placement(3, 0, 1), Some(RECEIVER));
     // A computer that stands still for a second whenever it looks at the clock.
     let time = Mutex::new(Instant::now());
@@ -177,14 +195,13 @@ fn no_deadline_ends_what_goes_into_memory() {
         *now
     });
     assert!(s.universes.fill(0, &[1, 2, 3]));
-    s.send(0.0).unwrap();
+    send_all(&mut s, 0.0).unwrap();
     // Three universes and a sync; then discovery, and all of them again.
     assert_eq!(s.transport.captures().len(), 4);
-    s.service(1.0).unwrap();
+    service(&mut s, 1.0).unwrap();
     assert_eq!(s.transport.captures().len(), 9);
     // Dark with a sync, and the end of each stream three times.
-    s.close(true, 1.0);
-    assert_eq!(s.cleanup_error, None);
+    assert_eq!(s.close(true), None);
     assert_eq!(s.transport.captures().len(), 22);
     assert_eq!(s.counters.errors, 0);
 }
@@ -204,7 +221,7 @@ fn zero_progress_and_expired_deadline_are_errors() {
         *now
     });
     // Discovery's missed deadline is counted; the refresh's fails service.
-    assert!(s.service(1.0).is_err());
+    assert!(service(&mut s, 1.0).is_err());
     assert_eq!(s.counters.datagrams, before);
 }
 
@@ -219,6 +236,7 @@ fn discard_sender_does_not_allocate_after_setup() {
         Some(RECEIVER.parse().unwrap()),
         vec![0; 49],
         None,
+        clock(),
     )
     .unwrap();
     // Two parts in all universes: one of them never has a new frame.
@@ -229,37 +247,33 @@ fn discard_sender_does_not_allocate_after_setup() {
     let before = crate::buffer::test_allocation_count();
     for i in 0..100 {
         sender.universes.fill(filled, &bytes);
-        sender.send(i as f64).unwrap();
-        sender.service(i as f64).unwrap();
+        send_all(&mut sender, i as f64).unwrap();
+        service(&mut sender, i as f64).unwrap();
     }
     assert_eq!(crate::buffer::test_allocation_count(), before);
 }
 
 #[test]
-fn no_discovery_or_refresh_without_complete_first_frame() {
-    for prefix in [1, 3] {
+fn a_first_frame_that_failed_goes_out_with_the_next_service() {
+    for prefix in [0, 1, 3] {
         let mut sender = sender();
-        sender.service(100.0).unwrap();
+        service(&mut sender, 100.0).unwrap();
         assert!(sender.transport.packets.is_empty());
-        sender.transport.steps = VecDeque::from([Ok(prefix), Err(io::Error::other("failure"))]);
+        let accepted = (prefix > 0).then_some(Ok(prefix));
+        let failure = Err(io::Error::other("failure"));
+        sender.transport.steps = accepted.into_iter().chain([failure]).collect();
         assert!(send(&mut sender, &[1, 2, 3], 0.0).is_err());
         assert!(sender.last_data.is_none());
-        let before = sender.counters.datagrams;
-        sender.service(100.0).unwrap();
-        assert_eq!(sender.counters.datagrams, before);
         assert_eq!(sender.transport.packets.len(), prefix);
-        sender.transport.steps.clear();
-        let start = sender.transport.packets.len();
-        send(&mut sender, &[1, 2, 3], 100.0).unwrap();
-        assert_eq!(
-            sender.transport.packets[start..]
-                .iter()
-                .map(Vec::len)
-                .collect::<Vec<_>>(),
-            vec![638, 638, 638, 49]
-        );
-        sender.service(100.0).unwrap();
-        assert_eq!(sender.transport.packets.last().unwrap().len(), 120);
+        // At once, and the source is announced once it has sent something.
+        assert!(service(&mut sender, 0.0).unwrap());
+        service(&mut sender, 0.0).unwrap();
+        let mut sizes: Vec<_> = sender.transport.packets[prefix..]
+            .iter()
+            .map(Vec::len)
+            .collect();
+        sizes.sort_unstable();
+        assert_eq!(sizes, vec![49, 120, 638, 638, 638]);
     }
 }
 
@@ -305,7 +319,7 @@ fn failed_discovery_never_fails_service_and_waits_its_interval() {
     s.transport.no_multicast_route = true;
     let sent = s.transport.destinations.len();
     // Discovery fails, and the refresh that is due still goes out.
-    s.service(1.0).unwrap();
+    service(&mut s, 1.0).unwrap();
     assert_eq!(s.counters.errors, 1);
     assert_eq!(
         addresses(&s.transport.destinations[sent..]),
@@ -319,9 +333,9 @@ fn failed_discovery_never_fails_service_and_waits_its_interval() {
             .iter()
             .any(|d| d.to_string() == DISCOVERY_GROUP)
     };
-    s.service(1.5).unwrap();
+    service(&mut s, 1.5).unwrap();
     assert!(!discovered(&s));
-    s.service(11.0).unwrap();
+    service(&mut s, 11.0).unwrap();
     assert!(discovered(&s));
     assert_eq!(s.counters.errors, 1);
 }
@@ -330,7 +344,7 @@ fn multicast_discovery_that_cannot_go_out_is_counted_not_raised() {
     let mut s = multicast_sender();
     send(&mut s, &[1, 2, 3], 0.0).unwrap();
     s.transport.steps = VecDeque::from([Err(io::ErrorKind::NetworkUnreachable.into())]);
-    s.service(0.0).unwrap();
+    service(&mut s, 0.0).unwrap();
     assert_eq!(s.counters.errors, 1);
 }
 #[test]
@@ -370,13 +384,13 @@ fn shown(s: &Sender<Script>, start: usize) -> Vec<Option<[u8; 2]>> {
 }
 #[test]
 fn a_removed_part_goes_dark_and_the_others_keep_the_picture_that_went_out() {
-    let mut s = Sender::new(script(), None, sync_packet(63999), None).unwrap();
+    let mut s = Sender::new(script(), None, sync_packet(63999), None, clock()).unwrap();
     // Universe 1 has both parts, universe 2 only the second.
     let first = add(&mut s, 1, placement(1, 0, 2), None);
     let second = add(&mut s, 1, placement(3, 1, 2), None);
     s.universes.fill(first, &[1]);
     s.universes.fill(second, &[2, 3, 4]);
-    s.send(0.0).unwrap();
+    send_all(&mut s, 0.0).unwrap();
     assert_eq!(shown(&s, 0), vec![Some([1, 2]), Some([3, 4]), None]);
     // A new frame that waits for the next picture does not go out early.
     s.universes.fill(first, &[9]);
@@ -390,8 +404,8 @@ fn a_removed_part_goes_dark_and_the_others_keep_the_picture_that_went_out() {
     let ended = &s.transport.destinations[start + 3..];
     assert_eq!(addresses(ended), vec!["239.255.0.2:5568"; 3]);
     let start = s.transport.packets.len();
-    s.send(0.1).unwrap();
-    s.service(1.0).unwrap();
+    send_all(&mut s, 0.1).unwrap();
+    service(&mut s, 1.0).unwrap();
     let levels = shown(&s, start);
     assert_eq!(levels[..2], [Some([9, 0]), None]);
     assert!(!levels.contains(&Some([0, 0])));
@@ -399,7 +413,7 @@ fn a_removed_part_goes_dark_and_the_others_keep_the_picture_that_went_out() {
     let again = add(&mut s, 2, placement(1, 0, 2), None);
     s.universes.fill(again, &[6]);
     let start = s.transport.packets.len();
-    s.send(1.1).unwrap();
+    send_all(&mut s, 1.1).unwrap();
     let numbers: Vec<u8> = s.transport.packets[start..start + 2]
         .iter()
         .map(|p| p[111])
@@ -419,9 +433,9 @@ fn what_a_failed_removal_leaves_lit_goes_dark_with_the_next_packets() {
             assert!(!s.universes.fill(0, &[1, 2, 3]));
             let start = s.transport.packets.len();
             if by_service {
-                s.service(1.0).unwrap();
+                service(&mut s, 1.0).unwrap();
             } else {
-                s.send(1.0).unwrap();
+                send_all(&mut s, 1.0).unwrap();
             }
             let data: Vec<_> = s.transport.packets[start..]
                 .iter()
@@ -432,12 +446,11 @@ fn what_a_failed_removal_leaves_lit_goes_dark_with_the_next_packets() {
             assert!(data[..3].iter().all(|p| p[112] == 0));
             assert!(data[3..].iter().all(|p| p[112] == 0x40));
             let start = s.transport.packets.len();
-            s.send(2.0).unwrap();
-            s.service(20.0).unwrap();
+            send_all(&mut s, 2.0).unwrap();
+            service(&mut s, 20.0).unwrap();
             assert!(s.remove(0).is_none());
-            s.close(true, 21.0);
+            assert!(s.close(true).is_none());
             assert_eq!(s.transport.packets.len(), start);
-            assert!(s.cleanup_error.is_none());
         }
     }
 }
@@ -448,7 +461,7 @@ fn closing_darkens_what_a_failed_removal_left_lit() {
     s.transport.steps = VecDeque::from([Err(io::ErrorKind::HostUnreachable.into())]);
     assert!(s.remove(0).is_some());
     let start = s.transport.packets.len();
-    s.close(true, 1.0);
+    s.close(true);
     assert_eq!(
         shown(&s, start)[..4],
         [Some([0, 0]), Some([0, 0]), Some([0, 0]), None]
@@ -458,45 +471,80 @@ fn closing_darkens_what_a_failed_removal_left_lit() {
 #[test]
 fn a_new_part_is_never_black_after_a_first_picture_that_failed() {
     let fail_after_one = || VecDeque::from([Ok(1), Err(io::Error::other("failed"))]);
-    let mut s = Sender::new(script(), None, sync_packet(63999), None).unwrap();
+    let mut s = Sender::new(script(), None, sync_packet(63999), None, clock()).unwrap();
     // Universe 1 has the first two parts, universe 2 the second, universe 9 the third.
     let first = add(&mut s, 1, placement(1, 0, 2), None);
     let third = add(&mut s, 9, placement(1, 0, 2), None);
     s.universes.fill(first, &[1]);
     s.universes.fill(third, &[5]);
-    s.send(0.0).unwrap();
-    s.service(0.0).unwrap(); // Discovery is out of the way.
+    send_all(&mut s, 0.0).unwrap();
+    service(&mut s, 0.0).unwrap(); // Discovery is out of the way.
     let second = add(&mut s, 1, placement(3, 1, 2), None);
     s.universes.fill(second, &[2, 3, 4]);
-    s.transport.steps = fail_after_one();
-    assert!(s.send(0.1).is_err());
     // The last picture has no second part, so only universe 9 is sent again.
     let start = s.transport.packets.len();
-    s.service(1.0).unwrap();
+    service(&mut s, 1.0).unwrap();
     assert_eq!(shown(&s, start), [Some([5, 0]), None]);
+    s.transport.steps = fail_after_one();
+    assert!(send_all(&mut s, 1.0).is_err());
+    let start = s.transport.packets.len();
+    service(&mut s, 1.0).unwrap();
+    let picture = [Some([1, 2]), Some([3, 4]), Some([5, 0]), None];
+    assert_eq!(shown(&s, start), picture);
     // A new frame of one part, and the frame that failed of the other.
     let start = s.transport.packets.len();
     s.universes.fill(first, &[7]);
-    s.send(1.1).unwrap();
+    send_all(&mut s, 1.1).unwrap();
     let picture = [Some([7, 2]), Some([3, 4]), Some([5, 0]), None];
     assert_eq!(shown(&s, start), picture);
     let start = s.transport.packets.len();
-    s.service(2.0).unwrap();
+    service(&mut s, 2.0).unwrap();
     assert_eq!(shown(&s, start), picture);
     // Removed right after a picture that failed: the rest is as it last was whole.
     s.universes.fill(first, &[8]);
     s.transport.steps = fail_after_one();
-    assert!(s.send(2.1).is_err());
+    assert!(send_all(&mut s, 2.1).is_err());
     let start = s.transport.packets.len();
     assert_eq!(s.remove(second), None);
     assert_eq!(shown(&s, start)[..3], [Some([7, 0]), Some([0, 0]), None]);
     for refresh in [false, true] {
         let start = s.transport.packets.len();
         if refresh {
-            s.service(3.1).unwrap();
+            service(&mut s, 3.1).unwrap();
         } else {
-            s.send(2.2).unwrap();
+            send_all(&mut s, 2.2).unwrap();
         }
         assert_eq!(shown(&s, start), [Some([8, 0]), Some([5, 0]), None]);
     }
+}
+#[test]
+fn an_unchanged_picture_is_never_left_out_after_an_error() {
+    let mut s = sender();
+    for went_out in [true, true, true, false] {
+        assert!(s.universes.fill(0, &[1, 2, 3]));
+        assert_eq!(send_all(&mut s, 0.0).unwrap(), went_out);
+    }
+    // The receiver may have any part of the picture that failed.
+    s.transport.steps = VecDeque::from([Ok(1), Err(io::Error::other("failed"))]);
+    assert!(send(&mut s, &[9, 2, 3], 0.1).is_err());
+    for went_out in [true, true, true, false] {
+        assert!(s.universes.fill(0, &[1, 2, 3]));
+        assert_eq!(send_all(&mut s, 0.1).unwrap(), went_out);
+    }
+}
+#[test]
+fn an_unchanged_picture_goes_out_after_a_removal_that_failed() {
+    let mut s = sender();
+    // In a universe of the first part.
+    let part = add(&mut s, 1, placement(1, 5, 512), Some(RECEIVER));
+    assert!(s.universes.fill(part, &[7]));
+    for went_out in [true, true, true, false] {
+        assert!(s.universes.fill(0, &[1, 2, 3]));
+        assert_eq!(send_all(&mut s, 0.0).unwrap(), went_out);
+    }
+    s.transport.steps = VecDeque::from([Err(io::Error::other("failed"))]);
+    assert!(s.remove(part).is_some());
+    assert!(send_all(&mut s, 0.0).unwrap());
+    let first = &s.transport.packets[s.transport.packets.len() - 4];
+    assert_eq!(first[126..132], [1, 0, 0, 0, 0, 0]);
 }

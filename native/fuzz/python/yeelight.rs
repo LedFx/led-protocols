@@ -30,23 +30,35 @@ fn contains(answer: &[u8], text: &[u8]) -> bool {
     (0..answer.len()).any(|i| answer[i..].starts_with(text))
 }
 
-/// Each step: what the lamp answers before a frame, the color, whether the session is opened
-/// again first, and milliseconds since the last one.
-pub fn run(method: u8, steps: &[(Vec<Vec<u8>>, [u8; 3], bool, u16)]) {
+/// What a step calls.
+pub enum Call {
+    Send([u8; 3]),
+    Service,
+    Connect,
+    Connected,
+}
+
+/// Each step: what the lamp answers before a call, the call, and milliseconds since the last
+/// one.
+pub fn run(method: u8, steps: &[(Vec<Vec<u8>>, Call, u16)]) {
     let method = [Method::Scene, Method::BackScene, Method::BackRgb][usize::from(method % 3)];
     let output = Output::new(Lamp::default(), "127.0.0.1:55444".parse().unwrap());
     let mut state = State::new(method, output);
     let (mut expected, mut asked, mut now) = (None, false, 0.0);
-    for (answers, color, open, pause) in steps {
+    for (answers, call, pause) in steps {
         now += f64::from(*pause) / 1000.0;
-        if *open {
-            state.open_session().unwrap();
-            asked = true;
-        }
         state.output.transport.answers = answers.iter().cloned().collect();
-        state.channels.test_bytes(color.to_vec());
         let before = state.output.transport.got.len();
-        let shown = state.send(now).unwrap();
+        let (shown, open) = match call {
+            Call::Send(color) => {
+                state.channels.test_bytes(color.to_vec());
+                (state.send(now).unwrap(), false)
+            }
+            Call::Service => (state.service(now).unwrap(), false),
+            Call::Connect => (false, state.connect(now).unwrap()),
+            Call::Connected => (false, state.connected(now)),
+        };
+        // Each of them reads the answers first.
         for answer in answers {
             if asked
                 && contains(answer, b"\"udp_sess_token\"")
@@ -57,13 +69,25 @@ pub fn run(method: u8, steps: &[(Vec<Vec<u8>>, [u8; 3], bool, u16)]) {
             }
         }
         assert_eq!(state.token.map(|t| t.to_vec()), expected);
+        assert!(!open || expected.is_some());
         let sent = &state.output.transport.got[before..];
         assert!(!shown || !sent.is_empty());
         for message in sent {
+            assert!(message.ends_with(b"}\r\n"));
+            if contains(message, b"\"udp_sess_new\"") {
+                assert!(matches!(call, Call::Connect) && !open);
+                asked = true;
+                continue;
+            }
             let token = expected
                 .as_ref()
-                .expect("nothing goes out without a session");
-            assert!(contains(message, token) && message.ends_with(b"}\r\n"));
+                .expect("nothing else goes out without a session");
+            assert!(contains(message, token));
         }
     }
+    let before = state.output.transport.got.len();
+    state.close(true);
+    let last = state.output.transport.got[before..].last();
+    assert_eq!(last.is_some(), expected.is_some());
+    assert!(last.is_none_or(|message| contains(message, b"set_power\",\"params\":[\"off\"")));
 }

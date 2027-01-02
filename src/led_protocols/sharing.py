@@ -1,10 +1,18 @@
-"""Which lights can share Art-Net or sACN universes: each has channels of its own."""
+"""Lights that share universes: each has channels of its own."""
 
-from typing import Protocol
+import threading
+from collections.abc import Callable, Sized
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Protocol
+
+from led_protocols import _native
+from led_protocols._sender import _Output, override
+from led_protocols._validation import _named_by_call
+from led_protocols.frames import Frame
 
 
 class UniverseLayout(Protocol):
-    """What ArtNetLayout and ChannelLayout have in common."""
+    """What ArtNetLayout, E131Layout, DmxUsbProLayout and RawUniverse have in common."""
 
     @property
     def universes(self) -> tuple[int, ...]: ...
@@ -19,6 +27,104 @@ class UniverseLayout(Protocol):
         """How many channels the light uses in a universe before it goes on in the
         next one."""
         ...
+
+
+@dataclass(frozen=True)
+class RawUniverse:
+    """A universe whose channels the program sets itself: see add_universe()."""
+
+    universe: int
+    size: int = 512
+
+    @property
+    def universes(self) -> tuple[int, ...]:
+        return (self.universe,)
+
+    @property
+    def channel_positions(self) -> range:
+        first = self.universe * 512
+        return range(first, first + self.size)
+
+    @property
+    def universe_size(self) -> int:
+        return 512
+
+
+class _NativePart(Protocol):
+    def fill_common(self, frame: object) -> bool: ...
+    def fill(self, frame: object) -> None: ...
+
+
+class Part:
+    """One light of a shared sender or of a DmxUsbProEncoder. Their add() makes one.
+
+    layout is what it was added with, or a RawUniverse.
+    """
+
+    layout: UniverseLayout
+
+    def __init__(
+        self,
+        layout: UniverseLayout,
+        native: _NativePart,
+        normalized: Callable[[Frame], Frame],
+        remove: Callable[[], None],
+    ) -> None:
+        self.layout = layout
+        self._native = native
+        self._normalized = normalized
+        self._remove = remove
+
+    def fill(self, frame: Frame) -> None:
+        """Put a frame into the light's channels of the next picture. Sends nothing.
+
+        For a raw universe a frame has a level for each channel. Raises RuntimeError once
+        the light is removed or the sender closed.
+        """
+        if not self._native.fill_common(frame):
+            self._native.fill(self._normalized(frame))
+
+    def remove(self) -> None:
+        """Take the light out, which clears its channels.
+
+        A shared sender turns them dark at once, and the other lights in their universes
+        show their last picture once more. In sACN a universe without another light ends
+        its stream. If this can't go out, it is logged, and the next send() does it.
+
+        With a DmxUsbProEncoder the next encode() has them dark.
+
+        A second call does nothing.
+        """
+        self._remove()
+
+
+@_named_by_call
+class _SharedSender(_Output):
+    """What SharedArtNetSender and SharedE131Sender have in common."""
+
+    # For adding and removing. The engine has a lock of its own.
+    _lock: threading.Lock
+
+    if TYPE_CHECKING:
+        # Read-only, so that each can have its own types.
+        @property
+        @override
+        def _engine(self) -> _native.ArtNetEngine | _native.Engine: ...
+
+        # What is known of each light, by its native part.
+        @property
+        def _lights(self) -> Sized: ...
+
+    def send(self) -> bool:
+        """Send one picture of all lights. One without a new frame shows its last.
+
+        False if no light has had a frame yet, and in sACN also if the picture was left
+        out as unchanged. Raises what Sender.send() raises.
+        """
+        return self._engine.send()
+
+    def _what(self) -> str:
+        return f"{len(self._lights)} light{'' if len(self._lights) == 1 else 's'}"
 
 
 class ChannelsTaken(ValueError):
