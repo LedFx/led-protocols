@@ -11,14 +11,18 @@ autobins = false
 cargo-fuzz = true
 
 [workspace]
-members = ["transport", "transport/python", "transport/socket2", "transport/system"]
+members = ["python", "transport", "transport/python", "transport/socket2", "transport/system"]
 
 [features]
-default = ["transport"]
+default = ["python", "transport"]
+# The targets that have the whole library in them, which needs Python.
+python = ["dep:led-protocols-python", "dep:arbitrary"]
 # Those of the transport. Without a fuzzer "cargo test -p transport-programs" runs them.
 transport = ["dep:transport-programs"]
 
 [dependencies]
+arbitrary = { version = "1", features = ["derive"], optional = true }
+led-protocols-python = { path = "python", optional = true }
 transport-programs = { path = "transport", optional = true }
 
 [target.'cfg(unix)'.dependencies]
@@ -54,6 +58,30 @@ doc = false
 name = "kernels_convert"
 path = "fuzz_targets/kernels_convert.rs"
 doc = false
+
+[[bin]]
+name = "python_answers"
+path = "fuzz_targets/python_answers.rs"
+required-features = ["python"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "python_dtls"
+path = "fuzz_targets/python_dtls.rs"
+required-features = ["python"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "python_calls"
+path = "fuzz_targets/python_calls.rs"
+required-features = ["python"]
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "transport_send"

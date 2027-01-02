@@ -464,3 +464,7 @@ pub(crate) fn music_lines(
 #[cfg(test)]
 #[path = "../tests/yeelight.rs"]
 mod tests;
+
+#[cfg(fuzzing)]
+#[path = "../fuzz/python/yeelight.rs"]
+pub mod fuzz;

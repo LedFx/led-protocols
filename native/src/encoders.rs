@@ -30,7 +30,7 @@ impl Channels {
         }
         self.original.snapshot(py, input, kind, count)
     }
-    #[cfg(test)]
+    #[cfg(any(test, fuzzing))]
     pub(crate) fn test_bytes(&mut self, bytes: Vec<u8>) {
         self.original.bytes = bytes;
         self.original.kind = 0;

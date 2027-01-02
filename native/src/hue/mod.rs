@@ -839,3 +839,7 @@ mod binding_tests {
         );
     }
 }
+
+#[cfg(fuzzing)]
+#[path = "../../fuzz/python/hue.rs"]
+pub mod fuzz;

@@ -375,3 +375,7 @@ impl Engine {
         Ok(sender.universes.packets(Bank::Committed).1.to_vec())
     }
 }
+
+#[cfg(fuzzing)]
+#[path = "../fuzz/python/mod.rs"]
+pub mod fuzz;
