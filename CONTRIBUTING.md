@@ -107,6 +107,13 @@ The private `_native` module and the `_test_*` methods are not part of the API.
 in `docs/protocols/` and a row in the README's table. Correct the page in the pull request that
 changes what the sender does.
 
+## License of contributions
+
+The library is under `MIT OR Apache-2.0`. Unless you say otherwise, what you contribute is under
+both licenses too, as section 5 of the Apache license has it, without further terms. Don't bring
+code of others under another license into the library. Simulated lights may have it, with the
+[rules for them](tests/reference/README.md#rules).
+
 ## Pull requests and CI
 
 The title is a [Conventional Commit](https://www.conventionalcommits.org), since it becomes the

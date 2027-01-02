@@ -20,3 +20,13 @@ AWA, DMX USB Pro, WiZ and Yeelight are new in 0.13 and have the same rule.
 - If your program counted on 256 being 0 again, take the level modulo 256 yourself:
   `frame % 256`.
 - No sender raises `OverflowError` any more. NaN raises `ValueError` everywhere, as before.
+
+## The color of a LIFX light
+
+Hue and saturation are rounded to the nearest number, where they were rounded down. The hue grows
+by up to 2 of 65536 and the saturation by up to 1 of 65535. Brightness stays.
+
+## License
+
+From 0.13 on the library is under [MIT](../LICENSE-MIT) or [Apache-2.0](../LICENSE-APACHE), as you
+like. Versions up to 0.12.0 are under GPL-3.0.

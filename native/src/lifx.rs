@@ -40,33 +40,43 @@ const KELVIN: u16 = 3500;
 const FRAMES_IN_FLIGHT: usize = 2;
 const ACKNOWLEDGEMENT_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// A colour as LIFX takes it: hue, saturation, brightness and colour
-/// temperature. In f32, step for step as LedFx computed it with NumPy.
+/// A colour as LIFX takes it: hue, saturation, brightness and colour temperature.
+/// Hue is a 65536th of the circle, and the next two go to 65535, each rounded:
+/// <https://lan.developer.lifx.com/docs/representing-color-with-hsbk>.
 fn color(rgb: [u8; 3]) -> [u8; COLOR_BYTES] {
-    let [r, g, b] = rgb.map(|level| f32::from(level) / 255.0);
-    let brightness = r.max(g).max(b);
-    let spread = brightness - r.min(g).min(b);
-    // In sixths of the colour circle.
-    let hue = if spread == 0.0 {
-        0.0
-    } else if brightness == b {
-        (r - g) / spread + 4.0
-    } else if brightness == g {
-        (b - r) / spread + 2.0
-    } else if g < b {
-        (g - b) / spread + 6.0
+    let [red, green, blue] = rgb.map(u32::from);
+    let brightness = red.max(green).max(blue);
+    let spread = brightness - red.min(green).min(blue);
+    // Red, green and blue are at 0, 2 and 4 sixths of the circle. From the largest
+    // level, the hue is up to a sixth away, towards the larger one of the others.
+    // Counted in sixths of `spread`, and a circle further on so as not to go below 0.
+    let hue = if spread == 0 {
+        0
+    } else if brightness == red {
+        6 * spread + green - blue
+    } else if brightness == green {
+        8 * spread + blue - red
     } else {
-        (g - b) / spread
+        10 * spread + red - green
     };
-    let saturation = if spread == 0.0 {
-        0.0
-    } else {
-        spread / brightness
-    };
-    let [h, s, v] =
-        [hue / 6.0, saturation, brightness].map(|share| ((share * 65535.0) as u16).to_le_bytes());
-    let k = KELVIN.to_le_bytes();
-    [h[0], h[1], s[0], s[1], v[0], v[1], k[0], k[1]]
+    // Gray has no hue and no saturation, and black must not divide by 0.
+    let hue = rounded(hue << 16, 6 * spread.max(1));
+    let saturation = rounded(spread * 0xFFFF, brightness.max(1));
+    let fields = [
+        hue as u16, // without the whole circles
+        saturation as u16,
+        (brightness * (0xFFFF / 0xFF)) as u16,
+        KELVIN,
+    ];
+    let mut bytes = [0; COLOR_BYTES];
+    for (to, field) in bytes.as_chunks_mut::<2>().0.iter_mut().zip(fields) {
+        *to = field.to_le_bytes();
+    }
+    bytes
+}
+
+fn rounded(number: u32, divisor: u32) -> u32 {
+    (number + divisor / 2) / divisor
 }
 
 /// What the light's LEDs form.
