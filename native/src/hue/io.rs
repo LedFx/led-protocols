@@ -54,10 +54,12 @@ fn check(deadline: Instant, cancel: &Cancellation) -> Result<(), HueError> {
 }
 
 impl Client {
+    /// `look_up` is called every 20 ms at least, and an error of it ends the wait.
     pub fn connect(
         config: &HueConfig,
         cancel: &Cancellation,
         deadline: Instant,
+        look_up: &mut dyn FnMut() -> Result<(), HueError>,
     ) -> Result<Self, HueError> {
         check(deadline, cancel)?;
         let ip = if config.peer.is_ipv4() {
@@ -69,7 +71,8 @@ impl Client {
         socket.connect(config.peer).map_err(HueError::Io)?;
         socket.set_nonblocking(true).map_err(HueError::Io)?;
         let local = socket.local_addr().map_err(HueError::Io)?;
-        Self::connect_with(config, SocketIo(Some(socket)), local, cancel, deadline)
+        let io = SocketIo(Some(socket));
+        Self::connect_with(config, io, local, cancel, deadline, look_up)
     }
 }
 
@@ -81,6 +84,7 @@ impl<I: DatagramIo> Client<I> {
         local: SocketAddr,
         cancel: &Cancellation,
         deadline: Instant,
+        look_up: &mut dyn FnMut() -> Result<(), HueError>,
     ) -> Result<Self, HueError> {
         let mut client = Self {
             io: Some(io),
@@ -101,6 +105,7 @@ impl<I: DatagramIo> Client<I> {
                 client.flush(limit, cancel)?;
                 if !client.connected() {
                     client.wait(limit, cancel)?;
+                    look_up()?;
                 }
             }
             client.flush(limit, cancel)?;

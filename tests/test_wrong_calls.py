@@ -2,7 +2,10 @@
 
 import inspect
 import re
+import signal
 import socket
+import threading
+import time
 from collections.abc import Callable
 from ipaddress import IPv4Address
 from uuid import UUID
@@ -322,3 +325,40 @@ def test_a_sender_that_is_only_half_made_says_so() -> None:
             call()
     assert not hasattr(sender, "other")
     assert repr(sender) == "<Forgetful without an engine>"
+
+
+def test_ctrl_c_ends_a_wait_for_the_light_at_once() -> None:
+    class Stop(Exception):
+        pass
+
+    def stop(*_: object) -> None:
+        raise Stop
+
+    before = signal.signal(signal.SIGINT, stop)
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as silent:
+            silent.bind(("127.0.0.1", 0))
+            port: int = silent.getsockname()[1]
+            senders = [
+                HueSender(
+                    "127.0.0.1",
+                    (1,),
+                    psk_identity=b"identity",
+                    client_key=bytes(16),
+                    entertainment_id=AREA,
+                    port=port,
+                ),
+                YeelightSender("127.0.0.1", method="set_scene", port=port),
+            ]
+            for sender in senders:
+                began = time.monotonic()
+                timer = threading.Timer(0.1, signal.raise_signal, [signal.SIGINT])
+                timer.start()
+                with pytest.raises(Stop):
+                    sender.connect(30)
+                timer.join()
+                assert time.monotonic() - began < 15
+                sender.close()
+                assert sender.closed
+    finally:
+        signal.signal(signal.SIGINT, before)

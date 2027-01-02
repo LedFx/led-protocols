@@ -59,7 +59,7 @@ fn run() -> Result<(), HueError> {
     let deadline = Instant::now()
         .checked_add(budget)
         .ok_or(HueError::Configuration("invalid probe argument"))?;
-    let mut client = Client::connect(&config, &cancel, deadline)?;
+    let mut client = Client::connect(&config, &cancel, deadline, &mut || Ok(()))?;
     client.send(&payload, &mut Deadline::at(deadline), &cancel)
 }
 
