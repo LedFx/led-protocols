@@ -16,7 +16,7 @@ struct Script {
 impl DatagramTransport for Script {
     fn send_batch(&mut self, p: &[Datagram<'_>], _: &mut Deadline) -> io::Result<usize> {
         if let Some(t) = &self.time {
-            *t.lock().unwrap() += Duration::from_millis(600);
+            *t.lock().unwrap() += Duration::from_secs(10);
         }
         if self.no_multicast_route && p.iter().any(|p| p.destination.ip().is_multicast()) {
             return Err(io::ErrorKind::NetworkUnreachable.into());
@@ -166,63 +166,69 @@ fn partial_first_frame_requires_only_used_termination() {
     service(&mut s, 100.0).unwrap();
 }
 #[test]
-fn deadline_stops_shutdown_and_releases_transport() {
+fn a_system_that_takes_nothing_ends_close_and_releases_the_transport() {
     let mut s = sender();
     send(&mut s, &[1, 2, 3], 0.0).unwrap();
-    let time = Arc::new(Mutex::new(Instant::now()));
-    let clock = time.clone();
-    s.native_clock = Box::new(move || *clock.lock().unwrap());
-    s.transport.time = Some(time);
     let start = s.counters.datagrams;
-    s.close(true);
-    assert!(s.counters.datagrams - start <= 7);
+    let refusals = std::iter::repeat_with(|| Err(io::ErrorKind::TimedOut.into()));
+    s.transport.steps = refusals.take(100).collect();
+    assert!(s.close(true).is_some());
+    // The dark picture once, and each end of the streams. They share one second.
+    assert_eq!(s.transport.steps.len(), 100 - 4);
+    assert_eq!(s.counters.datagrams, start);
     assert!(s.transport.closed);
 }
 #[test]
-fn no_deadline_ends_what_goes_into_memory() {
-    let memory = Transport::Memory(MemoryTransport {
-        capture: true,
-        packets: Vec::new(),
-    });
-    let receiver = RECEIVER.parse().unwrap();
-    let mut s = Sender::new(memory, Some(receiver), sync_packet(63999), None, clock()).unwrap();
-    add(&mut s, 1, placement(3, 0, 1), Some(RECEIVER));
-    // A computer that stands still for a second whenever it looks at the clock.
-    let time = Mutex::new(Instant::now());
+fn a_program_that_stands_still_between_two_packets_loses_none() {
+    let mut s = sender();
+    // For ten seconds before each batch of packets, and whenever it looks at the clock.
+    let time = Arc::new(Mutex::new(Instant::now()));
+    let clock = time.clone();
     s.native_clock = Box::new(move || {
-        let mut now = time.lock().unwrap();
-        *now += Duration::from_secs(1);
+        let mut now = clock.lock().unwrap();
+        *now += Duration::from_secs(10);
         *now
     });
-    assert!(s.universes.fill(0, &[1, 2, 3]));
-    send_all(&mut s, 0.0).unwrap();
+    s.transport.time = Some(time);
+    send(&mut s, &[1, 2, 3], 0.0).unwrap();
     // Three universes and a sync; then discovery, and all of them again.
-    assert_eq!(s.transport.captures().len(), 4);
-    service(&mut s, 1.0).unwrap();
-    assert_eq!(s.transport.captures().len(), 9);
-    // Dark with a sync, and the end of each stream, all three times.
+    assert_eq!(s.transport.packets.len(), 4);
+    assert!(service(&mut s, 1.0).unwrap());
+    assert_eq!(s.transport.packets.len(), 9);
+    assert!(s.service(true).unwrap());
+    assert_eq!(s.transport.packets.len(), 13);
+    // Another part, and its two universes dark with a sync and ended, all three times.
+    let part = add(&mut s, 10, placement(2, 0, 1), Some(RECEIVER));
+    assert!(s.universes.fill(part, &[4, 5]));
+    send_all(&mut s, 2.0).unwrap();
+    assert_eq!(s.transport.packets.len(), 19);
+    assert_eq!(s.remove(part), None);
+    assert_eq!(s.transport.packets.len(), 19 + 3 * (2 + 1 + 2));
+    // The same for the three that are left.
     assert_eq!(s.close(true), None);
-    assert_eq!(s.transport.captures().len(), 30);
+    assert_eq!(s.transport.packets.len(), 34 + 3 * (3 + 1 + 3));
     assert_eq!(s.counters.errors, 0);
 }
 #[test]
-fn zero_progress_and_expired_deadline_are_errors() {
+fn a_computer_that_wakes_up_sends_its_picture_once() {
+    let mut s = sender();
+    send(&mut s, &[1, 2, 3], 0.0).unwrap();
+    assert!(!service(&mut s, 0.5).unwrap());
+    // Hours of sleep on a system whose clock counts them: what was due meanwhile goes out once.
+    let morning = 9.0 * 3600.0;
+    assert!(service(&mut s, morning).unwrap());
+    assert!(!service(&mut s, morning + 0.1).unwrap());
+    // On one whose clock stood still the picture is due after the rest of its interval.
+    assert!(!service(&mut s, morning + 0.7).unwrap());
+    assert!(service(&mut s, morning + 0.8).unwrap());
+    assert_eq!(s.counters.errors, 0);
+}
+#[test]
+fn zero_progress_is_an_error() {
     let mut s = sender();
     s.transport.steps = VecDeque::from([Ok(0)]);
     assert!(send(&mut s, &[1, 2, 3], 0.0).is_err());
     assert_eq!(s.counters.datagrams, 0);
-    send(&mut s, &[1, 2, 3], 0.0).unwrap();
-    let before = s.counters.datagrams;
-    let clock = Arc::new(Mutex::new(Instant::now()));
-    let c = clock.clone();
-    s.native_clock = Box::new(move || {
-        let mut now = c.lock().unwrap();
-        *now += Duration::from_secs(1);
-        *now
-    });
-    // Discovery's missed deadline is counted; the refresh's fails service.
-    assert!(service(&mut s, 1.0).is_err());
-    assert_eq!(s.counters.datagrams, before);
 }
 
 #[test]

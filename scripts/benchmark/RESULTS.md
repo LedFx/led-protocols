@@ -722,31 +722,32 @@ What a light of 170 LEDs shows of it:
 
 ### Version 0.13.0 beside 0.12.0
 
-On the same computer, right after the rest.
+On the same computer on 2 January 2027: the single calls at 22:56, and the rest right after the tables above. The
+single calls were measured twice, as something had disturbed the first time. All of them are from the second time.
 
 Microseconds for one call at 60 frames a second:
 
 | Protocol | LEDs | 0.12.0 | 0.13.0 | Times as fast |
 | --- | ---: | ---: | ---: | ---: |
-| sACN (E1.31), with sync packets | 170 | 22.3 | (1) | (1) |
-| sACN (E1.31), with sync packets | 1,000 | 29.7 | 16.4 | 1.81 |
-| sACN (E1.31), with sync packets | 10,000 | 107 | 25.5 | 4.20 |
-| Art-Net | 170 | 21.9 | (1) | (1) |
-| Art-Net | 1,000 | 29.6 | (1) | (1) |
-| Art-Net | 10,000 | 107 | 18.1 | 5.94 |
-| DDP | 170 | 17.2 | 10.7 | 1.60 |
-| DDP | 1,000 | (1) | (1) | (1) |
-| DDP | 10,000 | (1) | (1) | (1) |
+| sACN (E1.31), with sync packets | 170 | 21.1 | 14 | 1.51 |
+| sACN (E1.31), with sync packets | 1,000 | (1) | 16.2 | (1) |
+| sACN (E1.31), with sync packets | 10,000 | 106 | 24.8 | 4.28 |
+| Art-Net | 170 | 21.3 | 10.9 | 1.95 |
+| Art-Net | 1,000 | (1) | 12.9 | (1) |
+| Art-Net | 10,000 | 106 | 17.8 | 5.97 |
+| DDP | 170 | 17 | 10.7 | 1.59 |
+| DDP | 1,000 | 20.9 | 12.1 | 1.72 |
+| DDP | 10,000 | 48.8 | 15.9 | 3.07 |
 | WLED's UDP realtime (DNRGB) | 170 | (1) | (1) | (1) |
-| WLED's UDP realtime (DNRGB) | 1,000 | (1) | (1) | (1) |
-| WLED's UDP realtime (DNRGB) | 10,000 | (1) | (1) | (1) |
-| Open Pixel Control | 170 | 18 | 10.7 | 1.69 |
-| Open Pixel Control | 1,000 | (1) | 12.6 | (1) |
-| Open Pixel Control | 10,000 | 32.9 | 25.8 | 1.28 |
-| OSC, one message for each LED | 170 | 258 | (1) | (1) |
-| OSC, one message for each LED | 1,000 | 1,307 | 90.3 | 14.48 |
-| OSC, one message for all LEDs | 170 | 22.2 | 12.1 | 1.84 |
-| OSC, one message for all LEDs | 1,000 | 33.4 | (1) | (1) |
+| WLED's UDP realtime (DNRGB) | 1,000 | (1) | 12.5 | (1) |
+| WLED's UDP realtime (DNRGB) | 10,000 | 62.8 | 17.2 | 3.65 |
+| Open Pixel Control | 170 | (1) | 10.5 | (1) |
+| Open Pixel Control | 1,000 | 19.7 | 12.4 | 1.59 |
+| Open Pixel Control | 10,000 | 32.3 | 25.6 | 1.26 |
+| OSC, one message for each LED | 170 | 256 | 28.7 | 8.91 |
+| OSC, one message for each LED | 1,000 | 1,285 | 89 | 14.44 |
+| OSC, one message for all LEDs | 170 | (1) | 12.1 | (1) |
+| OSC, one message for all LEDs | 1,000 | (1) | (1) | (1) |
 
 Microseconds for a frame, one after the other, on a card that cuts:
 

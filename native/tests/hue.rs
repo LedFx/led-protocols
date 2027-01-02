@@ -1,5 +1,14 @@
 use super::*;
-use crate::hue::session::alert_in_clear;
+use crate::hue::session::{CLOSE_NOTIFY, alert_in_clear};
+use bytes::BytesMut;
+use ring::hmac;
+use rtc_dtls::{
+    cipher_suite::{CipherSuiteId, cipher_suite_for_id},
+    config::{ConfigBuilder, ExtendedMasterSecretType},
+    endpoint::{Endpoint, EndpointEvent},
+    record_layer::record_layer_header::RecordLayerHeader,
+};
+use rtc_shared::TransportProtocol;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -104,12 +113,128 @@ fn candidate_at(io: FakeIo, start: Instant) -> Client<FakeIo> {
     session.start(start).unwrap();
     // Drain the real initial flight; individual tests control adapter output separately.
     while session.poll_transmit().is_some() {}
+    client_of(io, session)
+}
+
+fn client_of(io: FakeIo, session: Session) -> Client<FakeIo> {
     Client {
         io: Some(io),
         session: Some(session),
         pending: VecDeque::new(),
         queued_bytes: 0,
         handshake_inputs: 0,
+    }
+}
+
+/// Datagrams whose end is no whole record: RFC 6347, 4.1.2.7, wants such records dropped.
+fn broken() -> Vec<Vec<u8>> {
+    let record = |said: u8, bytes: &[u8]| {
+        let mut record = vec![23, 254, 253, 0, 1, 0, 0, 0, 0, 0, 9, 0, said];
+        record.extend_from_slice(bytes);
+        record
+    };
+    vec![
+        vec![22],
+        vec![22; 12],
+        record(0, &[]),
+        record(2, &[]),
+        record(200, &[1, 2]),
+        [record(2, &[1, 2]), vec![23]].concat(),
+    ]
+}
+
+/// A bridge of rtc-dtls with a session to us, and the randoms of both. Before each of its
+/// datagrams come the broken ones.
+struct Bridge {
+    endpoint: Endpoint,
+    randoms: [Vec<u8>; 2],
+}
+const HERE: &str = "127.0.0.1:3100";
+impl Bridge {
+    fn established(broken: &[Vec<u8>]) -> (Session, Self) {
+        let (config, here) = (config(), HERE.parse().unwrap());
+        let key = config.key.as_ref().to_vec();
+        let settings = ConfigBuilder::default()
+            .with_crypto_provider(Arc::new(rtc_crypto::providers::RingProvider::new()))
+            .with_cipher_suites(vec![CipherSuiteId::Tls_Psk_With_Aes_128_Gcm_Sha256])
+            .with_psk(Some(Arc::new(move |_| Ok(key.clone()))))
+            .with_extended_master_secret(ExtendedMasterSecretType::Disable)
+            .build(false, None)
+            .unwrap();
+        let mut endpoint = Endpoint::new(
+            config.peer,
+            TransportProtocol::UDP,
+            Some(Arc::new(settings)),
+        );
+        let mut session = Session::new(&config, here).unwrap();
+        session.start(Instant::now()).unwrap();
+        let mut randoms = [Vec::new(), Vec::new()];
+        for _ in 0..8 {
+            while let Some(packet) = session.poll_transmit() {
+                // A hello: the record, the message, the version, and then the random.
+                if packet[0] == 22 && packet[13] == 1 {
+                    randoms[0] = packet[27..59].to_vec();
+                }
+                let packet = BytesMut::from(&packet[..]);
+                endpoint.read(Instant::now(), here, None, packet).unwrap();
+            }
+            while let Some(packet) = endpoint.poll_transmit() {
+                let packet = packet.message;
+                if packet[0] == 22 && packet[13] == 2 {
+                    randoms[1] = packet[27..59].to_vec();
+                }
+                for broken in broken {
+                    session.read(Instant::now(), broken.clone()).unwrap();
+                }
+                session.read(Instant::now(), packet.to_vec()).unwrap();
+            }
+        }
+        assert!(session.connected());
+        (session, Self { endpoint, randoms })
+    }
+
+    /// What a datagram of ours says, or nothing.
+    fn hears(&mut self, datagram: &[u8]) -> Option<Vec<u8>> {
+        let datagram = BytesMut::from(datagram);
+        let here = HERE.parse().unwrap();
+        let events = self.endpoint.read(Instant::now(), here, None, datagram);
+        events.unwrap().into_iter().find_map(|event| match event {
+            EndpointEvent::ApplicationData(data) => Some(data.to_vec()),
+            _ => None,
+        })
+    }
+
+    fn goodbye(&mut self) -> Vec<u8> {
+        self.endpoint.close(Instant::now()).unwrap();
+        self.endpoint.poll_transmit().unwrap().message.to_vec()
+    }
+
+    /// Encrypted with the key of the session, which the crate has no call for.
+    fn fatal_alert(&self) -> Vec<u8> {
+        let config = config();
+        let key = config.key.as_ref();
+        let length = (key.len() as u16).to_be_bytes();
+        // RFC 4279, 2, and RFC 5246, 5 and 8.1.
+        let secret = [&length[..], &vec![0; key.len()], &length, key].concat();
+        let secret = hmac::Key::new(hmac::HMAC_SHA256, &secret);
+        let [ours, its] = &self.randoms;
+        let seed = [b"master secret", &ours[..], its].concat();
+        let first = hmac::sign(&secret, &seed);
+        let second = hmac::sign(&secret, first.as_ref());
+        let master = [first, second]
+            .map(|a| hmac::sign(&secret, &[a.as_ref(), &seed].concat()))
+            .map(|part| part.as_ref().to_vec())
+            .concat();
+        let mut suite =
+            cipher_suite_for_id(CipherSuiteId::Tls_Psk_With_Aes_128_Gcm_Sha256).unwrap();
+        let provider = Arc::new(rtc_crypto::providers::RingProvider::new());
+        suite
+            .init(provider, &master[..48], ours, its, false)
+            .unwrap();
+        // Internal error.
+        let alert = [21, 254, 253, 0, 1, 0, 0, 0, 0, 0, 100, 0, 2, 2, 80];
+        let header = RecordLayerHeader::unmarshal(&mut &alert[..]).unwrap();
+        suite.encrypt(&header, &alert).unwrap()
     }
 }
 
@@ -240,15 +365,77 @@ fn short_udp_write_is_fatal() {
 }
 
 #[test]
-fn parser_error_is_fatal() {
+fn broken_datagrams_end_neither_the_handshake_nor_the_session() {
+    let (mut session, mut bridge) = Bridge::established(&broken());
+    for datagram in broken() {
+        session.read(Instant::now(), datagram).unwrap();
+        assert!(session.connected());
+    }
+    session.write(Instant::now(), b"frame").unwrap();
+    let datagram = session.poll_transmit().unwrap();
+    assert_eq!(bridge.hears(&datagram).unwrap(), b"frame");
+}
+
+#[test]
+fn records_without_the_key_do_not_end_the_session() {
+    let (mut session, _) = Bridge::established(&[]);
+    // An alert in clear, one that only says it is encrypted, and data of another epoch.
+    for (kind, epoch) in [(21, 0), (21, 1), (23, 7)] {
+        let record = vec![kind, 254, 253, 0, epoch, 0, 0, 0, 0, 0, 9, 0, 2, 2, 40];
+        session.read(Instant::now(), record).unwrap();
+        assert!(session.connected());
+    }
+}
+
+/// A frame goes out with at most 32 of them read, however many wait, and `close` reads none.
+#[test]
+fn many_broken_datagrams_hold_up_nothing() {
+    let (session, mut bridge) = Bridge::established(&[]);
     let (mut io, observed) = fake();
-    io.incoming.push_back(vec![22]);
-    let mut client = candidate(io);
-    assert!(matches!(
-        client.service(Instant::now(), &Cancellation::new()),
-        Err(HueError::Protocol(_))
-    ));
+    io.incoming = broken().into_iter().cycle().take(5_000).collect();
+    let mut client = client_of(io, session);
+    let limit = || Deadline::of_waiting(Duration::from_millis(200));
+    for calls in 1..=100 {
+        client
+            .send(b"frame", &mut limit(), &Cancellation::new())
+            .unwrap();
+        let mut observed = observed.lock().unwrap();
+        assert_eq!(observed.receives, calls * 32);
+        let [datagram] = &observed.sent[..] else {
+            panic!("{} datagrams", observed.sent.len());
+        };
+        assert_eq!(bridge.hears(datagram).unwrap(), b"frame");
+        observed.sent.clear();
+    }
+    client
+        .close(Instant::now() + Duration::from_millis(200))
+        .unwrap();
+    assert_eq!(observed.lock().unwrap().receives, 3_200);
+    assert_eq!(observed.lock().unwrap().sent.len(), 1, "the goodbye");
     assert_disposed(&client, &observed);
+}
+
+#[test]
+fn what_the_bridge_says_with_the_key_ends_the_session() {
+    for is_goodbye in [true, false] {
+        let (session, mut bridge) = Bridge::established(&[]);
+        let mut last = if is_goodbye {
+            bridge.goodbye()
+        } else {
+            bridge.fatal_alert()
+        };
+        // The record counts, whatever comes after it in the datagram.
+        last.push(22);
+        let (mut io, observed) = fake();
+        io.incoming = [broken(), vec![last]].concat().into();
+        let mut client = client_of(io, session);
+        match client.service(Instant::now(), &Cancellation::new()) {
+            Err(HueError::Alert(CLOSE_NOTIFY)) => assert!(is_goodbye),
+            Err(HueError::Protocol(_)) => assert!(!is_goodbye),
+            other => panic!("{other:?}"),
+        }
+        assert_disposed(&client, &observed);
+    }
 }
 
 /// Limits that are over when the first datagram is tried: as if the computer had stood still
@@ -318,7 +505,7 @@ fn expired_connect_has_no_io() {
 #[test]
 fn deadline_is_not_renewed_by_noise() {
     let (mut io, observed) = fake();
-    io.incoming = vec![Vec::new(); 4_096].into();
+    io.incoming = vec![vec![22]; 4_096].into();
     io.delay = Duration::from_millis(1);
     let (done_tx, done_rx) = mpsc::channel();
     let start = Instant::now();

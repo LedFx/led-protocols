@@ -124,6 +124,28 @@ show the last levels for good, it goes out three times.
 
 After `close`, `send` and `connect` raise `RuntimeError`. A second `close` does nothing.
 
+## On a real light
+
+Art-Net, DDP, E1.31 (sACN) and UDP realtime were shown on a real WLED on 2 January 2027, with the
+code of version 0.13.0. It was WLED 16.1.0 on an ESP32 over Wi-Fi, with 16 x 16 WS2812 LEDs. WLED's
+own live view and a camera showed what arrived:
+
+- Colors and places. In the live view every LED had exactly the levels that were sent.
+- A bar that moves, for 15 seconds at 60 frames a second. It never went dark, flashed or jumped back.
+- A picture that stands still, for 10 seconds with `service()`.
+- Going dark with `close(blackout=True)`, and WLED's own effect afterwards.
+- In Art-Net and sACN, one sender that [takes over from another](#after-another-program).
+
+In one of two runs with `DRGB` the bar once fell about a tenth of a second behind, and caught up. The
+packets had left evenly.
+
+Art-Net and sACN had two universes, and sACN was also shown with a `sync_universe`. UDP realtime was
+`DRGB`, `WARLS` with 255 of the LEDs, and `DNRGB`.
+
+Not shown were frames of several packets in DDP and `DNRGB`, white LEDs, other color orders than RGB,
+multicast, broadcast, shared senders, and any receiver but WLED. The other protocols were not on a real
+light yet.
+
 ## Types
 
 The package has type hints, and `led_protocols` has the types that you need to write your own:

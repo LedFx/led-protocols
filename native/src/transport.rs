@@ -1,5 +1,5 @@
 //! Protocol-independent, deadline-bounded UDP transport.
-pub use crate::deadline::{Deadline, FRAME_TIMEOUT};
+pub use crate::deadline::Deadline;
 use crate::refused::refused_not_reset;
 use pyo3::{
     PyErr, PyResult,
@@ -38,10 +38,6 @@ pub trait DatagramTransport: Send {
     /// Say that the thread holds the GIL, and how a send lets it go: for more than
     /// `QUICK_DATAGRAMS`, and before it waits.
     fn keep_gil(&mut self, _let_go: Option<LetGo>) {}
-    /// Whether a send may have to wait, so that deadlines count.
-    fn can_wait(&self) -> bool {
-        true
-    }
 }
 
 /// Runs something without the GIL.
@@ -170,12 +166,6 @@ impl DatagramTransport for Transport {
         match self {
             Self::Socket(socket) => socket.keep_gil(let_go),
             Self::Memory(memory) => memory.keep_gil(let_go),
-        }
-    }
-    fn can_wait(&self) -> bool {
-        match self {
-            Self::Socket(socket) => socket.can_wait(),
-            Self::Memory(memory) => memory.can_wait(),
         }
     }
 }
@@ -1265,9 +1255,6 @@ impl DatagramTransport for MemoryTransport {
         Ok(packets.len())
     }
     fn close(&mut self) {}
-    fn can_wait(&self) -> bool {
-        false
-    }
 }
 
 fn complete_datagram(written: usize, expected: usize) -> io::Result<usize> {
@@ -1303,25 +1290,23 @@ fn drive_batch_from(
     mut submit: impl FnMut(usize, usize) -> io::Result<usize>,
     mut wait: impl FnMut(Instant) -> io::Result<()>,
 ) -> io::Result<usize> {
-    // A submission never waits, so the first needs no look at the clock.
-    let mut first = true;
+    use io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
     while accepted < count {
-        if !std::mem::take(&mut first) && deadline.is_over(&now) {
-            return if accepted > 0 {
-                Ok(accepted)
-            } else {
-                Err(io::Error::new(io::ErrorKind::TimedOut, "UDP deadline"))
-            };
-        }
+        // A submission never waits, so it is tried in any case. The program may have stood still
+        // since the last one, and the OS had the time to make room.
+        let over = deadline.is_over(&now);
         let end = (accepted + batch_size).min(count);
         let result = match submit(accepted, end) {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+            Err(e) if over && matches!(e.kind(), Interrupted | WouldBlock) => {
+                Err(io::Error::new(TimedOut, "UDP deadline"))
+            }
+            Err(e) if e.kind() == Interrupted => {
                 deadline.end(&now);
                 continue;
             }
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => match wait(deadline.end(&now)) {
+            Err(e) if e.kind() == WouldBlock => match wait(deadline.end(&now)) {
                 Ok(()) => continue,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if matches!(e.kind(), Interrupted | TimedOut) => continue,
                 Err(e) => Err(e),
             },
             result => result,

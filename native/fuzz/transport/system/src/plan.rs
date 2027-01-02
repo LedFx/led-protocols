@@ -49,6 +49,26 @@ pub struct System {
     pub old: bool,
     /// What was sent since a program began to ask for it.
     pub sent: Option<Vec<Sent>>,
+    /// The number with which the last send failed, or 0 if it took nothing. None if it took
+    /// something.
+    pub refused: Option<i32>,
+    /// The address that the next socket to connect gets, if it is free.
+    pub own: Option<SocketAddrV4>,
+    /// A socket is connected to itself. Linux chooses any free port for a socket, also the one
+    /// that it then connects to, and what it sends comes back to it.
+    pub itself: bool,
+}
+
+impl System {
+    /// What was planned is only for the last call. The sockets stay as they are.
+    pub fn forget_plans(&mut self) {
+        *self = Self {
+            old: self.old,
+            own: self.own,
+            itself: self.itself,
+            ..Self::default()
+        };
+    }
 }
 
 static SYSTEM: Mutex<Option<System>> = Mutex::new(None);

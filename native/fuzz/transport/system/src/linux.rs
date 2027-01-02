@@ -13,6 +13,11 @@ fn fail(number: c_int) -> c_int {
     -1
 }
 
+fn errno() -> c_int {
+    // SAFETY: the pointer is to this thread's errno.
+    unsafe { *__errno_location() }
+}
+
 /// The datagrams of one message, read as the kernel reads it.
 unsafe fn read(message: &msghdr) -> (Option<SocketAddrV4>, Vec<Vec<u8>>) {
     let to = if message.msg_name.is_null() {
@@ -102,14 +107,17 @@ pub unsafe fn sendmmsg(
                 let (to, parts) = given.swap_remove(0);
                 took(to, parts, true);
             }
+            system().refused = Some(number);
             return fail(number);
         }
     };
     if accepted == 0 {
+        system().refused = Some(0);
         return 0;
     }
     // SAFETY: as the caller says, for some of the messages.
     let result = unsafe { forward(socket, &mut headers[..accepted], flags) };
+    system().refused = (result < 0).then(errno);
     for (header, (to, parts)) in headers.iter().zip(given).take(result.max(0) as usize) {
         let bytes: usize = parts.iter().map(Vec::len).sum();
         assert_eq!(header.msg_len as usize, bytes);
@@ -184,6 +192,7 @@ pub unsafe extern "C" fn sendto(
         if number == ENOBUFS && address.is_null() {
             took(None, vec![bytes()], true);
         }
+        system().refused = Some(number);
         return fail(number) as ssize_t;
     }
     // SAFETY: as the caller says.
@@ -198,6 +207,9 @@ pub unsafe extern "C" fn sendto(
             address_length,
         )
     } as ssize_t;
+    if asked {
+        system().refused = (result < 0).then(errno);
+    }
     if asked && result >= 0 {
         assert_eq!(result as usize, length);
         let to = if address.is_null() {
@@ -237,6 +249,47 @@ pub unsafe extern "C" fn bind(
     }
     // SAFETY: as the caller says.
     unsafe { syscall(SYS_bind, socket, address, address_length) as c_int }
+}
+
+/// Gives the socket the address that the program wants for it, and sees whether the socket is
+/// then connected to itself.
+#[cfg(not(miri))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn connect(
+    socket: c_int,
+    address: *const sockaddr,
+    address_length: socklen_t,
+) -> c_int {
+    let length = size_of::<sockaddr_in>() as socklen_t;
+    if let Some(own) = system().own.take() {
+        // SAFETY: an address of zeros is valid.
+        let mut wanted: sockaddr_in = unsafe { zeroed() };
+        wanted.sin_family = AF_INET as sa_family_t;
+        wanted.sin_port = own.port().to_be();
+        wanted.sin_addr.s_addr = u32::from_ne_bytes(own.ip().octets());
+        // If another program has it by now, Linux chooses one.
+        // SAFETY: the address is there for the call.
+        unsafe { syscall(SYS_bind, socket, &raw const wanted, length) };
+    }
+    // SAFETY: as the caller says.
+    let result = unsafe { syscall(SYS_connect, socket, address, address_length) as c_int };
+    if result == 0 && address_length == length {
+        // SAFETY: an address of zeros is valid.
+        let mut own: sockaddr_in = unsafe { zeroed() };
+        let mut room = length;
+        // SAFETY: the system writes at most `room` bytes, and the caller says that an address
+        // of this length is there.
+        let (found, peer) = unsafe {
+            (
+                getsockname(socket, (&raw mut own).cast(), &raw mut room),
+                ptr::read_unaligned(address.cast::<sockaddr_in>()),
+            )
+        };
+        assert_eq!(found, 0);
+        let same = own.sin_port == peer.sin_port && own.sin_addr.s_addr == peer.sin_addr.s_addr;
+        system().itself |= same;
+    }
+    result
 }
 
 /// Reads the error queue, as the transport does.

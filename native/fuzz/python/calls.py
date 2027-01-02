@@ -1147,7 +1147,9 @@ def shared_senders(stop: threading.Event) -> list[Callable[[], None]]:
         port=bridge.getsockname()[1],
     )
 
-    def waiting() -> None:
+    def waiting(_bridge: socket.socket = bridge) -> None:
+        # Two threads run this. So neither may close the bridge, or the other one's connect()
+        # is refused. It is kept here as long as they run.
         while not stop.is_set():
             try:
                 hue_sender.connect(0.05)
@@ -1158,7 +1160,6 @@ def shared_senders(stop: threading.Event) -> list[Callable[[], None]]:
                 hue_sender.send(bytes(6))
             except (RuntimeError, OSError):
                 pass  # there is no session
-        bridge.close()
 
     def add(sender: SharedArtNetSender | SharedE131Sender) -> Part:
         """Raises ValueError if another thread has these channels."""

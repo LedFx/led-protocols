@@ -4,8 +4,9 @@ name: Memory safety
 # reach every unsafe block and function of native/, and the last one proves it: what no
 # run reached, and no exception in ci/unsafe_exceptions.toml explains, fails the workflow.
 #
-# This log is public. A run that finds something says only which one it was and how to repeat
-# it on your own computer (--quiet). Don't print or upload an input or a trace here.
+# The log shows all that a run finds, and how to repeat it on your own computer. What a fuzzer
+# found is also an artifact of the run. The last line of a step tells a finding from a run
+# that could not be built or started.
 on:
   schedule:
     - cron: "23 2 * * 6"
@@ -56,6 +57,8 @@ jobs:
           rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal --component llvm-tools --component rust-src
           uv sync --frozen --only-group dev
       - run: cargo "+$FUZZ_TOOLCHAIN" install cargo-fuzz --version "$CARGO_FUZZ" --locked
+      # Before the next step, which has no way to the internet.
+      - run: cargo "+$FUZZ_TOOLCHAIN" fetch --locked --manifest-path native/fuzz/Cargo.toml
       # As a release, and with the checks of a debug build. Each hides what the other finds.
       # In a network of its own, as the transport's targets really send.
       - run: |
@@ -65,11 +68,12 @@ jobs:
           alone=(unshare --map-root-user --net bash -euc
             'ip link set lo up; ip route add 224.0.0.0/4 dev lo; exec "$@"' alone)
           run=(uv run --no-sync python native/fuzz/run.py)
-          "${alone[@]}" "${run[@]}" fuzz "$AREA" --seconds "$SECONDS_EACH" --quiet
-          "${alone[@]}" "${run[@]}" fuzz "$AREA" --checked --seconds "$SECONDS_EACH" --quiet
-          "${alone[@]}" "${run[@]}" coverage "$AREA" --output reached --quiet
+          "${alone[@]}" "${run[@]}" fuzz "$AREA" --seconds "$SECONDS_EACH"
+          "${alone[@]}" "${run[@]}" fuzz "$AREA" --checked --seconds "$SECONDS_EACH"
+          "${alone[@]}" "${run[@]}" coverage "$AREA" --output reached
         env:
           AREA: ${{ matrix.area }}
+          CARGO_NET_OFFLINE: "true"
           SECONDS_EACH: ${{ matrix.seconds }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -78,6 +82,14 @@ jobs:
           path: reached
           retention-days: 7
           if-no-files-found: error
+      # "When a target finds something" in CONTRIBUTING.md says what to do with them.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: found-${{ matrix.area }}-${{ matrix.target }}
+          path: native/fuzz/artifacts
+          retention-days: 30
+          if-no-files-found: ignore
 
   tests:
     name: Tests with AddressSanitizer (${{ matrix.runner }})
@@ -111,8 +123,8 @@ jobs:
         run: |
           vswhere="$(cygpath -u 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe')"
           library="$("$vswhere" -latest -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\clang_rt.asan_dynamic-x86_64.dll' | tail -n 1)"
-          dirname "$(cygpath -u "$library")" | xargs cygpath -w >> "$GITHUB_PATH"
-      - run: uv run --no-sync python native/fuzz/run.py tests library --output reached --quiet
+          cygpath -w "$(dirname "$(cygpath -u "$library")")" >> "$GITHUB_PATH"
+      - run: uv run --no-sync python native/fuzz/run.py tests library --output reached
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target }}+tests
@@ -130,7 +142,8 @@ jobs:
       matrix:
         # Ice Lake has AVX-512, Haswell AVX2, Nehalem SSE 4.2.
         chip: [icl, hsw, nhm]
-    runs-on: ubuntu-latest
+    # In Ubuntu 26.04 the system's own libraries need AVX, so nothing starts on a Nehalem.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -156,7 +169,7 @@ jobs:
           SDE_URL: https://downloadmirror.intel.com/934942/sde-external-10.17.0-2026-12-02-lin.tar.xz
           SDE_SHA512: 9c6d0d012648cb50eadb63d9fcb5813ae0d5dd253ac86201618e88742dfe5a30d6d184c8255243cb8a2047d6c36c772f40aa6fca5676c2858c30ef6b667cda43
       - run: |
-          emulated=(--output reached --sanitizer none --under "$RUNNER_TEMP/sde/sde64 -$CHIP --" --quiet)
+          emulated=(--output reached --sanitizer none --under "$RUNNER_TEMP/sde/sde64 -$CHIP --")
           # Only the kernels. The tests that send have deadlines too short for an emulator, and
           # the transport's targets need addresses that it keeps for itself.
           uv run --no-sync python native/fuzz/run.py tests targets "${emulated[@]}" \
@@ -222,7 +235,7 @@ jobs:
       - run: |
           read -ra only <<< "$ONLY"
           uv run --no-sync python native/fuzz/run.py tests targets \
-            --target "$TARGET" --sanitizer none --under "$UNDER" --quiet --only "${only[@]}"
+            --target "$TARGET" --sanitizer none --under "$UNDER" --only "${only[@]}"
         env:
           ONLY: ${{ matrix.only }}
           CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER: arm-linux-gnueabihf-gcc
@@ -249,7 +262,7 @@ jobs:
         run: |
           rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal --component miri --component rust-src
           uv sync --frozen --only-group dev
-      - run: uv run --no-sync python native/fuzz/run.py miri --quiet
+      - run: uv run --no-sync python native/fuzz/run.py miri
 
   threads:
     name: Threads (${{ matrix.python }}, ${{ matrix.sanitizer }})
@@ -282,7 +295,7 @@ jobs:
       - run: |
           for what in threads races; do
             uv run --no-sync python native/fuzz/run.py calls "$what" --seconds 300 \
-              --sanitizer "$SANITIZER" --quiet
+              --sanitizer "$SANITIZER"
           done
         env:
           SANITIZER: ${{ matrix.sanitizer }}

@@ -95,8 +95,28 @@ processor that slept takes longest. This was counted for a frame of 170 LEDs of 
 
 ## Version 0.13.0 beside 0.12.0
 
-Both send the same bytes, which is checked before the clock starts. One frame right after another, in
-microseconds, with a card that cuts the packets:
+Both send the same bytes, which is checked before the clock starts. At 60 frames a second, in microseconds:
+
+| Protocol | LEDs | 0.12.0 | 0.13.0 | Times as fast |
+| --- | ---: | ---: | ---: | ---: |
+| sACN, with synchronization packets | 170 | 21.1 | 14.0 | 1.5 |
+| | 10,000 | 106 | 24.8 | 4.3 |
+| Art-Net | 170 | 21.3 | 10.9 | 2.0 |
+| | 10,000 | 106 | 17.8 | 6.0 |
+| DDP | 170 | 17.0 | 10.7 | 1.6 |
+| | 1,000 | 20.9 | 12.1 | 1.7 |
+| | 10,000 | 48.8 | 15.9 | 3.1 |
+| WLED's UDP realtime | 10,000 | 62.8 | 17.2 | 3.7 |
+| Open Pixel Control | 1,000 | 19.7 | 12.4 | 1.6 |
+| | 10,000 | 32.3 | 25.6 | 1.3 |
+| OSC, one message for each LED | 170 | 256 | 28.7 | 8.9 |
+| | 1,000 | 1,285 | 89.0 | 14.4 |
+
+These single calls were measured twice, as something had disturbed the first time, and all numbers are from the second
+time. 7 more rows have no number, as their rounds differed by more than 10 % then too, mostly those of
+0.12.0. We don't know why.
+
+One frame right after another, with a card that cuts the packets:
 
 | Protocol | LEDs | 0.12.0 | 0.13.0 | Times as fast |
 | --- | ---: | ---: | ---: | ---: |
@@ -119,10 +139,6 @@ microseconds, with a card that cuts the packets:
 | | 1,000 | 1,108 | 61.9 | 17.9 |
 | OSC, one message for all LEDs | 170 | 5.70 | 2.94 | 1.9 |
 | | 1,000 | 14.2 | 8.07 | 1.8 |
-
-At 60 frames a second the gain is smaller: 10,000 LEDs of Art-Net went from 107 to 18.1 µs, and of sACN from
-107 to 25.5 µs. Most of the other rows of that table have no number. For parts of that
-run everything was slow, both versions alike, and we don't know why.
 
 Two things are not in them. 0.12.0 always sent synchronization packets for sACN, and 0.13.0 does so
 [only if you ask](docs/moving-to-0.13.md#art-net-and-sacn): the comparison has them in both. And
