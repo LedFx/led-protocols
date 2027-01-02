@@ -15,10 +15,10 @@ pub fn check_bytes(data: &[u8]) -> [u8; 3] {
 /// The sums before their modulo, which can wait for the end: `running` is the largest,
 /// and 256 MiB of 255s still fit.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Sums {
-    plain: u64,
-    running: u64,
-    placed: u64,
+pub(crate) struct Sums {
+    pub plain: u64,
+    pub running: u64,
+    pub placed: u64,
 }
 impl Sums {
     /// Adds the bytes that come after the first `place` ones, one at a time.
@@ -32,7 +32,7 @@ impl Sums {
     }
 }
 
-fn add(data: &[u8]) -> Sums {
+pub(crate) fn add(data: &[u8]) -> Sums {
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: the CPU has AVX2.
@@ -41,7 +41,7 @@ fn add(data: &[u8]) -> Sums {
     add_bytewise(data)
 }
 
-fn add_bytewise(data: &[u8]) -> Sums {
+pub(crate) fn add_bytewise(data: &[u8]) -> Sums {
     Sums::default().add_tail(0, data)
 }
 
@@ -49,7 +49,7 @@ fn add_bytewise(data: &[u8]) -> Sums {
 // and the plain sum from before the block once for each byte of the block.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn add_avx2(data: &[u8]) -> Sums {
+pub(crate) unsafe fn add_avx2(data: &[u8]) -> Sums {
     use std::arch::x86_64::*;
     const BLOCK: usize = 32;
     let (blocks, tail) = data.as_chunks::<BLOCK>();
