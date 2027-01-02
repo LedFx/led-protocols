@@ -16,7 +16,6 @@ from network_namespace import run_in_network_namespace
 _LAN = """
 import shutil, subprocess, time
 from led_protocols import DDPSender, E131Sender, UDPRealtimeSender
-from led_protocols.e131 import E131Layout
 
 HOST = '''
 import os, socket, subprocess, sys
@@ -115,9 +114,7 @@ def test_an_absent_host_is_reported_until_it_is_back() -> None:
 senders = {
     "ddp": DDPSender("10.9.0.2", 10),
     "ddp, seven datagrams": DDPSender("10.9.0.2", 3000),
-    "e131": E131Sender.unicast(
-        E131Layout(341), "10.9.0.2", source_name="test", port=4048
-    ),
+    "e131": E131Sender("10.9.0.2", 341, port=4048),
     "realtime": UDPRealtimeSender("10.9.0.2", 10, port=4048, skip_unchanged=False),
 }
 

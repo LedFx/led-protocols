@@ -1,6 +1,7 @@
 """The color order and the white LEDs, which Art-Net, DDP and UDP realtime share."""
 
 from collections.abc import Callable
+from functools import partial
 from itertools import product
 from typing import get_args
 
@@ -135,21 +136,15 @@ def test_the_same_frame_is_still_left_out() -> None:
 def test_ddp_and_drgbw_light_an_led_as_art_net_does() -> None:
     frame = frame_of(100, "uint8")
     for order, white in product(ORDERS, WHITES[1:]):
-        art_net = ArtNetSender._test_sender(
-            destination="127.0.0.1",
-            port=6454,
-            universe=0,
-            universe_size=512,
-            even_packet_size=True,
-            start_channel=1,
-            pixel_count=100,
-            pixels_per_device=0,
-            pre_amble=b"",
-            post_amble=b"",
-            color_order=order,
-            white_mode=WHITE_MODES[white],
-            broadcast=False,
-            mode="capture",
+        art_net = captured(
+            partial(
+                ArtNetSender,
+                "127.0.0.1",
+                100,
+                universe_size=512,
+                color_order=order,
+                white_mode=WHITE_MODES[white],
+            )
         )
         art_net.send(frame)
         by_ddp, by_drgbw = (
@@ -189,7 +184,9 @@ def test_ddp_sends_the_white_that_a_frame_has(pixels: int, dtype: str) -> None:
             == levels[:, columns].astype(np.uint8).tobytes()
         )
         assert {p[2] for p in packets} == {0x1B}
-        with pytest.raises(ValueError, match=f"{pixels} LEDs need {pixels * 4} values"):
+        with pytest.raises(
+            ValueError, match=f"{pixels} LEDs? needs? {pixels * 4} values"
+        ):
             sender.send(bytes(pixels * 3))
 
 

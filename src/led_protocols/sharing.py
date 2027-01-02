@@ -1,9 +1,12 @@
 """Lights that share universes: each has channels of its own."""
 
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Sized
 from dataclasses import dataclass
-from typing import Generic, Protocol, TypeVar
+from typing import TYPE_CHECKING, Generic, Protocol, TypeVar
 
+from led_protocols import _native
+from led_protocols._sender import _Output, override
 from led_protocols.frames import Frame
 
 
@@ -95,6 +98,33 @@ class Part(Generic[_N]):
         A second call does nothing.
         """
         self._remove(self._native)
+
+
+class _SharedSender(_Output):
+    """What SharedArtNetSender and SharedE131Sender have in common."""
+
+    # For adding and removing. The engine has a lock of its own.
+    _lock: threading.Lock
+
+    if TYPE_CHECKING:
+        # Read-only, so that each can have its own types.
+        @property
+        @override
+        def _engine(self) -> _native.ArtNetEngine | _native.Engine: ...
+
+        # What is known of each light, by its native part.
+        @property
+        def _lights(self) -> Sized: ...
+
+    def send(self) -> bool:
+        """Send one picture of all lights. One without a new frame shows its last.
+
+        False if no light has had a frame yet. Raises what Sender.send() raises.
+        """
+        return self._engine.send()
+
+    def _what(self) -> str:
+        return f"{len(self._lights)} light{'' if len(self._lights) == 1 else 's'}"
 
 
 class ChannelsTaken(ValueError):

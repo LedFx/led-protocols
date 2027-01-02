@@ -111,3 +111,42 @@ assert sacn.channel_positions == range(521, 821)
 For channels that are not whole LEDs there is
 [`add_universe`](shared_universes.md#channels-that-the-program-sets-itself). Art-Net with
 `"accurate"` now takes booleans too.
+
+## Art-Net and sACN
+
+```python
+from led_protocols import ArtNetSender, E131Sender
+
+# 0.12: ArtNetSender(destination="192.0.2.10", port=6454, universe=0, packet_size=510,
+#           even_packet_size=True, dmx_start_address=1, pixel_count=100, pixels_per_device=0,
+#           pre_amble=b"", post_amble=b"", rgb_order="GRB", white_mode="None", broadcast=False)
+light = ArtNetSender("192.0.2.10", 100, color_order="GRB")
+light.send(bytes(300))
+light.close(blackout=True)
+
+# 0.12: E131Sender.unicast(ChannelLayout(300), "192.0.2.10", source_name="example")
+other = E131Sender("192.0.2.10", 100, source_name="example")
+other.send(bytes(300))
+other.close(blackout=True)
+```
+
+**`close()` no longer turns the lights dark**: that takes `close(blackout=True)`. sACN still ends its
+streams.
+
+| 0.12 | 0.13 |
+| --- | --- |
+| `ArtNetSender(destination=..., pixel_count=..., ...)` | `ArtNetSender(host, pixel_count)`, and every other setting has a default |
+| `SharedArtNetSender(destination=...)` | `SharedArtNetSender(host)` |
+| `E131Sender.unicast(ChannelLayout(300), destination, source_name=...)` | `E131Sender(host, 100)`, with the settings of the layout as keywords |
+| `E131Sender.broadcast(layout, destination, ...)` | `E131Sender(host, 100, broadcast=True)` |
+| `E131Sender.multicast(layout, ...)` | `E131Sender.multicast(100)` |
+| `SharedE131Sender(E131Destinations.unicast(host, port), ...)` | `SharedE131Sender(host, port=port)` |
+| `SharedE131Sender(E131Destinations.multicast(), ...)` | `SharedE131Sender.multicast()` |
+| `clock=`, `service(now)` | none: the sender has a clock of its own |
+| `close(False)` | `close()` |
+| `close()` | `close(blackout=True)` |
+| `channel_count` | `pixel_count`, LEDs, and `layout` |
+| a service for Art-Net of your own | `service()`, every 0.8 seconds |
+
+In 0.12 `service()` of sACN repeated the last frame that went out. Now it sends the newest, also if
+that one failed.

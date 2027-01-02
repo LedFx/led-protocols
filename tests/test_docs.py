@@ -11,8 +11,7 @@ from pathlib import Path
 import pytest
 from hue_support import StrictOracle, oracle_executable
 
-from led_protocols import _native
-from led_protocols.e131 import E131Destinations, SharedE131Sender
+from led_protocols._sender import Wire, _on_wire
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGES = [
@@ -69,23 +68,12 @@ def _run(
         assert host == "127.0.0.1", f"an example would look up {host}"
         return host
 
-    def open_engine(destinations: E131Destinations, sync: bytes) -> _native.Engine:
-        return _native.Engine._test_engine(
-            destinations.receiver,
-            sync,
-            destinations.is_broadcast,
-            "socket",
-            override_destination=f"127.0.0.1:{port}",
-        )
-
     monkeypatch.setattr(socket, "gethostbyname", no_lookup)
-    # E1.31 also sends to multicast groups, which are no argument of the example.
-    defaults = SharedE131Sender.__init__.__kwdefaults__
-    assert defaults is not None
-    monkeypatch.setitem(defaults, "_open_engine", open_engine)
     example = directory / "example.py"
     example.write_text(_to_loopback(code, port), encoding="utf-8")
-    runpy.run_path(str(example), run_name="__main__")
+    # E1.31 also sends to multicast groups, which are no argument of the example.
+    with _on_wire(Wire(receiver=f"127.0.0.1:{port}")):
+        runpy.run_path(str(example), run_name="__main__")
 
 
 def test_the_examples_are_found() -> None:

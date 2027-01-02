@@ -24,7 +24,6 @@ from led_protocols import (
     WizSender,
     YeelightSender,
 )
-from led_protocols.e131 import E131Layout
 
 
 class _Sender(Protocol):
@@ -50,30 +49,14 @@ def _opc(port: int) -> Opened:
 
 
 def _e131(port: int) -> Opened:
-    sender = E131Sender.unicast(
-        E131Layout(1), "127.0.0.1", source_name="test", port=port
-    )
+    sender = E131Sender("127.0.0.1", 1, port=port)
     # Discovery still goes to its group: keep it on loopback.
     sender._engine._test_loopback_multicast()
     return sender, lambda value: sender.send(_frame(value))
 
 
 def _artnet(port: int) -> Opened:
-    sender = ArtNetSender(
-        destination="127.0.0.1",
-        port=port,
-        universe=0,
-        universe_size=510,
-        even_packet_size=True,
-        start_channel=1,
-        pixel_count=1,
-        pixels_per_device=0,
-        pre_amble=b"",
-        post_amble=b"",
-        color_order="RGB",
-        white_mode=None,
-        broadcast=False,
-    )
+    sender = ArtNetSender("127.0.0.1", 1, port=port)
     return sender, lambda value: sender.send(_frame(value))
 
 
@@ -220,11 +203,10 @@ def test_an_unchanged_osc_frame_finds_the_receiver_gone() -> None:
 
 
 def test_multicast_e131_never_raises_without_a_receiver() -> None:
-    sender = E131Sender.multicast(E131Layout(1), source_name="test")
+    sender = E131Sender.multicast(1)
     sender._engine._test_loopback_multicast()
     for value in range(50):
         sender.send(_frame(value))
         time.sleep(0.005)
     sender.service()
-    sender.close(False)
-    assert sender._engine.cleanup_error() is None
+    assert sender._engine.close(False) is None

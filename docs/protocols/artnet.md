@@ -6,42 +6,30 @@ controllers.
 ```python
 from led_protocols import ArtNetSender
 
-sender = ArtNetSender(
-    destination="192.0.2.10",
-    port=6454,
-    universe=0,
-    universe_size=510,
-    even_packet_size=True,
-    start_channel=1,
-    pixel_count=100,
-    pixels_per_device=0,
-    pre_amble=b"",
-    post_amble=b"",
-    color_order="RGB",
-    white_mode=None,
-    broadcast=False,
-)
-sender.send(bytes(300))  # red, green and blue for each of the 100 LEDs
-sender.close()
+with ArtNetSender("192.0.2.10", 100, universe=0) as light:
+    light.send(bytes(300))  # red, green and blue for each of the 100 LEDs
 ```
 
-All arguments are keywords, and only `sync` has a default. `SharedArtNetSender` with an
-`ArtNetLayout` has defaults for most of them, also for one light: see
-[several lights in the same universes](../shared_universes.md).
+It is used [like every sender](../senders.md). For several lights in the same universes there is
+[`SharedArtNetSender`](../shared_universes.md).
 
-| Argument | |
-| --- | --- |
-| `destination` | The receiver: a host name, an IPv4 address or an `IPv4Address`. |
-| `port` | Art-Net uses 6454. |
-| `universe` | The first universe, 0 to 32767: all 15 bits of the port address. |
-| `universe_size` | Channels used in a universe, 1 to 512. 510 are 170 whole RGB LEDs. |
-| `even_packet_size` | Whether to add a channel to packets of an odd length. |
-| `start_channel` | The light's first channel in the first universe, 1 to 512. |
-| `pixel_count` | LEDs in a frame. |
-| `pixels_per_device`, `pre_amble`, `post_amble` | [Groups](../colors.md#groups). |
-| `color_order`, `white_mode` | [Color order and white](../colors.md). |
-| `broadcast` | Whether `destination` is a broadcast address. |
-| `sync` | Whether an ArtSync follows every frame. Off by default. |
+| Argument | Default | |
+| --- | --- | --- |
+| `host` | | The receiver: a host name, an IPv4 address or an `IPv4Address`. |
+| `pixel_count` | | LEDs in a frame. |
+| `port` | 6454 | |
+| `universe` | 0 | The first universe, 0 to 32767: all 15 bits of the port address. |
+| `start_channel` | 1 | The light's first channel in the first universe, 1 to 512. |
+| `universe_size` | 510 | Channels used in a universe, 1 to 512. 510 are 170 whole RGB LEDs. |
+| `even_packet_size` | `True` | Whether to add a channel to packets of an odd length. |
+| `pixels_per_device`, `pre_amble`, `post_amble` | none | [Groups](../colors.md#groups). |
+| `color_order`, `white_mode` | `"RGB"`, `None` | [Color order and white](../colors.md). |
+| `broadcast` | `False` | Whether `host` is a broadcast address. |
+| `sync` | `False` | Whether an ArtSync follows every frame. |
+
+Many programs count universes from 1. Art-Net begins with 0.
+
+An array must have the shape `(pixel_count, 3)`, or 4 in place of 3 with `white_mode="given"`.
 
 The whole light has to fit below universe 32768. That is 5,570,560 RGB LEDs with 510
 channels in each universe, or 5,592,405 with 512.
@@ -63,7 +51,7 @@ one count for all universes. Packets that did not go out don't use up a number.
 ## ArtSync
 
 A light with several universes may show each as it arrives, so that a picture tears. With
-`sync=True` an ArtSync packet follows every frame and the dark frame of `close`, and the
+`sync=True` an ArtSync packet follows every frame, also the dark one of `close`, and the
 receiver shows all of them at once. It goes where the universes go: to the one receiver, or
 to the broadcast address with `broadcast`. The
 [specification](https://art-net.org.uk/downloads/art-net.pdf) wants a broadcast, but that
@@ -79,11 +67,17 @@ they become bytes, and what is outside 0 to 255
 [is clamped](../frames.md#what-becomes-of-a-level). So red 300, green 200 and blue 100 with
 `"accurate"` are red 200, green 100, blue 0 and white 100.
 
+## Keeping the light awake
+
+A node may let go of the lights if it hears nothing for a while, and a packet can get lost.
+`service_interval` is 0.8 seconds: call `service()` that often, and
+[the last picture goes out again](../senders.md#a-picture-that-stands-still), with its ArtSync. The
+specification repeats a picture about every 4 seconds, and recommends 0.8 to 1 second.
+
 ## Time and closing
 
 A frame has 200 ms to go out. After that `send` raises [`OSError`](../errors.md).
 
-`close()` waits for a `send` in another thread, then has 200 ms of its own to set **every**
-channel of the sender's universes to 0, also those around the groups and the padding. It
-closes the socket even if that fails, and logs the error. So it can take longer than 200 ms
-in all. `close(False)` leaves out the dark frame. A second `close` does nothing.
+`close()` leaves the lights as they are. `close(blackout=True)` has 200 ms of its own to set
+**every** channel of the sender's universes to 0 first, also those around the groups and the
+padding. If that fails, the error is logged.

@@ -12,7 +12,6 @@ from network_namespace import run_in_network_namespace
 
 _IMPORTS = """
 from led_protocols import E131Sender
-from led_protocols.e131 import E131Layout
 """
 
 
@@ -41,10 +40,7 @@ receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 receiver.bind(("127.0.0.1", 0))
 receiver.settimeout(2)
 port = receiver.getsockname()[1]
-sender = E131Sender.unicast(
-    E131Layout(1, universe_size=1), "127.0.0.1", source_name="test", port=port,
-    sync_universe=63999,
-)
+sender = E131Sender("127.0.0.1", 1, universe_size=1, port=port, sync_universe=63999)
 sizes = []
 for value in range(5):
     sender.send(bytes([value] * 3))
@@ -53,8 +49,7 @@ for value in range(5):
 sender.service()
 sender.send(bytes([9, 9, 9]))
 sizes.append([len(receiver.recv(2048)) for _ in range(4)])
-sender.close(False)
-print(json.dumps({"sizes": sizes, "cleanup": sender._engine.cleanup_error()}))
+print(json.dumps({"sizes": sizes, "cleanup": sender._engine.close(False)}))
 """
     )
     # Three universes, then their sync, all to the receiver, every frame.
@@ -64,13 +59,13 @@ print(json.dumps({"sizes": sizes, "cleanup": sender._engine.cleanup_error()}))
 def test_multicast_data_that_cannot_go_out_raises() -> None:
     result = _without_multicast_route(
         """
-sender = E131Sender.multicast(E131Layout(1), source_name="test")
+sender = E131Sender.multicast(1)
 try:
     sender.send(bytes(3))
     print(json.dumps({"errno": None}))
 except OSError as error:
     print(json.dumps({"errno": error.errno}))
-sender.close(False)
+sender.close()
 """
     )
     assert result == {"errno": errno.ENETUNREACH}

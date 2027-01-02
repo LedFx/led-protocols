@@ -6,11 +6,11 @@ from ipaddress import IPv4Address
 import numpy as np
 import pytest
 from busy_engine import SECONDS, assert_waits_without_the_gil
-from colors import ORDERS, WHITE_MODES, WHITES
+from colors import ORDERS, WHITE_MODES, WHITES, captured
 from numpy.typing import NDArray
 
 from led_protocols import ArtNetSender
-from led_protocols._sender import ColorOrder
+from led_protocols._sender import ColorOrder, Wire
 
 
 def sender(
@@ -31,22 +31,24 @@ def sender(
     mode: str = "capture",
     destination: str | IPv4Address = "127.0.0.1",
 ) -> ArtNetSender:
-    return ArtNetSender._test_sender(
-        destination=destination,
-        port=port,
-        universe=universe,
-        universe_size=universe_size,
-        even_packet_size=even_packet_size,
-        start_channel=start_channel,
-        pixel_count=pixels,
-        pixels_per_device=pixels_per_device,
-        pre_amble=pre_amble,
-        post_amble=post_amble,
-        color_order=color_order,
-        white_mode=WHITE_MODES[white_mode],
-        broadcast=broadcast,
-        sync=sync,
-        mode=mode,
+    return captured(
+        lambda: ArtNetSender(
+            destination,
+            pixels,
+            port=port,
+            universe=universe,
+            universe_size=universe_size,
+            even_packet_size=even_packet_size,
+            start_channel=start_channel,
+            pixels_per_device=pixels_per_device,
+            pre_amble=pre_amble,
+            post_amble=post_amble,
+            color_order=color_order,
+            white_mode=WHITE_MODES[white_mode],
+            broadcast=broadcast,
+            sync=sync,
+        ),
+        Wire(mode=mode),
     )
 
 
@@ -142,7 +144,7 @@ def test_a_universe_counts_its_packets_from_1_to_255() -> None:
     s = sender(400)
     for _ in range(257):
         s.send(bytes(1200))
-    s.close()
+    s.close(blackout=True)
     receipts = [decode(p) for p, _ in s._engine.captures()]
     for universe in (254, 255, 256):
         numbers = [number for address, number, _ in receipts if address == universe]
@@ -154,7 +156,7 @@ def test_an_art_sync_follows_every_frame_and_the_blackout() -> None:
     s = sender(400, sync=True)
     s.send(bytes([5]) * 1200)
     s.send(bytes([6]) * 1200)
-    s.close()
+    s.close(blackout=True)
     packets = [p for p, _ in s._engine.captures()]
     assert {to for _, to in s._engine.captures()} == {"127.0.0.1:6454"}
     # ID, OpSync 0x5200 with the low byte first, version 14, Aux1 and Aux2.
@@ -179,7 +181,7 @@ def test_sync_changes_no_other_packet(sync: bool) -> None:
 def test_every_configured_universe_gets_a_blackout() -> None:
     s = sender(86, universe_size=1)
     s.send(np.ones((86, 3), dtype=np.uint8))
-    s.close()
+    s.close(blackout=True)
     receipts = [decode(p) for p, _ in s._engine.captures()]
     assert len(receipts) == 516
     assert all(x[2] == b"\0\0" for x in receipts[258:])
@@ -215,9 +217,9 @@ def test_reentrant_exporter_cleanup(failure: str) -> None:
 import sys
 from array import array
 from led_protocols import ArtNetSender
-from led_protocols._sender import ColorOrder
+from led_protocols._sender import Wire, _on_wire
 failure=sys.argv[1]
-sender=ArtNetSender._test_sender(destination="127.0.0.1",port=6454,universe=0,universe_size=510,even_packet_size=True,start_channel=1,pixel_count=1,pixels_per_device=0,pre_amble=b"",post_amble=b"",color_order="RGB",white_mode=None,broadcast=False,mode="capture")
+with _on_wire(Wire(mode='capture')):sender=ArtNetSender('127.0.0.1',1)
 events=[]
 if failure=='closed':sender.close()
 class Exporter:
@@ -299,7 +301,7 @@ def test_owned_loopback_broadcast_option_and_no_traffic_after_close(
         assert s._engine._test_broadcast() == broadcast
         s.send(b"abc")
         assert decode(receiver.recvfrom(65535)[0])[2][:3] == b"abc"
-        s.close(False)
+        s.close()
         with pytest.raises(RuntimeError, match="closed"):
             s.send(b"abc")
         receiver.settimeout(0.02)
@@ -356,7 +358,7 @@ def test_concurrent_send_close_orders_blackout_after_any_accepted_frame() -> Non
 
     def close() -> None:
         attempted_close.set()
-        s.close()
+        s.close(blackout=True)
 
     with ThreadPoolExecutor(max_workers=3) as pool:
         holder = pool.submit(s._engine._test_hold_lock, gate)
@@ -405,7 +407,7 @@ def test_small_layouts_have_drained_exact_loopback_receipts(
             assert (address, sequence) == (254 + index, 1)
             chunk = frame[index * size : (index + 1) * size]
             assert payload == chunk + bytes(wire - len(chunk))
-        s.close(False)
+        s.close()
         receiver.settimeout(0.02)
         with pytest.raises(socket.timeout):
             receiver.recvfrom(65535)

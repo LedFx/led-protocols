@@ -23,7 +23,7 @@ from led_protocols import (
 from led_protocols._sender import WhiteMode
 from led_protocols._validation import _converted, _levels
 from led_protocols.dmx_usb_pro import DmxUsbProEncoder, DmxUsbProLayout
-from led_protocols.e131 import E131Destinations, E131Layout, E131Sender
+from led_protocols.e131 import E131Sender
 from led_protocols.encoders import (
     RGBGather,
     encode_adalight,
@@ -81,21 +81,8 @@ Packets = Callable[[NDArray[np.generic]], list[bytes]]
 
 
 def artnet(white_mode: WhiteMode | None) -> ArtNetSender:
-    return ArtNetSender._test_sender(
-        destination="127.0.0.1",
-        port=6454,
-        universe=0,
-        universe_size=510,
-        even_packet_size=True,
-        start_channel=1,
-        pixel_count=2,
-        pixels_per_device=0,
-        pre_amble=b"",
-        post_amble=b"",
-        color_order="GRB",
-        white_mode=white_mode,
-        broadcast=False,
-        mode="capture",
+    return captured(
+        lambda: ArtNetSender("127.0.0.1", 2, color_order="GRB", white_mode=white_mode)
     )
 
 
@@ -104,13 +91,7 @@ def realtime(packet_type: PacketType) -> UDPRealtimeSender:
 
 
 SENDERS = {
-    "e131": lambda: E131Sender._test_sender(
-        E131Layout(2),
-        E131Destinations.unicast("127.0.0.1"),
-        source_name="test",
-        cid=UUID(int=1),
-        mode="capture",
-    ),
+    "e131": lambda: captured(lambda: E131Sender("127.0.0.1", 2, cid=UUID(int=1))),
     "artnet": lambda: artnet(None),
     "artnet_white": lambda: artnet("accurate"),
     "ddp": lambda: captured(lambda: DDPSender("127.0.0.1", 2)),

@@ -7,6 +7,7 @@ fn logical_stride_does_not_include_wire_padding() {
     let mut s = State::new(
         Output::new(probe(), "127.0.0.1:6454".parse().unwrap()),
         false,
+        Clock::new(None),
     );
     let place = || Placement::new(3, Color::RGB, 0, 0, 1, &[], &[]).unwrap();
     let part = s.add(32765, 1, true, place()).unwrap();
@@ -61,6 +62,7 @@ fn state<T: DatagramTransport>(pixels: usize, transport: T) -> (State<T>, Frame)
     let mut s = State::new(
         Output::new(transport, "127.0.0.1:6454".parse().unwrap()),
         false,
+        Clock::new(None),
     );
     let placement = Placement::new(pixels * 3, accurate(), 0, 0, 510, &[], &[]).unwrap();
     s.add(0, 510, true, placement).unwrap();
@@ -70,7 +72,7 @@ fn state<T: DatagramTransport>(pixels: usize, transport: T) -> (State<T>, Frame)
 }
 fn send<T: DatagramTransport>(s: &mut State<T>, frame: &mut Frame) -> io::Result<()> {
     assert!(s.universes.fill(0, frame.convert(false).unwrap()));
-    s.send()
+    s.send().and(Ok(()))
 }
 fn sequences<T: DatagramTransport>(s: &mut State<T>) -> Vec<u8> {
     s.universes.all().iter().map(|u| u.sequence).collect()
@@ -104,10 +106,10 @@ fn accepted_prefix_sequence_atomic_commit_and_blackout_failure() {
     assert_eq!(committed(&mut s)[0][12], 2);
     assert_eq!(committed(&mut s)[0][21], 31);
     s.output.transport.fail = true;
-    s.close(true);
-    assert!(s.output.closed && s.output.transport.closed && s.cleanup_error.is_some());
+    assert!(s.close(true).is_some());
+    assert!(s.output.closed && s.output.transport.closed);
     let calls = s.output.transport.deadlines.len();
-    s.close(true);
+    assert!(s.close(true).is_none());
     assert_eq!(s.output.transport.deadlines.len(), calls);
 }
 #[test]
@@ -178,7 +180,7 @@ fn what_a_failed_removal_leaves_lit_goes_dark_with_the_next_packets() {
             for expected in [4, 0] {
                 let start = s.output.transport.packets.len();
                 if closing {
-                    s.close(true);
+                    assert_eq!(s.close(true), None);
                 } else {
                     s.send().unwrap();
                 }
@@ -187,7 +189,6 @@ fn what_a_failed_removal_leaves_lit_goes_dark_with_the_next_packets() {
                 assert!(packets.iter().all(|p| p[18..].iter().all(|b| *b == 0)));
             }
             assert_eq!(s.remove(0), None);
-            assert_eq!(s.cleanup_error, None);
         }
     }
 }

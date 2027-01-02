@@ -26,7 +26,7 @@ from led_protocols import (
 )
 from led_protocols._sender import WhiteMode
 from led_protocols.dmx_usb_pro import DmxUsbProLayout
-from led_protocols.e131 import E131Destinations, E131Layout, E131Sender
+from led_protocols.e131 import E131Sender
 from led_protocols.frames import Frame
 from led_protocols.udp_realtime import PacketType
 
@@ -93,22 +93,7 @@ class ThroughPython:
 
 
 def artnet(white_mode: WhiteMode | None = None) -> ArtNetSender:
-    return ArtNetSender._test_sender(
-        destination="127.0.0.1",
-        port=6454,
-        universe=0,
-        universe_size=510,
-        even_packet_size=True,
-        start_channel=1,
-        pixel_count=LEDS,
-        pixels_per_device=0,
-        pre_amble=b"",
-        post_amble=b"",
-        color_order="RGB",
-        white_mode=white_mode,
-        broadcast=False,
-        mode="capture",
-    )
+    return captured(lambda: ArtNetSender("127.0.0.1", LEDS, white_mode=white_mode))
 
 
 def realtime(packet_type: PacketType, skip_unchanged: bool) -> UDPRealtimeSender:
@@ -130,13 +115,7 @@ def twinkly(source_pixels: tuple[int, ...], order: tuple[int, ...]) -> TwinklySe
 
 
 MAKERS: dict[str, Callable[[], Sender]] = {
-    "e131": lambda: E131Sender._test_sender(
-        E131Layout(LEDS),
-        E131Destinations.unicast("127.0.0.1"),
-        source_name="test",
-        cid=UUID(int=1),
-        mode="capture",
-    ),
+    "e131": lambda: captured(lambda: E131Sender("127.0.0.1", LEDS, cid=UUID(int=1))),
     "artnet": artnet,
     "artnet_white": lambda: artnet("accurate"),
     "ddp": lambda: captured(lambda: DDPSender("127.0.0.1", LEDS)),
@@ -325,8 +304,7 @@ def is_common(sender: Sender, frame: object) -> bool:
     engine = getattr(*native(sender))
     if isinstance(sender, DmxUsbProLight):
         return engine.fill_common(frame)
-    now = [0.0] if isinstance(sender, E131Sender) else []
-    return engine.send_common(frame, *now) not in (None, False)
+    return engine.send_common(frame) not in (None, False)
 
 
 @pytest.mark.parametrize("name", MAKERS)

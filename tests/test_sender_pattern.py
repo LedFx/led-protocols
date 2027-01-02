@@ -14,7 +14,9 @@ from busy_engine import SECONDS, assert_waits_without_the_gil
 from colors import Clock, sent
 
 from led_protocols import (
+    ArtNetSender,
     DDPSender,
+    E131Sender,
     OPCSender,
     OSCSender,
     Sender,
@@ -25,19 +27,23 @@ from led_protocols._sender import Host, Wire, _on_wire
 LEDS = 100
 HOST = "192.0.2.10"
 SENDERS: dict[str, Callable[[Host], Sender]] = {
+    "ArtNetSender": lambda host: ArtNetSender(host, LEDS),
+    "E131Sender": lambda host: E131Sender(host, LEDS),
     "DDPSender": lambda host: DDPSender(host, LEDS),
     "OPCSender": lambda host: OPCSender(host, LEDS),
     "OSCSender": lambda host: OSCSender(host, LEDS, arguments="all"),
     "UDPRealtimeSender": lambda host: UDPRealtimeSender(host, LEDS),
 }
 CLASSES: tuple[Callable[..., Sender], ...] = (
+    ArtNetSender,
+    E131Sender,
     DDPSender,
     OPCSender,
     OSCSender,
     UDPRealtimeSender,
 )
 # Where a datagram has its number, for those that count.
-SEQUENCE = {"DDPSender": 1}
+SEQUENCE = {"ArtNetSender": 12, "DDPSender": 1, "E131Sender": 111}
 FRAME = bytes(range(1, 151)) * 2
 DARK = bytes(LEDS * 3)
 
@@ -73,8 +79,19 @@ def gone(name: str, clock: Clock) -> Iterator[Sender]:
     sender.close()
 
 
+def is_picture(sender: Sender, packet: bytes) -> bool:
+    """Not so for what E1.31 sends besides: who it is, and the end of a stream."""
+    if isinstance(sender, E131Sender):
+        return len(packet) == 638 and not packet[112] & 0x40
+    return True
+
+
 def levels(sender: Sender, packet: bytes) -> bytes:
-    """The levels in a datagram: here they are its end, and fit in one."""
+    """The levels in a datagram. They fit in one."""
+    if isinstance(sender, (ArtNetSender, E131Sender)):
+        first = 18 if isinstance(sender, ArtNetSender) else 126
+        assert not any(packet[first + len(DARK) :])
+        return packet[first : first + len(DARK)]
     if isinstance(sender, OSCSender):
         floats = struct.Struct(f">{len(DARK)}f")
         return bytes(
@@ -83,8 +100,12 @@ def levels(sender: Sender, packet: bytes) -> bytes:
     return packet[-len(DARK) :]
 
 
+def picture_packets(sender: Sender) -> list[bytes]:
+    return [packet for packet in sent(sender) if is_picture(sender, packet)]
+
+
 def pictures(sender: Sender) -> list[bytes]:
-    return [levels(sender, packet) for packet in sent(sender)]
+    return [levels(sender, packet) for packet in picture_packets(sender)]
 
 
 def test_a_block_connects_and_closes(light: Sender) -> None:
@@ -144,11 +165,11 @@ def test_service_repeats_the_newest_picture_when_it_is_due(
     if interval is None:
         clock.now += 1000
         light.service()
-        assert len(sent(light)) == 2
+        assert len(pictures(light)) == 2
         return
     clock.now += interval - 0.01
     light.service()
-    assert len(sent(light)) == 2
+    assert len(pictures(light)) == 2
     clock.now += 0.02
     for _ in range(3):
         light.service()
@@ -157,17 +178,17 @@ def test_service_repeats_the_newest_picture_when_it_is_due(
     light.service()
     assert pictures(light)[3:] == [FRAME]
     if name in SEQUENCE:
-        first, *others = [packet[SEQUENCE[name]] for packet in sent(light)]
+        first, *others = [packet[SEQUENCE[name]] for packet in picture_packets(light)]
         assert others == [first + 1, first + 2, first + 3]
 
 
 def test_a_frame_puts_the_service_off(light: Sender, clock: Clock) -> None:
     light.send(FRAME)
     for first in range(5):
-        clock.now += 0.9
+        clock.now += 0.7
         light.send(bytes([first]) + FRAME[1:])
         light.service()
-    assert len(sent(light)) == 6
+    assert len(pictures(light)) == 6
 
 
 def test_a_refused_frame_is_not_what_service_repeats(
@@ -202,13 +223,15 @@ def test_service_sends_the_newest_frame_also_if_it_failed(
         sender.send(np.full((LEDS, 3), np.nan))
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
         receiver.bind(address)
-        receiver.settimeout(SECONDS)
+        receiver.settimeout(0.3)
         for _ in range(3):
             sender.service()  # It is due at once, and then no more.
-        assert levels(sender, receiver.recv(65535)) == newest
-        receiver.setblocking(False)
-        with pytest.raises(BlockingIOError):
-            receiver.recv(65535)
+        arrived: list[bytes] = []
+        with contextlib.suppress(TimeoutError):
+            while True:
+                arrived.append(receiver.recv(65535))
+        shown = [levels(sender, p) for p in arrived if is_picture(sender, p)]
+        assert shown == [newest]
     sender.close()
 
 
@@ -238,7 +261,7 @@ def test_service_raises_what_send_raises(gone: Sender, clock: Clock) -> None:
     gone.send(FRAME)
     with pytest.raises(ConnectionRefusedError):
         for _ in range(SECONDS * 100):
-            clock.now += 1000
+            clock.now += gone.service_interval
             gone.service()
             time.sleep(0.01)
 

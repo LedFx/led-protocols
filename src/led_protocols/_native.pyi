@@ -21,7 +21,7 @@ class _TestLockGate:
 class EnginePart:
     def fill(self, frame: object) -> None:
         """Put a frame into the next picture. Sends nothing."""
-    def send(self, frame: object, now: float) -> None:
+    def send(self, frame: object) -> None:
         """Fill, and send the picture with no other call in between.
 
         Raises ConnectionRefusedError when a unicast receiver's port is closed,
@@ -31,7 +31,7 @@ class EnginePart:
         """
 
     def fill_common(self, frame: object) -> bool: ...
-    def send_common(self, frame: object, now: float) -> bool: ...
+    def send_common(self, frame: object) -> bool: ...
     def remove(self, discovery: Sequence[bytes]) -> str | None:
         """Take the part out. Gives the error if its channels can't go dark yet."""
 
@@ -41,17 +41,12 @@ class Engine:
         destination: SocketDestination | None,
         sync: bytes,
         broadcast: bool = False,
-    ) -> None: ...
-    @staticmethod
-    def _test_engine(
-        destination: SocketDestination | None,
-        sync: bytes,
-        broadcast: bool,
-        mode: str,
+        mode: str = "socket",
         backend: str = "batched",
         batch_size: int = 64,
         override_destination: SocketDestination | None = None,
-    ) -> Engine: ...
+        clock: Callable[[], float] | None = None,
+    ) -> None: ...
     def add(
         self,
         universe: int,
@@ -70,8 +65,8 @@ class Engine:
     def _test_broadcast(self) -> bool: ...
     def _test_hold_lock(self, gate: _TestLockGate) -> None: ...
     def _test_loopback_multicast(self) -> None: ...
-    def send(self, now: float) -> None:
-        """Send one picture of all parts and a sync packet.
+    def send(self) -> bool:
+        """Send one picture of all parts and a sync packet. False if there is none yet.
 
         Raises ConnectionRefusedError when a unicast receiver's port is closed,
         and OSError with errno EHOSTUNREACH or ENETUNREACH when its host or
@@ -79,17 +74,20 @@ class Engine:
         that cannot go out is counted in counters(), not raised.
         """
 
-    def service(self, now: float) -> None:
-        """Send discovery and a due refresh. Raises the errors send raises.
+    def connect(self) -> None: ...
+    def service(self) -> bool:
+        """Announce the universes, and send the newest picture again, if that is due.
 
-        A discovery that cannot go out is counted in counters(), not raised.
+        Raises as send. An announcement that cannot go out is counted in counters().
         """
-    def close(self, blackout: bool, now: float) -> None: ...
+    def close(self, blackout: bool) -> str | None:
+        """Gives the error if the end of the streams can't go out."""
+    @property
+    def connected(self) -> bool: ...
     @property
     def closed(self) -> bool: ...
     def counters(self) -> tuple[int, int, int]: ...
     def transport_info(self) -> tuple[str, int, int, int]: ...
-    def cleanup_error(self) -> str | None: ...
     def captures(self) -> list[tuple[bytes, str]]: ...
     def committed_copy(self) -> list[bytes]: ...
 
@@ -201,6 +199,7 @@ class ArtNetEngine:
         backend: str = "batched",
         batch_size: int = 64,
         override_destination: SocketDestination | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> None: ...
     def add(
         self,
@@ -216,14 +215,20 @@ class ArtNetEngine:
         color_order: str = "RGB",
         white_mode: str | None = None,
     ) -> ArtNetEnginePart: ...
-    def send(self) -> None:
-        """Send one picture of all parts.
+    def send(self) -> bool:
+        """Send one picture of all parts. False if there is none yet.
 
         Raises ConnectionRefusedError when the receiver's port is closed, and
         OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
         cannot be reached. A broadcast reports neither.
         """
-    def close(self, blackout: bool = True) -> None: ...
+    def connect(self) -> None: ...
+    def service(self) -> bool:
+        """Send the newest picture again if that is due. Raises as send."""
+    def close(self, blackout: bool) -> str | None:
+        """Gives the error if the dark picture can't go out."""
+    @property
+    def connected(self) -> bool: ...
     @property
     def closed(self) -> bool: ...
     def _test_hold_lock(self, gate: _TestLockGate) -> None: ...
@@ -232,7 +237,6 @@ class ArtNetEngine:
     def captures(self) -> list[tuple[bytes, str]]: ...
     def committed_copy(self) -> list[bytes]: ...
     def transport_info(self) -> tuple[str, int, int, int]: ...
-    def cleanup_error(self) -> str | None: ...
 
 def encode_adalight(frame: object, kind: int, count: int, order: str) -> bytes: ...
 def encode_awa(

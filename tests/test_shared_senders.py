@@ -1,5 +1,6 @@
 """Several lights in the same universes: Art-Net and sACN."""
 
+import dataclasses
 import random
 import socket
 import sys
@@ -8,12 +9,13 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from itertools import count, permutations, product
 from uuid import UUID
 
 import numpy as np
 import pytest
-from colors import ORDERS, WHITE_MODES
+from colors import CLOCK, ORDERS, WHITE_MODES, captured, service_at
 
 from led_protocols import (
     ArtNetSender,
@@ -26,7 +28,7 @@ from led_protocols import (
 from led_protocols._native import ArtNetEnginePart, EnginePart
 from led_protocols._sender import ColorOrder, WhiteMode
 from led_protocols.artnet import ArtNetLayout
-from led_protocols.e131 import E131Destinations, E131Layout
+from led_protocols.e131 import E131Layout
 from led_protocols.sharing import (
     Part,
     RawUniverse,
@@ -112,23 +114,11 @@ class Output:
 
 
 def art_net(sync: bool = False) -> Output:
-    return Output(
-        SharedArtNetSender._test_sender(
-            destination="127.0.0.1", sync=sync, mode="capture"
-        )
-    )
+    return Output(captured(lambda: SharedArtNetSender("127.0.0.1", sync=sync)))
 
 
 def sacn() -> Output:
-    return Output(
-        SharedE131Sender._test_sender(
-            E131Destinations.multicast(),
-            source_name="test",
-            cid=CID,
-            mode="capture",
-            clock=lambda: 0.0,
-        )
-    )
+    return Output(captured(lambda: SharedE131Sender.multicast(cid=CID)))
 
 
 PROTOCOLS = pytest.mark.parametrize("make", [art_net, sacn])
@@ -270,7 +260,7 @@ def test_an_sacn_source_stays_the_same_while_lights_come_and_go() -> None:
 
     def announced(now: float) -> list[int]:
         output.levels()
-        source.service(now)
+        service_at(source, now)
         output.levels()
         (packet,) = (
             p
@@ -285,6 +275,7 @@ def test_an_sacn_source_stays_the_same_while_lights_come_and_go() -> None:
 
     first.fill(b"abc")
     second.fill(b"x" * 600)
+    CLOCK.now = 0.0
     output.sender.send()
     assert announced(0.0) == [1, 2]
     second.remove()
@@ -310,7 +301,7 @@ def test_closing_turns_all_lights_dark(make: Callable[[], Output]) -> None:
         light.fill(b"abc")
     output.sender.send()
     output.levels()
-    output.sender.close()
+    output.sender.close(blackout=True)
     assert output.sender.closed
     assert output.levels()[:3] == [(u, bytes(512)) for u in (1, 2, 3)]
     output.sender.close()
@@ -540,13 +531,12 @@ def test_sacn_places_a_light_where_art_net_does(seed: int) -> None:
     assert ours.channel_positions == theirs.channel_positions
     shape = (ours.pixel_count, 4 if ours.white_mode == "given" else 3)
     frame = np.random.default_rng(seed).integers(0, 256, shape, "uint8")
-    art = SharedArtNetSender._test_sender(destination="127.0.0.1", mode="capture")
+    art = captured(lambda: SharedArtNetSender("127.0.0.1"))
     art.add(ours).fill(frame)
     art.send()
-    source = E131Sender._test_sender(
-        theirs, E131Destinations.multicast(), source_name="test", mode="capture"
-    )
-    source.send(frame)
+    source = captured(SharedE131Sender.multicast)
+    source.add(theirs).fill(frame)
+    source.send()
     wanted = b"".join(p[18 : 18 + size] for p, _ in art._engine.captures())
     packets = [p for p, _ in source._engine.captures() if len(p) == 638]
     assert b"".join(p[126 : 126 + size] for p in packets) == wanted
@@ -565,10 +555,9 @@ def test_a_layout_knows_its_channels(seed: int) -> None:
         post_amble=b"\xff" * len(layout.post_amble),
         white_mode=None if layout.white_mode is None else "brighter",
     )
-    sender = E131Sender._test_sender(
-        lit, E131Destinations.multicast(), source_name="test", mode="capture"
-    )
-    sender.send(b"\xff" * layout.pixel_count * 3)
+    sender = captured(SharedE131Sender.multicast)
+    sender.add(lit).fill(b"\xff" * layout.pixel_count * 3)
+    sender.send()
     packets = [p[126:] for p, _ in sender._engine.captures() if len(p) == 638]
     assert len(packets) == len(layout.universes)
     for universe, levels in zip(layout.universes, packets, strict=True):
@@ -822,13 +811,12 @@ def test_lights_come_and_go_while_others_are_filled_and_sent(
     try:
         for i in count():
             sender.send()
-            if isinstance(sender, SharedE131Sender):
-                sender.service()
+            sender.service()
             if failures or (i > 200 and min(rounds[2], rounds[3]) > 20):
                 break
     finally:
         closing.set()
-        sender.close()
+        sender.close(blackout=True)
         for thread in threads:
             thread.join()
     assert not failures
@@ -892,11 +880,9 @@ def lose_the_receiver(
     with listen() as receiver:
         port = receiver.getsockname()[1]
         if protocol == "Art-Net":
-            sender = SharedArtNetSender(destination="127.0.0.1", port=port)
+            sender = SharedArtNetSender("127.0.0.1", port=port)
         else:
-            sender = SharedE131Sender(
-                E131Destinations.unicast("127.0.0.1", port), source_name="test"
-            )
+            sender = SharedE131Sender("127.0.0.1", port=port)
             # Nothing may leave this computer.
             sender._engine._test_loopback_multicast()
         output = Output(sender)
@@ -928,7 +914,11 @@ def lose_the_receiver(
 
 def cleanup_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
     messages = [record.getMessage() for record in caplog.records]
-    return [message for message in messages if "cleanup failed" in message]
+    return [
+        message
+        for message in messages
+        if "its last packets did not go out: " in message
+    ]
 
 
 @only_linux_reports_at_once
@@ -940,7 +930,7 @@ def test_a_light_that_could_not_go_dark_does_so_with_the_next_picture(
     try:
         lights[0].remove()
         (warning,) = cleanup_warnings(caplog)
-        assert warning.startswith(f"{protocol} cleanup failed: ")
+        assert warning.startswith(f"{type(sender).__name__}: ")
         with listen(port) as receiver:
             sender.send()
             # The sync packet of the attempt before may still arrive.
@@ -957,7 +947,7 @@ def test_a_close_that_fails_is_logged_once(
     protocol: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     sender, lights, _ = lose_the_receiver(protocol)
-    sender.close()
+    sender.close(blackout=True)
     assert len(cleanup_warnings(caplog)) == 1
     for light in lights:
         light.remove()
@@ -970,15 +960,11 @@ def test_shared_senders_over_a_socket() -> None:
         receiver.bind(("127.0.0.1", 0))
         receiver.settimeout(3)
         port = receiver.getsockname()[1]
-        art = SharedArtNetSender(destination="127.0.0.1", port=port, sync=True)
+        art = SharedArtNetSender("127.0.0.1", port=port, sync=True)
         art_lights = [
             art.add(ArtNetLayout(pixel_count=1, start_channel=c)) for c in (1, 4)
         ]
-        source = SharedE131Sender(
-            E131Destinations.unicast("127.0.0.1", port),
-            source_name="test",
-            sync_universe=63999,
-        )
+        source = SharedE131Sender("127.0.0.1", port=port, sync_universe=63999)
         source_lights = [source.add(E131Layout(1, start_channel=c)) for c in (1, 4)]
         for shared, lights, start in (
             (art, art_lights, 18),
@@ -992,33 +978,111 @@ def test_shared_senders_over_a_socket() -> None:
             lights[0].remove()
             assert receiver.recv(2048)[start : start + 7] == b"\0\0\0def\0"
             assert len(receiver.recv(2048)) == (14 if shared is art else 49)
-            shared.close(blackout=False)
+            shared.close()
 
 
 def test_one_light_alone_is_an_ordinary_sender() -> None:
     for order, white in product(ORDERS, WHITE_MODES.values()):
         layout = ArtNetLayout(pixel_count=400, color_order=order, white_mode=white)
         frame = np.random.default_rng(3).random((400, 3)) * 255
-        shared = SharedArtNetSender._test_sender(
-            destination="127.0.0.1", mode="capture"
-        )
+        shared = captured(lambda: SharedArtNetSender("127.0.0.1"))
         shared.add(layout).fill(frame)
         shared.send()
-        alone = ArtNetSender._test_sender(
-            destination="127.0.0.1",
-            port=6454,
-            universe=0,
-            universe_size=510,
-            even_packet_size=True,
-            start_channel=1,
-            pixel_count=400,
-            pixels_per_device=0,
-            pre_amble=b"",
-            post_amble=b"",
-            color_order=order,
-            white_mode=white,
-            broadcast=False,
-            mode="capture",
+        alone = captured(
+            partial(ArtNetSender, "127.0.0.1", 400, color_order=order, white_mode=white)
         )
         alone.send(frame)
         assert alone._engine.captures() == shared._engine.captures()
+
+
+@pytest.mark.parametrize("make", [ArtNetSender, E131Sender])
+def test_a_sender_takes_every_setting_of_its_layout(
+    make: type[ArtNetSender | E131Sender],
+) -> None:
+    settings: dict[str, object] = {
+        "universe": 7,
+        "start_channel": 5,
+        "universe_size": 500,
+        "pixels_per_device": 10,
+        "pre_amble": b"a",
+        "post_amble": b"bc",
+        "color_order": "BGR",
+        "white_mode": "given",
+    }
+    if make is ArtNetSender:
+        settings["even_packet_size"] = False
+    sender = captured(
+        lambda: make("192.0.2.1", 100, **settings)  # type: ignore[arg-type]
+    )
+    senders = [sender]
+    if make is E131Sender:
+        senders.append(
+            captured(
+                lambda: E131Sender.multicast(100, **settings)  # type: ignore[arg-type]
+            )
+        )
+    for sender in senders:
+        given = dataclasses.asdict(sender.layout)
+        assert given == {"pixel_count": 100, **settings}
+        assert sender.pixel_count == 100
+
+
+@PROTOCOLS
+def test_a_shared_sender_is_used_like_every_other(make: Callable[[], Output]) -> None:
+    output = make()
+    CLOCK.now = 0.0
+    with output.sender as sender:
+        assert sender.connected and not sender.closed
+        light = output.add(1)
+        assert sender.send() is False
+        light.fill(b"abc")
+        assert sender.send() is True
+        interval = sender.service_interval
+        assert interval is not None
+        light.fill(b"new")  # It waits for send().
+        service_at(sender, interval - 0.01)
+        assert [levels[:3] for _, levels in output.levels()] == [b"abc"]
+        for _ in range(3):
+            service_at(sender, interval)
+        assert [levels[:3] for _, levels in output.levels()] == [b"abc"]
+        assert repr(sender).endswith("(1 light)") or repr(sender).endswith(", 1 light)")
+    assert sender.closed and not sender.connected
+    assert output.levels() == []
+
+
+@PROTOCOLS
+def test_a_light_that_goes_puts_no_service_off(make: Callable[[], Output]) -> None:
+    output = make()
+    stays, goes = output.add(1, universe=1), output.add(1, universe=2)
+    stays.fill(b"abc")
+    goes.fill(b"def")
+    CLOCK.now = 0.0
+    output.sender.send()
+    interval = output.sender.service_interval
+    assert interval is not None
+    CLOCK.now = interval / 2
+    goes.remove()
+    output.levels()
+    service_at(output.sender, interval)
+    assert [(u, levels[:3]) for u, levels in output.levels()] == [(1, b"abc")]
+
+
+@only_linux_reports_at_once
+@pytest.mark.parametrize("protocol", ["Art-Net", "E1.31"])
+def test_service_sends_the_picture_that_failed(protocol: str) -> None:
+    sender, lights, port = lose_the_receiver(protocol)
+    lights[1].fill(b"new")
+    with pytest.raises(ConnectionRefusedError):
+        sender.send()
+    first = 18 if protocol == "Art-Net" else 126
+    with listen(port) as receiver:
+        sender.service()
+        sender.service()
+        # The announcement and a sync packet may come first.
+        while len(packet := receiver.recv(2048)) != first + 512:
+            pass
+        assert packet[first : first + 6] == b"abcnew"
+        receiver.settimeout(0.1)
+        with pytest.raises(TimeoutError):
+            receiver.recv(2048)
+    sender.close()

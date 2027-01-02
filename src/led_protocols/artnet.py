@@ -1,24 +1,33 @@
-"""Art-Net senders with cached channel layouts and owned UDP transport."""
+"""Art-Net: one light, or several that share universes."""
 
-import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from ipaddress import IPv4Address, IPv6Address
-from typing import Self, TypeAlias, cast
+from typing import TypeAlias, cast
 
 import numpy as np
 from numpy.typing import NDArray
 
 from led_protocols import _native
-from led_protocols._destination import SocketDestination, socket_destination
+from led_protocols._destination import socket_destination
 from led_protocols._layout import _Layout
-from led_protocols._sender import ColorOrder, WhiteMode, _whole_frame
+from led_protocols._sender import (
+    ColorOrder,
+    Host,
+    Sender,
+    WhiteMode,
+    _whole_frame,
+    _wire,
+)
 from led_protocols._validation import _clamped, _integer
 from led_protocols.frames import Frame
-from led_protocols.sharing import Part, RawUniverse, UniverseLayout, check_can_share
-
-_LOGGER = logging.getLogger(__name__)
+from led_protocols.sharing import (
+    Part,
+    RawUniverse,
+    UniverseLayout,
+    _SharedSender,
+    check_can_share,
+)
 
 DEFAULT_PORT = 6454
 
@@ -79,81 +88,44 @@ def _less_white(frame: NDArray[np.number], order: ColorOrder) -> NDArray[np.uint
     return np.concatenate([colors, _clamped(white)], axis=1)
 
 
-def _log_cleanup_error(error: str | None) -> None:
-    if error:
-        _LOGGER.warning("Art-Net cleanup failed: %s", error)
-
-
-class SharedArtNetSender:
+class SharedArtNetSender(_SharedSender):
     """One Art-Net output for several lights, which can share universes.
 
     add() gives each light a part of its own to fill. send() then sends all of them as
-    one picture, with one packet for each universe.
+    one picture, with one packet for each universe. The rest is as with every sender.
+
+    port, broadcast and sync are those of ArtNetSender.
     """
+
+    service_interval: float | None = 0.8
+    _engine: _native.ArtNetEngine
+    _lights: dict[_native.ArtNetEnginePart, UniverseLayout]
 
     def __init__(
         self,
+        host: Host,
         *,
-        destination: str | IPv4Address | IPv6Address,
         port: int = DEFAULT_PORT,
         broadcast: bool = False,
         sync: bool = False,
-    ) -> None:
-        self._setup(destination=destination, port=port, broadcast=broadcast, sync=sync)
-
-    def _setup(
-        self,
-        *,
-        destination: str | IPv4Address | IPv6Address,
-        port: int,
-        broadcast: bool,
-        sync: bool,
-        mode: str = "socket",
-        backend: str = "batched",
-        batch_size: int = 64,
-        override_destination: SocketDestination | None = None,
     ) -> None:
         _integer(port, "port", 1, 65535)
         if type(broadcast) is not bool or type(sync) is not bool:
             raise TypeError("broadcast and sync must be bool")
-        # For adding and removing. The engine has a lock of its own.
+        self._host = host
         self._lock = threading.Lock()
-        self._layouts: dict[_native.ArtNetEnginePart, UniverseLayout] = {}
+        self._lights = {}
+        wire = _wire.get()
         self._engine = _native.ArtNetEngine(
-            socket_destination(destination, port),
+            socket_destination(host, port),
             broadcast,
             sync,
-            mode,
-            backend,
-            batch_size,
-            override_destination,
+            wire.mode,
+            wire.backend,
+            wire.batch_size,
+            wire.receiver,
+            wire.clock,
         )
-
-    @classmethod
-    def _test_sender(
-        cls,
-        *,
-        destination: str | IPv4Address | IPv6Address,
-        port: int = DEFAULT_PORT,
-        broadcast: bool = False,
-        sync: bool = False,
-        mode: str,
-        backend: str = "batched",
-        batch_size: int = 64,
-        override_destination: SocketDestination | None = None,
-    ) -> Self:
-        sender = cls.__new__(cls)
-        sender._setup(
-            destination=destination,
-            port=port,
-            broadcast=broadcast,
-            sync=sync,
-            mode=mode,
-            backend=backend,
-            batch_size=batch_size,
-            override_destination=override_destination,
-        )
-        return sender
 
     def add(self, layout: ArtNetLayout) -> _Part:
         """Add a light. It shows nothing before its first frame.
@@ -186,7 +158,7 @@ class SharedArtNetSender:
         normalized: Callable[[Frame], Frame],
     ) -> _Part:
         with self._lock:
-            for other in self._layouts.values():
+            for other in self._lights.values():
                 check_can_share(place, other)
             if layout is None:
                 size = len(place.channel_positions)
@@ -205,160 +177,79 @@ class SharedArtNetSender:
                     layout.color_order,
                     layout.white_mode,
                 )
-            self._layouts[native] = place
+            self._lights[native] = place
         return Part(place, native, normalized, self._remove)
 
     def _remove(self, native: _native.ArtNetEnginePart) -> None:
         with self._lock:
-            if self._layouts.pop(native, None) is not None:
-                _log_cleanup_error(native.remove())
-
-    def send(self) -> None:
-        """Send one picture of all lights. One without a new frame shows its last.
-
-        Raises what ArtNetSender.send() raises for a receiver that is gone.
-        """
-        self._engine.send()
-
-    def close(self, blackout: bool = True) -> None:
-        """Turn all lights dark, and close the socket. See ArtNetSender.close()."""
-        if not self.closed:
-            self._engine.close(blackout)
-            _log_cleanup_error(self._engine.cleanup_error())
-
-    @property
-    def closed(self) -> bool:
-        return self._engine.closed
+            if self._lights.pop(native, None) is not None:
+                self._log_unsent(native.remove())
 
 
-class ArtNetSender:
-    """Cached ArtDmx layout, original-dtype RGBW, and synchronous bounded UDP.
+class ArtNetSender(Sender):
+    """Art-Net: one ArtDmx packet for each universe of the light.
 
-    Logical universe_size is independent of wire padding. Odd lengths with
-    even_packet_size=False retain legacy compatibility. The packets of a universe are
-    numbered from 1 to 255.
-    With sync, an ArtSync packet follows each frame, to the same address, so that the
-    receiver shows all universes at once. Not every receiver knows it.
-    White comes out of the levels as given, in their own type, and only then they are
-    cut off and clamped to 0 to 255. Callers must not mutate input during send.
+    universe is the first one, 0 to 32767, and start_channel the light's first channel
+    in it, 1 to 512. universe_size is how many channels the light uses in a universe
+    before it goes on in the next one: 510 are 170 whole LEDs. With even_packet_size a
+    packet with an odd number of channels gets one more, as Art-Net asks for.
+
+    pixels_per_device, pre_amble and post_amble are for a light of several devices in a
+    row: the ambles are bytes that stand before and after each group of so many LEDs, or
+    before and after all of them with 0. color_order and white_mode are those of
+    DDPSender, but white comes out of the levels as given, and only then they become
+    bytes.
+
+    broadcast says that host is a broadcast address. With sync, an ArtSync packet
+    follows each frame, so that the receiver shows all universes at once. Not every
+    receiver knows it.
+
     For several lights in the same universes there is SharedArtNetSender.
     """
 
+    service_interval: float | None = 0.8
+    layout: ArtNetLayout
+    _engine: _native.ArtNetEngine
+
     def __init__(
         self,
-        *,
-        destination: str | IPv4Address | IPv6Address,
-        port: int,
-        universe: int,
-        universe_size: int,
-        even_packet_size: bool,
-        start_channel: int,
+        host: Host,
         pixel_count: int,
-        pixels_per_device: int,
-        pre_amble: bytes,
-        post_amble: bytes,
-        color_order: ColorOrder,
-        white_mode: WhiteMode | None,
-        broadcast: bool,
+        *,
+        port: int = DEFAULT_PORT,
+        universe: int = 0,
+        start_channel: int = 1,
+        universe_size: int = 510,
+        even_packet_size: bool = True,
+        pixels_per_device: int = 0,
+        pre_amble: bytes = b"",
+        post_amble: bytes = b"",
+        color_order: ColorOrder = "RGB",
+        white_mode: WhiteMode | None = None,
+        broadcast: bool = False,
         sync: bool = False,
     ) -> None:
-        layout = ArtNetLayout(
-            pixel_count=pixel_count,
+        self.layout = ArtNetLayout(
+            pixel_count,
             universe=universe,
+            start_channel=start_channel,
             universe_size=universe_size,
             even_packet_size=even_packet_size,
-            start_channel=start_channel,
             pixels_per_device=pixels_per_device,
             pre_amble=pre_amble,
             post_amble=post_amble,
             color_order=color_order,
             white_mode=white_mode,
         )
-        self._use(
-            layout,
-            SharedArtNetSender(
-                destination=destination, port=port, broadcast=broadcast, sync=sync
-            ),
-        )
+        shared = SharedArtNetSender(host, port=port, broadcast=broadcast, sync=sync)
+        self._host = host
+        self.pixel_count = pixel_count
+        self._engine = shared._engine
+        self._part = shared.add(self.layout)._native
+        self._normalized = _normalizer(self.layout)
 
-    def _use(self, layout: ArtNetLayout, sender: SharedArtNetSender) -> None:
-        self.channel_count = layout.pixel_count * layout._levels_each
-        self._sender = sender
-        self._engine = sender._engine
-        self._part = sender.add(layout)._native
-        self._normalized = _normalizer(layout)
-
-    @classmethod
-    def _test_sender(
-        cls,
-        *,
-        destination: str | IPv4Address | IPv6Address,
-        port: int,
-        universe: int,
-        universe_size: int,
-        even_packet_size: bool,
-        start_channel: int,
-        pixel_count: int,
-        pixels_per_device: int,
-        pre_amble: bytes,
-        post_amble: bytes,
-        color_order: ColorOrder,
-        white_mode: WhiteMode | None,
-        broadcast: bool,
-        sync: bool = False,
-        mode: str,
-        backend: str = "batched",
-        batch_size: int = 64,
-        override_destination: SocketDestination | None = None,
-    ) -> Self:
-        s = cls.__new__(cls)
-        s._use(
-            ArtNetLayout(
-                pixel_count=pixel_count,
-                universe=universe,
-                universe_size=universe_size,
-                even_packet_size=even_packet_size,
-                start_channel=start_channel,
-                pixels_per_device=pixels_per_device,
-                pre_amble=pre_amble,
-                post_amble=post_amble,
-                color_order=color_order,
-                white_mode=white_mode,
-            ),
-            SharedArtNetSender._test_sender(
-                destination=destination,
-                port=port,
-                broadcast=broadcast,
-                sync=sync,
-                mode=mode,
-                backend=backend,
-                batch_size=batch_size,
-                override_destination=override_destination,
-            ),
-        )
-        return s
-
-    def send(self, frame: Frame) -> None:
-        """Send one frame.
-
-        Raises ConnectionRefusedError when the receiver's port is closed, and
-        OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
-        cannot be reached. The frame is then not, or not completely, sent. The OS
-        may notice only on a later send, so one that succeeds does not prove that the
-        receiver is there, and the first after it is back can still raise. A
-        broadcast sender reports neither.
-        """
+    def send(self, frame: Frame) -> bool:
+        """Send one frame. Always True: each frame goes out. See Sender.send()."""
         if not self._part.send_common(frame):
             self._part.send(self._normalized(frame))
-
-    def close(self, blackout: bool = True) -> None:
-        """Wait for any in-flight frame, then use a separate 200ms blackout budget.
-
-        All configured payload slots are cleared, including ambles and padding.
-        Cleanup errors are logged; transport closes even after partial blackout.
-        """
-        self._sender.close(blackout)
-
-    @property
-    def closed(self) -> bool:
-        return self._engine.closed
+        return True

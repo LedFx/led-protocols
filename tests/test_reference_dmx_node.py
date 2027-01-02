@@ -4,13 +4,24 @@ import zlib
 from pathlib import Path
 
 import pytest
-from colors import DTYPES, ORDERS, WHITE_MODES, WHITES, expected, frame_of, sent
+from colors import (
+    DTYPES,
+    ORDERS,
+    WHITE_MODES,
+    WHITES,
+    captured,
+    expected,
+    frame_of,
+    send_at,
+    sent,
+    service_at,
+)
 from reference.dmx_node.simulator import ArtNetNode, SacnNode
 
 from led_protocols import ArtNetSender, E131Sender, SharedArtNetSender, SharedE131Sender
 from led_protocols._sender import ColorOrder
 from led_protocols.artnet import ArtNetLayout
-from led_protocols.e131 import E131Destinations, E131Layout
+from led_protocols.e131 import E131Layout
 
 RECORDED = Path(__file__).parent / "reference" / "dmx_node"
 
@@ -58,22 +69,16 @@ def levels_of(node: ArtNetNode | SacnNode) -> bytes:
 def art_net(
     pixels: int, order: ColorOrder = "RGB", white: str = "None", sync: bool = True
 ) -> ArtNetSender:
-    return ArtNetSender._test_sender(
-        destination="127.0.0.1",
-        port=6454,
-        universe=1,
-        universe_size=510 if white == "None" else 512,
-        even_packet_size=True,
-        start_channel=1,
-        pixel_count=pixels,
-        pixels_per_device=0,
-        pre_amble=b"",
-        post_amble=b"",
-        color_order=order,
-        white_mode=WHITE_MODES[white],
-        broadcast=False,
-        sync=sync,
-        mode="capture",
+    return captured(
+        lambda: ArtNetSender(
+            "127.0.0.1",
+            pixels,
+            universe=1,
+            universe_size=510 if white == "None" else 512,
+            color_order=order,
+            white_mode=WHITE_MODES[white],
+            sync=sync,
+        )
     )
 
 
@@ -83,18 +88,15 @@ def sacn(
     white: str = "None",
     sync_universe: int | None = 63999,
 ) -> E131Sender:
-    return E131Sender._test_sender(
-        E131Layout(
+    return captured(
+        lambda: E131Sender(
+            "127.0.0.1",
             pixels,
             universe_size=510 if white == "None" else 512,
             color_order=order,
             white_mode=WHITE_MODES[white],
-        ),
-        E131Destinations.unicast("127.0.0.1"),
-        source_name="test",
-        mode="capture",
-        sync_universe=sync_universe,
-        clock=lambda: 0.0,
+            sync_universe=sync_universe,
+        )
     )
 
 
@@ -222,9 +224,9 @@ def test_no_frame_of_e131_is_out_of_sequence() -> None:
 def test_a_still_picture_of_e131_keeps_the_source_alive() -> None:
     node, sender = SacnNode(200), sacn(200)
     frame, handed_over = frame_of(200, "uint8"), 0
-    sender.send(frame)
+    send_at(sender, frame, 1000)
     for tenth in range(300):
-        sender.service(tenth / 10)
+        service_at(sender, 1000 + tenth / 10)
         packets = sent(sender)[handed_over:]
         handed_over += len(packets)
         for packet in packets:
@@ -240,7 +242,7 @@ def test_a_closed_sender_leaves_the_light_dark(protocol: str) -> None:
     node = ArtNetNode(600) if protocol == "art_net" else SacnNode(600)
     sender = art_net(600) if protocol == "art_net" else sacn(600)
     sender.send(frame_of(600, "uint8"))
-    sender.close()
+    sender.close(blackout=True)
     for packet in sent(sender):
         node.receive(packet)
     assert levels_of(node) == bytes(1800)
@@ -249,9 +251,7 @@ def test_a_closed_sender_leaves_the_light_dark(protocol: str) -> None:
 
 def test_lights_that_share_universes_of_art_net() -> None:
     node = ArtNetNode(400)
-    sender = SharedArtNetSender._test_sender(
-        destination="127.0.0.1", sync=True, mode="capture"
-    )
+    sender = captured(lambda: SharedArtNetSender("127.0.0.1", sync=True))
     left = sender.add(ArtNetLayout(pixel_count=100, universe=1))
     right = sender.add(ArtNetLayout(pixel_count=300, universe=1, start_channel=301))
     picture = frame_of(400, "uint8")
@@ -270,9 +270,7 @@ def test_lights_that_share_universes_of_art_net() -> None:
 
 def test_lights_that_share_universes_of_e131() -> None:
     node = SacnNode(400)
-    sender = SharedE131Sender._test_sender(
-        E131Destinations.unicast("127.0.0.1"), source_name="test", mode="capture"
-    )
+    sender = captured(lambda: SharedE131Sender("127.0.0.1"))
     left = sender.add(E131Layout(100))
     right = sender.add(E131Layout(300, start_channel=301))
     picture = frame_of(400, "uint8")

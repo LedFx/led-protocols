@@ -7,8 +7,10 @@ with DDPSender("192.0.2.10", 100) as light:
     light.send(bytes(300))  # red, green and blue for each of the 100 LEDs
 ```
 
-So far this holds for [`DDPSender`](protocols/ddp.md), [`OPCSender`](protocols/opc.md),
-[`OSCSender`](protocols/osc.md) and [`UDPRealtimeSender`](protocols/udp_realtime.md).
+So far this holds for [`ArtNetSender`](protocols/artnet.md), [`DDPSender`](protocols/ddp.md),
+[`E131Sender`](protocols/e131.md), [`OPCSender`](protocols/opc.md),
+[`OSCSender`](protocols/osc.md) and [`UDPRealtimeSender`](protocols/udp_realtime.md), and but for
+`pixel_count` and `send` for the [shared senders](shared_universes.md).
 The pages of the other protocols say how those work.
 
 The light's address comes first, a host name, an IPv4 address or an `IPv4Address`, and then the
@@ -21,7 +23,7 @@ them all.
 | `connect(timeout=5.0)` | Opens the way to the light. `with` does it, and so does the first `send`. Only a protocol with a session waits for the light, for `timeout` seconds at most. |
 | `service()` | Sends the newest frame again if that is due. See below. |
 | `service_interval` | How often to call `service()` at least, in seconds, or `None` if never. |
-| `close(blackout=False)` | Ends the sender for good. `with` does it. The light keeps what it shows. |
+| `close(blackout=False)` | Ends the sender for good. `with` does it. The light keeps what it shows, but sACN [ends its stream](protocols/e131.md#synchronization-discovery-and-the-end). |
 | `connected`, `closed` | |
 | `pixel_count` | The LEDs in a frame. |
 

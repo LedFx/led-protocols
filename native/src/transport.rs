@@ -830,6 +830,8 @@ unsafe impl Send for BatchStorage {}
 pub struct SocketTransport {
     receiver: Option<ReceiverSocket>,
     groups: Option<UdpSocket>,
+    /// Whether `connect` or a send came, for the socket that connects to nobody.
+    opened: std::cell::Cell<bool>,
     pub batched: bool,
     pub batch_size: usize,
     pub syscalls: std::cell::Cell<u64>,
@@ -889,6 +891,7 @@ impl SocketTransport {
         Ok(Self {
             receiver,
             groups,
+            opened: std::cell::Cell::new(false),
             batched,
             batch_size,
             syscalls: std::cell::Cell::new(0),
@@ -926,7 +929,10 @@ impl SocketTransport {
             (Some(receiver), _) if receiver.address == destination => {
                 Ok(Route::Receiver(receiver.connected()?))
             }
-            (_, Some(groups)) => Ok(Route::Groups(groups)),
+            (_, Some(groups)) => {
+                self.opened.set(true);
+                Ok(Route::Groups(groups))
+            }
             (None, None) => Err(io::Error::new(io::ErrorKind::NotConnected, "closed socket")),
             (Some(_), None) => Err(io::Error::new(
                 io::ErrorKind::AddrNotAvailable,
@@ -1199,14 +1205,17 @@ impl DatagramTransport for SocketTransport {
     fn connect(&mut self) -> io::Result<()> {
         match &self.receiver {
             Some(receiver) => receiver.connected().and(Ok(())),
-            None => Ok(()),
+            None => {
+                self.opened.set(true);
+                Ok(())
+            }
         }
     }
 
     fn connected(&self) -> bool {
         match &self.receiver {
             Some(receiver) => receiver.connected.get(),
-            None => self.groups.is_some(),
+            None => self.groups.is_some() && self.opened.get(),
         }
     }
 

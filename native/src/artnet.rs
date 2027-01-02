@@ -1,6 +1,7 @@
 //! Art-Net: ArtDmx packets of universes that several parts can share, and ArtSync.
 //! Wire padding never changes the logical stride.
 use crate::{
+    clock::{Clock, python_clock},
     color::{self, Color, White},
     convert::Level,
     destination::SocketDestination,
@@ -21,11 +22,13 @@ use pyo3::{
 use std::{
     io,
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// Where the levels begin in an ArtDmx packet.
 const LEVELS: usize = 18;
+/// A picture that stands still is repeated this often, as the specification recommends.
+const REFRESH: Duration = Duration::from_millis(800);
 
 /// A packet of a universe without levels. It has at least two channels, and with `even`
 /// an even number of them.
@@ -113,15 +116,21 @@ struct State<T: DatagramTransport> {
     universes: Universes,
     output: Output<T>,
     sync: bool,
-    cleanup_error: Option<String>,
+    clock: Clock,
+    /// Whether staging has a picture that has not gone out.
+    unsent: bool,
+    /// When a picture last went out.
+    last: Option<Instant>,
 }
 impl<T: DatagramTransport> State<T> {
-    fn new(output: Output<T>, sync: bool) -> Self {
+    fn new(output: Output<T>, sync: bool, clock: Clock) -> Self {
         Self {
             universes: Universes::new(LEVELS),
             output,
             sync,
-            cleanup_error: None,
+            clock,
+            unsent: false,
+            last: None,
         }
     }
     fn add(
@@ -157,35 +166,74 @@ impl<T: DatagramTransport> State<T> {
         }
         Ok(part)
     }
-    /// Send one picture of all parts. One without a new frame shows its last.
-    fn send(&mut self) -> io::Result<()> {
+    /// Send one picture of all parts. One without a new frame shows its last. False if
+    /// there is nothing to show yet.
+    fn send(&mut self) -> io::Result<bool> {
         self.universes.stage();
+        self.unsent = true;
+        self.transmit_staging(Instant::now())
+    }
+    fn transmit_staging(&mut self, now: Instant) -> io::Result<bool> {
         // Also what a remove() that failed could not turn dark.
-        self.show(Bank::Staging, |u| u.live() || u.left())?;
+        let picture = self.show(Bank::Staging, now, |u| u.live() || u.left())?;
         self.universes.commit();
-        Ok(())
+        self.unsent = false;
+        if picture {
+            self.last = Some(self.clock.at(now));
+        }
+        Ok(picture)
+    }
+    /// Send the newest picture again when that is due. Says whether it went out.
+    fn service(&mut self) -> io::Result<bool> {
+        if self.output.closed {
+            return Ok(false);
+        }
+        let now = Instant::now();
+        if self.unsent {
+            return self.transmit_staging(now);
+        }
+        let time = self.clock.at(now);
+        if self.last.is_none_or(|last| time - last < REFRESH) {
+            return Ok(false);
+        }
+        let picture = self.show(Bank::Committed, now, |u| u.used && u.whole())?;
+        self.last = Some(time);
+        Ok(picture)
     }
     /// Send the universes that `which` picks. Those without a part are dark then, and
-    /// need no more packets.
-    fn show(&mut self, bank: Bank, which: impl Fn(&Universe) -> bool) -> io::Result<()> {
-        self.transmit(bank, which)?;
+    /// need no more packets. Says whether it picked one.
+    fn show(
+        &mut self,
+        bank: Bank,
+        now: Instant,
+        which: impl Fn(&Universe) -> bool,
+    ) -> io::Result<bool> {
+        let picked = self.transmit(bank, now, which)?;
         for universe in self.universes.all() {
             universe.used &= universe.live();
         }
-        Ok(())
+        Ok(picked)
     }
     /// Send the packets of the universes that `which` picks, and then an ArtSync if it
-    /// is on.
-    fn transmit(&mut self, bank: Bank, which: impl Fn(&Universe) -> bool) -> io::Result<()> {
-        with_descriptors!(self.universes.all().len(), |N| self
-            .transmit_chunks::<N>(bank, which))
+    /// is on. Says whether it picked one.
+    fn transmit(
+        &mut self,
+        bank: Bank,
+        now: Instant,
+        which: impl Fn(&Universe) -> bool,
+    ) -> io::Result<bool> {
+        with_descriptors!(self.universes.all().len(), |N| self.transmit_chunks::<N>(
+            bank,
+            now + FRAME_TIMEOUT,
+            which
+        ))
     }
     fn transmit_chunks<const N: usize>(
         &mut self,
         bank: Bank,
+        deadline: Instant,
         which: impl Fn(&Universe) -> bool,
-    ) -> io::Result<()> {
-        let deadline = Instant::now() + FRAME_TIMEOUT;
+    ) -> io::Result<bool> {
         let output = &mut self.output;
         let (universes, packets) = self.universes.packets(bank);
         for (universe, p) in universes.iter().zip(packets.iter_mut()) {
@@ -234,7 +282,7 @@ impl<T: DatagramTransport> State<T> {
         if self.sync && picked {
             output.send_before(deadline, &[ART_SYNC])?;
         }
-        Ok(())
+        Ok(picked)
     }
     /// Take a part out. Its channels go dark at once; the others keep the picture that
     /// went out last. If that fails, it gives the error, and the next send does it.
@@ -244,21 +292,24 @@ impl<T: DatagramTransport> State<T> {
             return None;
         }
         let of_part = |u: &Universe| u.used && numbers.contains(&usize::from(u.number));
-        self.show(Bank::Committed, |u| of_part(u) || u.left())
+        self.show(Bank::Committed, Instant::now(), |u| of_part(u) || u.left())
             .err()
             .map(|e| e.to_string())
     }
-    fn close(&mut self, blackout: bool) {
+    /// Close the socket, after a dark picture with `blackout`. Gives the error if that
+    /// can't go out.
+    fn close(&mut self, blackout: bool) -> Option<String> {
         if self.output.closed {
-            return;
+            return None;
         }
+        let mut dark = Ok(false);
         if blackout {
             self.universes.clear();
-            if let Err(e) = self.transmit(Bank::Staging, |u| u.taken() || u.left()) {
-                self.cleanup_error = Some(e.to_string());
-            }
+            let which = |u: &Universe| u.taken() || u.left();
+            dark = self.transmit(Bank::Staging, Instant::now(), which);
         }
         self.output.close();
+        dark.err().map(|e| e.to_string())
     }
 }
 impl Sends for State<Transport> {
@@ -294,7 +345,7 @@ impl ArtNetEnginePart {
     /// Put a frame into the next picture and send that, with no other call in between.
     fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<()> {
         self.put(py, Input::new(frame)?, |state| {
-            state.send().map_err(os_error)
+            state.send().and(Ok(())).map_err(os_error)
         })
     }
     /// Like fill and send, for a frame as `Input::common` takes it. False for another:
@@ -309,8 +360,10 @@ impl ArtNetEnginePart {
         let Some((input, _)) = Input::common(frame, self.count, self.each) else {
             return Ok(false);
         };
-        self.put(py, input, |state| state.send().map_err(os_error))
-            .and(Ok(true))
+        self.put(py, input, |state| {
+            state.send().and(Ok(())).map_err(os_error)
+        })
+        .and(Ok(true))
     }
     /// Take the part out: its channels go dark at once. Gives the error if that failed.
     fn remove(&self, py: Python<'_>) -> PyResult<Option<String>> {
@@ -359,7 +412,8 @@ impl ArtNetEnginePart {
 #[pymethods]
 impl ArtNetEngine {
     #[new]
-    #[pyo3(signature=(destination,broadcast,sync=false,mode="socket",backend="batched",batch_size=64,override_destination=None))]
+    #[pyo3(signature=(destination,broadcast,sync=false,mode="socket",backend="batched",batch_size=64,override_destination=None,clock=None))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         destination: SocketDestination,
         broadcast: bool,
@@ -368,7 +422,9 @@ impl ArtNetEngine {
         backend: &str,
         batch_size: usize,
         override_destination: Option<SocketDestination>,
+        clock: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
+        let clock = Clock::new(clock.map(python_clock));
         let receiver = destination.receiver(override_destination)?;
         // A broadcast has no one receiver to report gone.
         let destinations = if broadcast {
@@ -379,7 +435,7 @@ impl ArtNetEngine {
         let transport = Transport::open(destinations, broadcast, mode, backend, batch_size)?;
         let output = Output::new(transport, receiver);
         Ok(Self {
-            inner: Arc::new(Mutex::new(State::new(output, sync))),
+            inner: Arc::new(Mutex::new(State::new(output, sync, clock))),
         })
     }
     /// Add a part with frames of `count` levels, a row of an array for each LED if
@@ -437,8 +493,8 @@ impl ArtNetEngine {
             frame: Mutex::new(frame),
         })
     }
-    /// Send one picture of all parts.
-    fn send(&self, py: Python<'_>) -> PyResult<()> {
+    /// Send one picture of all parts. False if there is nothing to show yet.
+    fn send(&self, py: Python<'_>) -> PyResult<bool> {
         let result = {
             let mut state = lock(py, &self.inner)?;
             state.output.check_open()?;
@@ -447,15 +503,23 @@ impl ArtNetEngine {
         };
         result.map_err(os_error)
     }
-    #[pyo3(signature=(blackout=true))]
-    fn close(&self, py: Python<'_>, blackout: bool) -> PyResult<()> {
-        let mut s = lock(py, &self.inner)?;
-        let s = &mut *s;
-        py.detach(|| s.close(blackout));
-        Ok(())
+    fn connect(&self, py: Python<'_>) -> PyResult<()> {
+        let output = &mut lock(py, &self.inner)?.output;
+        output.check_open()?;
+        py.detach(|| output.transport.connect()).map_err(os_error)
     }
-    fn cleanup_error(&self, py: Python<'_>) -> PyResult<Option<String>> {
-        Ok(lock(py, &self.inner)?.cleanup_error.clone())
+    fn service(&self, py: Python<'_>) -> PyResult<bool> {
+        let s = &mut *lock(py, &self.inner)?;
+        pace::work(py, s, 0, |s| s.service()).map_err(os_error)
+    }
+    /// Gives the error if the dark picture can't go out.
+    fn close(&self, py: Python<'_>, blackout: bool) -> PyResult<Option<String>> {
+        let s = &mut *lock(py, &self.inner)?;
+        Ok(py.detach(|| s.close(blackout)))
+    }
+    #[getter]
+    fn connected(&self, py: Python<'_>) -> PyResult<bool> {
+        Ok(lock(py, &self.inner)?.output.connected())
     }
     fn _test_broadcast(&self, py: Python<'_>) -> PyResult<bool> {
         let state = lock(py, &self.inner)?;

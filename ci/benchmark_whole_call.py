@@ -92,7 +92,7 @@ def worker(package: str) -> None:
         pixels = case["pixels"]
         frame = (np.arange(pixels * 3).reshape(pixels, 3) % 256).astype(case["dtype"])
         sender: ArtNetSender | None = None
-        call: Callable[[], bytes | None]
+        call: Callable[[], bytes | bool | None]
         captured_hash = None
         if case["protocol"] == "adalight":
             order = case["order"]
@@ -124,22 +124,20 @@ def worker(package: str) -> None:
                         broadcast=False,
                         mode=mode,
                     )
-                return ArtNetSender._test_sender(
-                    destination="127.0.0.1",
-                    port=6454,
-                    universe=0,
-                    universe_size=512,
-                    even_packet_size=True,
-                    start_channel=9,
-                    pixel_count=pixels,
-                    pixels_per_device=case["group"],
-                    pre_amble=b"\xff\x80",
-                    post_amble=b"\x40",
-                    color_order="BRG",
-                    white_mode="accurate" if case["white"] == "Accurate" else None,
-                    broadcast=False,
-                    mode=mode,
-                )
+                from led_protocols import _sender
+
+                with _sender._on_wire(_sender.Wire(mode=mode)):
+                    return ArtNetSender(
+                        "127.0.0.1",
+                        pixels,
+                        universe_size=512,
+                        start_channel=9,
+                        pixels_per_device=case["group"],
+                        pre_amble=b"\xff\x80",
+                        post_amble=b"\x40",
+                        color_order="BRG",
+                        white_mode="accurate" if case["white"] == "Accurate" else None,
+                    )
 
             capture = make_sender("capture")
             try:
@@ -198,7 +196,7 @@ def worker(package: str) -> None:
                         "target_ns": 150_000_000,
                         "loop_cap": 1_000_000,
                         "encoded_sha256": hashlib.sha256(result).hexdigest()
-                        if result is not None
+                        if isinstance(result, bytes)
                         else captured_hash,
                     }
                 ),
