@@ -162,6 +162,8 @@ def test_what_is_wrong_with_a_case_has_a_name() -> None:
         "it could not send 1 frames in single calls",
         "it connected again 1 times in single calls",
     ]
+    assert not faults.calls_differ([[10.0, 10.0, 90.0], [10.9, 10.9, 10.9]])
+    assert faults.calls_differ([[10.0, 10.0, 90.0], [11.1, 11.1, 11.1]])
     assert faults.of_steady(300, 300, 0) == []
     assert faults.of_steady(300, 299, 1) == [
         "it could not send 1 frames at a steady speed",

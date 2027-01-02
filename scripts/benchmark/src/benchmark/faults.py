@@ -1,5 +1,6 @@
 """Finds what makes a result worthless, so that no table shows it."""
 
+import statistics
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -29,6 +30,12 @@ class Speed:
 def differ(rounds: Sequence[float]) -> float:
     """By what part the slowest round is slower than the fastest."""
     return max(rounds) / min(rounds) - 1
+
+
+def calls_differ(rounds: Sequence[Sequence[float]], spread: float = SPREAD) -> bool:
+    """Whether the rounds of single calls differ too much to give a number. They may
+    differ twice as much: a single call has more luck in it than the mean of many."""
+    return differ([statistics.median(seconds) for seconds in rounds]) > 2 * spread
 
 
 def of_speed(speed: Speed, spread: float = SPREAD) -> list[str]:
