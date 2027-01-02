@@ -109,7 +109,6 @@ jobs:
       - name: Whole calls against the control and NumPy
         shell: bash
         run: |
-          "$MEASURE_PYTHON" ci/benchmark_vendor_gather.py | tee native/vendor-gather-results.log
           "$MEASURE_PYTHON" ci/benchmark_whole_call.py --control control-package --candidate candidate-package | tee native/whole-call-results.log
           "$MEASURE_PYTHON" ci/archive_measurement.py --verify
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -124,7 +123,6 @@ jobs:
             native/vendor-stage-results.log
             native/vendor-packing-results.log
             native/short-span-results.log
-            native/vendor-gather-results.log
             native/target/release/**/_native*.s
             native/whole-call-results.log
             measurement-artifacts/

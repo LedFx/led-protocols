@@ -1,0 +1,51 @@
+# How much work a send is for the processor, before and after a change: a table in the
+# job's summary. "Benchmarks" in CONTRIBUTING.md has how to run it here, and what it
+# doesn't see.
+#
+# It informs. No merge may require it, so it doesn't run in the merge queue, and on a pull
+# request only if the code of a send could have changed.
+name: Cost of a send
+on:
+  pull_request:
+    paths:
+      - "native/src/**"
+      - "native/build.rs"
+      - "native/Cargo.*"
+      - "rust-toolchain.toml"
+      - "src/**"
+      - "ci/send_cost*.py"
+      - ".github/workflows/send-cost.yml"
+
+permissions: {}
+
+concurrency:
+  group: send-cost-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  count:
+    name: Count the instructions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge of the pull request, and its parents: the first is the base.
+          fetch-depth: 2
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.11
+          install_args: uv
+          cache: false
+      - name: Install Valgrind
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends valgrind
+      - name: Count before and after
+        shell: bash # with pipefail
+        run: >-
+          uv run --frozen --only-group dev --python 3.12 python ci/send_cost.py HEAD^1
+          | tee -a "$GITHUB_STEP_SUMMARY"

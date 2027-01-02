@@ -118,7 +118,7 @@ jobs:
              [[ "$(jq -s length <<< "$files")" == "$CHANGED_FILES" ]]; then
             # previous_filename: a rename out of a path still changes that path
             names=$(jq -r '.filename, (.previous_filename // empty)' <<< "$files")
-            cannot='^([^/]+\.md|LICENSE-(MIT|APACHE)|\.gitignore|\.release-please-manifest\.json|release-please-config\.json|renovate\.json|hk\.pkl|docs/.*|validation/.*|mise\.toml|mise\.lock|src/.*\.pyi?|tests/.*|ci/.*|scripts/benchmark/.*|\.github/(actionlint\.yml|zizmor\.yml|scripts/.*|workflows/(ci|pr-title|release-please|runner-retry|simd-benchmark)\.yml))$'
+            cannot='^([^/]+\.md|LICENSE-(MIT|APACHE)|\.gitignore|\.release-please-manifest\.json|release-please-config\.json|renovate\.json|hk\.pkl|docs/.*|validation/.*|mise\.toml|mise\.lock|src/.*\.pyi?|tests/.*|ci/.*|scripts/benchmark/.*|\.github/(actionlint\.yml|zizmor\.yml|scripts/.*|workflows/(ci|pr-title|release-please|runner-retry|send-cost|simd-benchmark)\.yml))$'
             # The audit of the built wheels has a macOS part: it is packaging.
             if ! grep -qvE "$cannot" <<< "$names" &&
                ! grep -qx 'ci/audit_native_wheels\.py' <<< "$names"; then

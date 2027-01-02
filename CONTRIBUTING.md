@@ -268,7 +268,28 @@ alignments, and a benchmark. Keep it only where it is measured faster.
 [BENCHMARKS.md](BENCHMARKS.md) compares whole senders with other libraries. `scripts/benchmark` makes
 it, and its [README](scripts/benchmark/README.md) has the commands. After a change to a sender,
 `uv run --locked releases 0.12.0 .` in that folder compares it with a release. Measure both on the
-same computer at the same time: numbers of another day or computer can't be compared.
+same computer at the same time: numbers of another day or computer can't be compared. Run it before
+each release too.
+
+A pull request that changes the code of a send also gets the job "Count the instructions", with a
+table in its summary: how many instructions 36 calls of the senders and encoders took before and
+after, the largest change first. It informs, and blocks nothing. To run it here, on Linux with
+Valgrind and Rust:
+
+```sh
+uv run --frozen --only-group dev --python 3.12 python ci/send_cost.py origin/main
+```
+
+It compares that commit with your files as they are. What changed by more than 3 % is marked. Two
+builds of the same commit differed by at most 0.2 % (2 January 2027, x86-64), so a smaller change is
+mostly real too.
+
+It sees only our own code, from the call in Python to the finished packets. It doesn't see:
+
+- the system's share, which is most of the time of a frame. A change that saves system calls looks
+  like nothing here, or like more work;
+- time. An instruction can take a part of a cycle, or hundreds when its data is not in the cache;
+- other processors. ARM and AVX-512 have code of their own, and Valgrind simulates AVX2.
 
 The benchmarks of the kernels are tests that are left out by default:
 
