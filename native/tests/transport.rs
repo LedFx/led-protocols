@@ -603,6 +603,7 @@ fn the_kernel_can_follow_every_pointer_of_a_batch() {
         groups: Some(socket()),
         batched: true,
         batch_size: 9,
+        opened: Cell::new(false),
         syscalls: Cell::new(0),
         readiness_waits: Cell::new(0),
         let_go: None,
@@ -711,42 +712,31 @@ fn every_way_to_send_delivers_the_same_datagrams_in_order() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_refused_send_goes_again_at_once_and_the_socket_remembers_it() {
-    use std::os::fd::AsRawFd;
-    // A receiver that asks for UDP_GRO gets the datagrams of one send in one read.
     let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
     receiver
         .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();
-    let on: libc::c_int = 1;
-    // SAFETY: the option value is one live c_int, and its size is given.
-    let result = unsafe {
-        libc::setsockopt(
-            receiver.as_raw_fd(),
-            libc::SOL_UDP,
-            libc::UDP_GRO,
-            (&raw const on).cast(),
-            std::mem::size_of_val(&on) as _,
-        )
-    };
-    assert_eq!(result, 0);
     let destination = ipv4(receiver.local_addr().unwrap());
     // The first goes out alone, so the refusal comes in the middle of the batch.
     let payloads = datagrams(&[5, 638, 638, 638, 20]);
     let mut output = Output::new(segmented(destination), destination);
-    let reads = |output: &mut Output<SocketTransport>, count| {
+    // The system refuses within the call, so nothing here depends on the time. And it
+    // refuses only joined datagrams, so the calls say whether they were joined.
+    let calls = |output: &mut Output<SocketTransport>| {
         let before = output.transport.syscalls.get();
         output.send_frame(&payloads).unwrap();
-        let sizes: Vec<_> = (0..count)
-            .map(|_| receiver.recv(&mut [0; 65535]).unwrap())
-            .collect();
-        (sizes, output.transport.syscalls.get() - before)
+        for payload in &payloads {
+            let mut buffer = [0; 65535];
+            let size = receiver.recv(&mut buffer).unwrap();
+            assert_eq!(buffer[..size], payload[..]);
+        }
+        output.transport.syscalls.get() - before
     };
-    assert_eq!(reads(&mut output, 2), (vec![5, 3 * 638 + 20], 1));
+    assert_eq!(calls(&mut output), 1);
     refuse_segmentation(&output.transport);
-    let apart = vec![5, 638, 638, 638, 20];
     // What went, what was refused, and the rest again; and then no more attempts.
-    assert_eq!(reads(&mut output, 5), (apart.clone(), 3));
-    assert_eq!(reads(&mut output, 5), (apart, 1));
+    assert_eq!(calls(&mut output), 3);
+    assert_eq!(calls(&mut output), 1);
     assert_eq!(output.counters.datagrams, 3 * payloads.len() as u64);
     assert_eq!(output.counters.bytes, 3 * (5 + 3 * 638 + 20));
     assert_eq!(output.counters.errors, 0);
