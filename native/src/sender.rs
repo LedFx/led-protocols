@@ -19,6 +19,10 @@ const REPEATS: u8 = 3;
 /// It is then repeated after 0.8 to 1.0 s, and the universes are announced every ten
 /// seconds. A source that is silent for 2.5 s is dropped.
 const REFRESH: Duration = Duration::from_millis(800);
+/// How often a dark picture, and the mark that ends a stream, go out: one can get lost.
+/// ANSI E1.31-2025 asks for three of both, in 6.6.2 before a source falls silent with a
+/// picture that doesn't change, and in 6.2.6.
+const GOODBYES: usize = 3;
 const DISCOVERY: Duration = Duration::from_secs(10);
 
 /// Where a frame's sync packet goes. A unicast sender sends it to its receiver,
@@ -349,7 +353,7 @@ impl<T: DatagramTransport> Sender<T> {
         if self.unsent {
             return self.transmit_staging(now, deadline);
         }
-        let sending = |u: &Universe| u.used && u.whole();
+        let sending = |u: &Universe| u.used;
         if !self.due(time) || !self.universes.all().iter().any(sending) {
             return Ok(false);
         }
@@ -372,6 +376,7 @@ impl<T: DatagramTransport> Sender<T> {
         }
         let deadline = &mut Deadline::at((self.native_clock)() + Duration::from_secs(1));
         self.transmit(Bank::Committed, false, deadline, dark)
+            .and_then(|()| self.darken(GOODBYES - 1, deadline, Universe::left))
             .and_then(|()| self.end(deadline, Universe::left))
             .err()
             .map(|e| e.to_string())
@@ -388,7 +393,7 @@ impl<T: DatagramTransport> Sender<T> {
         let dark = |u: &Universe| u.taken() || u.left();
         if blackout && self.universes.all().iter().any(dark) {
             self.universes.clear();
-            result = self.transmit(Bank::Committed, false, deadline, dark);
+            result = self.darken(GOODBYES, deadline, dark);
         }
         let ended = self.end(deadline, |u| u.used);
         self.transport.close();
@@ -399,8 +404,23 @@ impl<T: DatagramTransport> Sender<T> {
     /// the next picture tries it again.
     fn end_left(&mut self, deadline: &mut Deadline) {
         if self.universes.all().iter().any(Universe::left) {
-            let _ = self.end(deadline, Universe::left);
+            let _ = self
+                .darken(GOODBYES - 1, deadline, Universe::left)
+                .and_then(|()| self.end(deadline, Universe::left));
         }
+    }
+    /// Send the committed picture so many times. One packet can get lost, and a receiver
+    /// may keep the last levels when the stream ends.
+    fn darken(
+        &mut self,
+        times: usize,
+        deadline: &mut Deadline,
+        which: impl Fn(&Universe) -> bool,
+    ) -> io::Result<()> {
+        if !self.universes.all().iter().any(&which) {
+            return Ok(());
+        }
+        (0..times).try_for_each(|_| self.transmit(Bank::Committed, false, deadline, &which))
     }
     /// End the streams of the universes that `which` picks. Gives the first error.
     fn end(
@@ -412,7 +432,7 @@ impl<T: DatagramTransport> Sender<T> {
         if !self.universes.all().iter().any(&which) {
             return result;
         }
-        for _ in 0..3 {
+        for _ in 0..GOODBYES {
             if late(&self.transport, &self.native_clock, deadline) {
                 let late = io::Error::new(io::ErrorKind::TimedOut, "shutdown deadline");
                 result = result.and(Err(late));

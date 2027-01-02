@@ -386,11 +386,13 @@ def test_lights_with_other_universe_sizes_share_universes(
     lights[1].remove()
     assert shown() == {2: channels((1, b"a" * 390)), 3: bytes(512), 4: third}
     output.sender.send()
-    assert shown() == {
+    later = {
         1: channels((1, b"a" * 510)),
         2: channels((1, b"a" * 390)),
         4: third,
     }
+    # In sACN its stream has ended.
+    assert shown() == (later | {3: bytes(512)} if make is art_net else later)
 
 
 def packet_lengths(output: Output) -> list[int]:
@@ -453,6 +455,15 @@ def test_an_art_net_packet_stays_long_until_its_last_light_goes() -> None:
     output.sender.send()
     assert output.levels() == [(1, channels((1, b"abc")))] * 2
     short.remove()
+    output.levels()
+    # The next light takes over while the dark packets for the last one still go out.
+    last = output.add(1, size=510)
+    last.fill(b"abc")
+    output.sender.send()
+    assert packet_lengths(output) == [512]
+    last.remove()
+    for _ in range(3):
+        output.sender.send()
     output.levels()
     output.add(1, size=510).fill(b"abc")
     output.sender.send()
@@ -683,8 +694,9 @@ def test_a_raw_universe_goes_out_as_it_is(make: Callable[[], Output]) -> None:
         with pytest.raises(ValueError, match="5 channels need 5 values, not"):
             moving_head.fill(wrong)
     moving_head.remove()
-    ((universe, dark),) = output.levels()
-    assert universe == 7 and not any(dark)
+    gone = output.levels()
+    assert {universe for universe, _ in gone} == {7}
+    assert not any(any(dark) for _, dark in gone)
 
 
 @PROTOCOLS
@@ -829,7 +841,7 @@ def test_lights_come_and_go_while_others_are_filled_and_sent(
     # Only the close turned the steady light dark.
     dark = [i for i, (_, levels) in enumerate(sent) if not levels[0]]
     first = [i for i in dark if sent[i][0] == 1]
-    assert len(first) == 1
+    assert len(first) == 3
     assert all(universe == 3 for universe, _ in (sent[i] for i in dark if i < first[0]))
 
 
@@ -844,11 +856,11 @@ def test_a_universe_can_come_back_with_another_priority() -> None:
         source.send()
         light.remove()
         levels = [levels[:3] for _, levels in output.levels()]
-        assert levels == [b"abc", bytes(3)]
+        assert levels == [b"abc", *[bytes(3)] * 3]
         data = [p for p in output.packets if len(p) == 638]
         assert {p[108] for p in data} == {priority}
         numbers += [p[111] for p in data]
-    assert numbers == list(range(15))
+    assert numbers == list(range(21))
 
 
 def listen(port: int = 0) -> socket.socket:
@@ -1061,7 +1073,8 @@ def test_a_light_that_goes_puts_no_service_off(make: Callable[[], Output]) -> No
     goes.remove()
     output.levels()
     service_at(output.sender, interval)
-    assert [(u, levels[:3]) for u, levels in output.levels()] == [(1, b"abc")]
+    sent = [(u, levels[:3]) for u, levels in output.levels()]
+    assert [levels for levels in sent if levels != (2, bytes(3))] == [(1, b"abc")]
 
 
 @only_linux_reports_at_once
@@ -1083,3 +1096,51 @@ def test_service_sends_the_picture_that_failed(protocol: str) -> None:
         with pytest.raises(TimeoutError):
             receiver.recv(2048)
     sender.close()
+
+
+@PROTOCOLS
+@pytest.mark.parametrize("by_service", [True, False], ids=["service", "send"])
+def test_a_light_that_goes_is_turned_dark_three_times(
+    make: Callable[[], Output], by_service: bool
+) -> None:
+    """A packet can get lost, and a node shows the last levels for good."""
+    output = make()
+    stays, goes = output.add(1), output.add(1, universe=2)
+    stays.fill(b"abc")
+    goes.fill(b"def")
+    CLOCK.now = 0.0
+    output.sender.send()
+    output.levels()
+    goes.remove()
+    for _ in range(6):
+        CLOCK.now += 1
+        if by_service:
+            output.sender.service()
+        else:
+            output.sender.send()
+    gone = [levels for universe, levels in output.levels() if universe == 2]
+    assert gone == [bytes(512)] * 3
+
+
+@PROTOCOLS
+@pytest.mark.parametrize("channel", [4, 400])
+def test_a_light_that_waits_leaves_the_others_as_they_were(
+    make: Callable[[], Output], channel: int
+) -> None:
+    """Its universe stays awake, without its levels and without a dark place for it."""
+    output = make()
+    first = output.add(1)
+    first.fill(b"abc")
+    CLOCK.now = 0.0
+    output.sender.send()
+    before = output.levels()
+    waiting = output.add(1, channel=channel, pre_amble=b"\xff")
+    for frame in (b"", b"def", b"ghi"):
+        if frame:
+            waiting.fill(frame)
+        CLOCK.now += 1
+        output.sender.service()
+        assert output.levels() == before
+    output.sender.send()
+    ((_, levels),) = output.levels()
+    assert levels == channels((1, b"abc"), (channel, b"\xffghi"))

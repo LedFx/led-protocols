@@ -150,6 +150,7 @@ assert sacn.channel_positions == range(521, 821)
 | `close(False)` | `close()` |
 | `send` gave nothing | it gives `True` |
 | a service of your own | `service()`, once a second |
+| one dark picture for a light that is removed, and for `close()` | three, as [one can get lost](shared_universes.md) |
 | `SocketDestination` | `led_protocols.Host`, for an address |
 
 | `led_protocols.e131` in 0.12 | 0.13 |

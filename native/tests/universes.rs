@@ -139,11 +139,8 @@ fn a_universe_is_live_from_its_first_frame_until_its_last_part_goes() {
     all.fill(first, &[1, 2, 3]);
     assert_eq!(send(&mut all), [[255, 1, 2, 3, 0, 0, 0, 0, 0, 0]]);
     assert_eq!(state(&mut all), (true, true));
-    assert!(all.all()[0].whole());
     all.fill(second, &[4, 5, 6]);
-    assert!(!all.all()[0].whole());
     assert_eq!(all.remove(second), Some(4..5));
-    assert!(all.all()[0].whole());
     let second = add(&mut all, 4, 10, place(5)).unwrap();
     assert_eq!(all.remove(first), Some(4..5));
     assert_eq!(state(&mut all), (true, false));

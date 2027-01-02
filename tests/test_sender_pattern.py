@@ -301,9 +301,11 @@ def test_service_sends_the_newest_frame_also_if_it_failed(
 
 
 def test_only_a_blackout_sends_a_dark_picture(name: str) -> None:
+    # DMX nodes keep the last levels for good, so there it goes out three times.
+    times = 3 if name in ("ArtNetSender", "E131Sender") else 1
     nothing: list[bytes] = []
     for frames in (nothing, [FRAME]):
-        for blackout, dark in ((False, nothing), (True, [DARK])):
+        for blackout, dark in ((False, nothing), (True, [DARK] * times)):
             with _on_wire(Wire(mode="capture")):
                 sender = SENDERS[name](HOST)
             for frame in frames:
@@ -371,8 +373,9 @@ def test_nothing_follows_the_dark_picture_of_another_thread(light: Sender) -> No
     light.close(blackout=True)
     thread.join(SECONDS)
     assert [str(error) for error in refused] == ["sender closed"]
-    *frames, last = pictures(light)
-    assert set(frames) == {FRAME} and last == DARK
+    shown = pictures(light)
+    first = shown.index(DARK)
+    assert set(shown[:first]) == {FRAME} and set(shown[first:]) == {DARK}
 
 
 def test_repr_names_the_light(name: str, light: Sender) -> None:

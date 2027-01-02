@@ -81,7 +81,8 @@ A session can end, for example when the light loses power. `connected` is `False
 ## Dark at the end
 
 `close(blackout=True)` first sends one frame with all LEDs off. If the light is gone it gives up
-without an error. UDP has no answer, so the frame can get lost.
+without an error. UDP has no answer, so the frame can get lost. In Art-Net and sACN, whose nodes may
+show the last levels for good, it goes out three times.
 
 After `close`, `send` and `connect` raise `RuntimeError`. A second `close` does nothing.
 

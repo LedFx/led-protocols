@@ -33,8 +33,8 @@ with SharedE131Sender.multicast(source_name="example") as sender:
 - `fill` puts a frame into the next picture, and `send` sends that picture. A light without
   a new frame shows its last one, and one that never had a frame shows nothing.
 - `service`, `service_interval`, `connect` and `close` work [as with every sender](senders.md).
-  `service` repeats the picture that `send` sent last. Only if that could not go out, it sends the
-  next one, with what was filled in since.
+  `service` repeats the picture that `send` sent last, without a light that was added or filled since.
+  Only if that picture could not go out, it sends the next one, with what was filled in since.
 - In sACN `send` [leaves out a picture that doesn't change](protocols/e131.md#how-often), and returns
   `False` then.
 - A light writes only into its own channels. `add` raises `ChannelsTaken` if another light
@@ -46,8 +46,12 @@ with SharedE131Sender.multicast(source_name="example") as sender:
   universe goes.
 - In sACN they need the same priority. Otherwise `add` raises `UniverseSettingsDiffer`.
 - `remove` turns only that light dark, at once. The others show their last picture once
-  more. In sACN, a universe without another light ends its stream. If this can't go out, it
-  is logged, and the next `send` or `service` does it.
+  more. If this can't go out, it is logged, and the next `send` or `service` does it.
+- A universe without another light goes dark three times, as a packet can get lost and some nodes
+  show the last levels for good. In sACN that is at once, and then its stream ends. In Art-Net it is
+  at once, and with the next two pictures. After an error these three start again. So go on with
+  `send`, or call `service` once a second for two more seconds, also if no light is left. `close`
+  sends the rest.
 - Lights come and go while the sender stays: sequence numbers go on, and so does the sACN
   CID.
 

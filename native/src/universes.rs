@@ -97,11 +97,12 @@ pub struct Universe {
     /// Whether a packet went out. When the last part goes, it stays so until the
     /// receiver has been told.
     pub used: bool,
-    /// The parts that reach it, those of them that have had a frame, and those that
-    /// were in a picture that went out whole.
+    /// How many more packets tell the receiver that the last part is gone, for a protocol
+    /// that counts them.
+    pub goodbyes: u8,
+    /// The parts that reach it, and those of them that have had a frame.
     parts: usize,
     filled: usize,
-    shown: usize,
 }
 impl Universe {
     /// Whether it has something to show. Nothing goes out for a part before its first
@@ -116,11 +117,6 @@ impl Universe {
     pub fn left(&self) -> bool {
         self.used && !self.live()
     }
-    /// Whether the last picture has all that it shows. Not so after the first frame of
-    /// a part, until that went out whole: the last picture has black in its place.
-    pub fn whole(&self) -> bool {
-        self.shown == self.filled
-    }
 }
 
 /// The two sets of packets: the next picture, and the last one that went out whole.
@@ -134,8 +130,6 @@ struct Part {
     first: u16,
     placement: Placement,
     filled: bool,
-    /// Whether it was in a picture that went out whole.
-    shown: bool,
     /// Whether staging has its last frame.
     fresh: bool,
     /// Which of the banks have the channels before and after the LEDs.
@@ -150,6 +144,9 @@ pub struct Universes {
     all: Vec<Universe>,
     banks: [Vec<Vec<u8>>; 2],
     staging: usize,
+    /// Whether staging has a longer packet than the last picture, which stays as it went
+    /// out until the next one did.
+    grown: bool,
     /// A part's index is its name for good, so a removed one leaves a gap.
     parts: Vec<Option<Part>>,
 }
@@ -160,13 +157,14 @@ impl Universes {
             all: Vec::new(),
             banks: [Vec::new(), Vec::new()],
             staging: 0,
+            grown: false,
             parts: Vec::new(),
         }
     }
 
     /// Add a part, with a packet without levels for each of its universes, and where
     /// each goes. A universe that has parts already keeps its packet, or gets the longer
-    /// one with what the others show. The caller has checked that no other part has these
+    /// one with what the others show, from the next picture on. The caller has checked that no other part has these
     /// channels.
     pub fn add(
         &mut self,
@@ -193,15 +191,13 @@ impl Universes {
                 Ok(at) => {
                     if !self.all[at].taken() {
                         self.all[at].destination = destination;
-                        self.all[at].even = false;
+                        // Until the receiver knows that the last part is gone, its
+                        // packets stay as they are.
+                        self.all[at].even &= self.all[at].used;
                         self.banks[0][at].clone_from(&template);
                         self.banks[1][at] = template;
-                    } else if template.len() > self.banks[0][at].len() {
-                        for bank in &mut self.banks {
-                            let packet = &mut bank[at];
-                            packet.resize(template.len(), 0);
-                            packet[..self.header].copy_from_slice(&template[..self.header]);
-                        }
+                    } else if grow(&mut self.banks[self.staging][at], &template, self.header) {
+                        self.grown = true;
                     }
                     self.all[at].parts += 1;
                 }
@@ -214,9 +210,9 @@ impl Universes {
                             even: false,
                             sequence: 0,
                             used: false,
+                            goodbyes: 0,
                             parts: 1,
                             filled: 0,
-                            shown: 0,
                         },
                     );
                     self.banks[0].insert(at, template.clone());
@@ -228,7 +224,6 @@ impl Universes {
             first,
             placement,
             filled: false,
-            shown: false,
             fresh: false,
             fixed_in: [false; 2],
         }));
@@ -236,13 +231,12 @@ impl Universes {
     }
 
     /// How many bytes the packets of a universe have, and whether they have to be even.
-    /// Nothing if no part is in it.
+    /// Nothing if no part is in it, and the receiver knows that.
     pub fn packet_size(&self, number: u16) -> Option<(usize, bool)> {
         let at = self.find(number).ok()?;
         let universe = &self.all[at];
-        universe
-            .taken()
-            .then(|| (self.banks[0][at].len(), universe.even))
+        (universe.taken() || universe.used)
+            .then(|| (self.banks[self.staging][at].len(), universe.even))
     }
 
     fn find(&self, number: u16) -> Result<usize, usize> {
@@ -322,16 +316,22 @@ impl Universes {
         self.staging ^= 1;
         for part in self.parts.iter_mut().flatten() {
             part.fresh = false;
-            if part.shown || !part.filled {
-                continue;
-            }
-            let Ok(first) = self.all.binary_search_by_key(&part.first, |u| u.number) else {
-                continue;
-            };
-            part.shown = true;
-            for universe in &mut self.all[first..first + part.placement.universes] {
-                universe.shown += 1;
-            }
+        }
+        if std::mem::take(&mut self.grown) {
+            self.grow_shorter(self.staging);
+        }
+    }
+
+    /// Make the packets of a bank as long as those of the other.
+    fn grow_shorter(&mut self, bank: usize) {
+        let [first, second] = &mut self.banks;
+        let (shorter, longer) = if bank == 0 {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        for (packet, template) in shorter.iter_mut().zip(longer) {
+            grow(packet, template, self.header);
         }
     }
 
@@ -340,6 +340,8 @@ impl Universes {
     pub fn remove(&mut self, part: usize) -> Option<std::ops::Range<usize>> {
         let part = self.parts.get_mut(part)?.take()?;
         let first = self.find(part.first).ok()?;
+        // A picture that failed can have lit it where the last one has no channels yet.
+        self.grow_shorter(self.staging ^ 1);
         for &(universe, channel, n) in &part.placement.ranges {
             for bank in &mut self.banks {
                 bank[first + universe][self.header + channel..self.header + channel + n].fill(0);
@@ -348,7 +350,6 @@ impl Universes {
         for universe in &mut self.all[first..first + part.placement.universes] {
             universe.parts -= 1;
             universe.filled -= usize::from(part.filled);
-            universe.shown -= usize::from(part.shown);
         }
         let first = usize::from(part.first);
         part.filled
@@ -384,6 +385,16 @@ impl Universes {
         };
         (&mut self.all, &mut self.banks[bank])
     }
+}
+
+/// Make a packet as long as a template, with its header. False if it is that long already.
+fn grow(packet: &mut Vec<u8>, template: &[u8], header: usize) -> bool {
+    let is_longer = template.len() > packet.len();
+    if is_longer {
+        packet.resize(template.len(), 0);
+        packet[..header].copy_from_slice(&template[..header]);
+    }
+    is_longer
 }
 
 const SHORT_COPY_PAYS: bool = cfg!(all(
