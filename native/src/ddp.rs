@@ -171,8 +171,7 @@ impl PacketEngine {
         override_destination: Option<SocketDestination>,
         clock: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
-        let color =
-            Color::new(color_order, white_mode.unwrap_or("None")).map_err(PyValueError::new_err)?;
+        let color = Color::new(color_order, white_mode).map_err(PyValueError::new_err)?;
         let channels = pixels.saturating_mul(color.given_channels());
         let (banks, each) = match protocol {
             "ddp" => (banks(channels, identifier, color), None),

@@ -6,16 +6,6 @@ from typing import Literal, cast, get_args
 import numpy as np
 from numpy.typing import NDArray
 
-RGB_ORDERS = ("RGB", "RBG", "GRB", "GBR", "BRG", "BGR")
-WHITE_MODES = ("None", "Zero", "Brighter", "Accurate")
-
-
-def _color(rgb_order: str, white_mode: str) -> None:
-    if rgb_order not in RGB_ORDERS:
-        raise ValueError("invalid RGB order")
-    if white_mode not in WHITE_MODES:
-        raise ValueError("invalid white mode")
-
 
 def _choice(value: str, name: str, choices: object) -> None:
     """Refuse a value that is not in a Literal."""

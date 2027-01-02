@@ -32,7 +32,7 @@ fn send(all: &mut Universes) -> Vec<Vec<u8>> {
 
 #[test]
 fn groups_stand_between_their_channels_across_universes() {
-    let color = Color::new("RGB", "Zero").unwrap();
+    let color = Color::new("RGB", Some("zero")).unwrap();
     // Five LEDs in groups of two: the last one has no group.
     let place = Placement::new(15, color, 2, 3, 5, &[91, 92], &[93]).unwrap();
     assert_eq!(place.universes, 5);
@@ -50,7 +50,7 @@ fn groups_stand_between_their_channels_across_universes() {
 
 #[test]
 fn groups_count_the_levels_that_a_frame_has_for_an_led() {
-    let color = Color::new("RGB", "given").unwrap();
+    let color = Color::new("RGB", Some("given")).unwrap();
     // Three LEDs in groups of two: the last one has no group.
     let place = Placement::new(12, color, 2, 0, 5, &[91], &[93]).unwrap();
     let mut all = Universes::new(HEADER);
@@ -65,7 +65,7 @@ fn groups_count_the_levels_that_a_frame_has_for_an_led() {
 fn impossible_layouts_are_refused() {
     let place =
         |count, color, each, size| Placement::new(count, color, each, 0, size, &[], &[]).is_err();
-    let white = Color::new("RGB", "Zero").unwrap();
+    let white = Color::new("RGB", Some("zero")).unwrap();
     assert!(place(0, Color::RGB, 0, 512));
     assert!(place(3, Color::RGB, 0, 0));
     assert!(place(3, Color::RGB, 0, 513));

@@ -92,7 +92,7 @@ impl RGBGather {
             }
             seen[index] = true;
         }
-        let color = Color::new(color_order, "None").map_err(PyValueError::new_err)?;
+        let color = Color::new(color_order, None).map_err(PyValueError::new_err)?;
         Ok(Self {
             indices,
             order: color.order,
@@ -173,7 +173,7 @@ pub fn encode_adalight(
     if !(1..=65536).contains(&count) {
         return Err(PyValueError::new_err("invalid Adalight count"));
     }
-    let color = Color::new(order, "None").map_err(PyValueError::new_err)?;
+    let color = Color::new(order, None).map_err(PyValueError::new_err)?;
     encode(py, frame, kind, count * 3, |rgb| {
         pack_serial(b"Ada", rgb, color, 0)
     })
@@ -458,7 +458,7 @@ mod tests {
             assert_eq!(&frame[..6], &header);
             assert_eq!(&frame[6..], rgb);
 
-            let color = Color::new("BRG", "Brighter").unwrap();
+            let color = Color::new("BRG", Some("brighter")).unwrap();
             let frame = pack_serial(b"Ada", &rgb, color, 7);
             assert_eq!(&frame[..6], &header);
             assert!(frame.capacity() >= frame.len() + 7);
@@ -496,7 +496,7 @@ mod tests {
             let input: Vec<u8> = (0..pixels * 3).map(|i| i as u8).collect();
             let floats: Vec<f64> = input.iter().map(|&x| x as f64 + 0.25).collect();
             let mut converted = vec![0; input.len()];
-            let color = Color::new("BRG", "None").unwrap();
+            let color = Color::new("BRG", None).unwrap();
             let repeats = if pixels < 1024 { 10000 } else { 1000 };
             for trial in 0..7 {
                 for operation in if trial % 2 == 0 {

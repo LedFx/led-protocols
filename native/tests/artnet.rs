@@ -60,7 +60,7 @@ fn probe() -> Probe {
     }
 }
 fn accurate() -> Color {
-    Color::new("RGB", "Accurate").unwrap()
+    Color::new("RGB", Some("accurate")).unwrap()
 }
 /// One part of `pixels` LEDs with white, and its frame.
 fn state<T: DatagramTransport>(pixels: usize, transport: T) -> (State<T>, Frame) {
@@ -246,7 +246,7 @@ fn benchmark_artnet_stages() {
                 let (mut s, mut frame) = state(pixels, discard());
                 if grouped {
                     s.universes.remove(0);
-                    let color = Color::new("BRG", "Accurate").unwrap();
+                    let color = Color::new("BRG", Some("accurate")).unwrap();
                     let (before, after) = (&[255, 128], &[64]);
                     let place = Placement::new(pixels * 3, color, 7, 8, 512, before, after);
                     s.add(0, 512, true, place.unwrap()).unwrap();
@@ -287,7 +287,7 @@ fn benchmark_artnet_stages() {
 
 /// Spans of whole groups, and packets with room for them.
 fn grouped(pixels: usize, start: usize, size: usize, group: usize) -> (Placement, Vec<Vec<u8>>) {
-    let color = Color::new("BRG", "Accurate").unwrap();
+    let color = Color::new("BRG", Some("accurate")).unwrap();
     let (before, after) = (&[255, 128], &[64]);
     let place = Placement::new(pixels * 3, color, group, start, size, before, after).unwrap();
     let packets = (0..place.universes)

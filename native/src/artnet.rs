@@ -455,8 +455,7 @@ impl ArtNetEngine {
                 "invalid Art-Net layout or exceeds universe 32767",
             ));
         }
-        let color =
-            Color::new(color_order, white_mode.unwrap_or("None")).map_err(PyValueError::new_err)?;
+        let color = Color::new(color_order, white_mode).map_err(PyValueError::new_err)?;
         let frame = Frame::new(count, color).map_err(PyValueError::new_err)?;
         let placement = Placement::new(
             count,

@@ -170,8 +170,7 @@ impl DmxUsbProEngine {
         if !(1..=CHANNELS * 4).contains(&count) || !(1..=CHANNELS).contains(&start_channel) {
             return Err(PyValueError::new_err("invalid layout"));
         }
-        let color =
-            Color::new(color_order, white_mode.unwrap_or("None")).map_err(PyValueError::new_err)?;
+        let color = Color::new(color_order, white_mode).map_err(PyValueError::new_err)?;
         let levels = Levels::new(count, color).map_err(PyValueError::new_err)?;
         let placement = Placement::new(
             count,

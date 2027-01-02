@@ -272,8 +272,7 @@ impl Engine {
         color_order: &str,
         white_mode: Option<&str>,
     ) -> PyResult<EnginePart> {
-        let color =
-            Color::new(color_order, white_mode.unwrap_or("None")).map_err(PyValueError::new_err)?;
+        let color = Color::new(color_order, white_mode).map_err(PyValueError::new_err)?;
         let first_channel = start_channel
             .checked_sub(1)
             .ok_or_else(|| PyValueError::new_err("channels count from 1"))?;
