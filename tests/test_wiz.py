@@ -99,26 +99,50 @@ def test_a_signature_of_service_and_of_the_dark_picture_is_a_new_one() -> None:
 
 
 @pytest.mark.parametrize("off_for_black", [False, True])
-def test_the_dark_picture_doesnt_wait_for_the_pace(off_for_black: bool) -> None:
-    sender = captured(lambda: WizSender("127.0.0.1", off_for_black=off_for_black))
-    assert sender.send(bytes([255, 0, 0]))
-    assert not sender.send(bytes([0, 255, 0]))
-    sender.close(blackout=True)
-    black = json.loads(sent(sender)[-1])["params"]
-    assert black["state"] is not off_for_black
-    assert len(sent(sender)) == 2
+@pytest.mark.parametrize("runs", [None, (1, 1)])
+def test_a_blackout_switches_the_lamp_off_and_the_next_frame_switches_it_on(
+    off_for_black: bool, runs: tuple[int, ...] | None
+) -> None:
+    def sender() -> WizSender:
+        return captured(
+            lambda: WizSender("127.0.0.1", run_widths=runs, off_for_black=off_for_black)
+        )
+
+    lamp = WizLamp(segments=len(runs) if runs else None)
+    frame = bytes([255, 0, 0]) * len(lamp.leds)
+    for _ in range(2):
+        light = sender()
+        assert light.send(frame)
+        # The dark picture doesn't wait for the pace.
+        assert not light.send(frame[::-1])
+        light.close(blackout=True)
+        shown, off = sent(light)
+        lamp.receive(shown)
+        assert lamp.leds == [(255, 0, 0)] * len(lamp.leds)
+        lamp.receive(off)
+        assert lamp.leds == [(0, 0, 0)] * len(lamp.leds)
+        assert json.loads(off)["params"] == {"state": False}
+    assert lamp.refused == []
 
 
-def test_service_repeats_what_went_out_and_not_what_came_too_soon() -> None:
+def test_service_shows_the_dropped_frame_when_the_pace_allows_it() -> None:
     now = 0.0
     wire = Wire(mode="capture", clock=lambda: now)
-    sender = captured(lambda: WizSender("127.0.0.1"), wire)
+    sender = captured(lambda: WizSender("127.0.0.1", frames_per_second=10), wire)
+    lamp = WizLamp()
+    shown = []
     assert sender.send(bytes([255, 0, 0]))
+    now = 0.05
     assert not sender.send(bytes([0, 255, 0]))
-    now = 1.0
-    sender.service()
-    first, second = sent(sender)
-    assert first == second
+    assert not sender.send(bytes([0, 0, 255]))
+    for tick in range(5, 130):
+        now = tick / 100
+        before = len(sent(sender))
+        sender.service()
+        for packet in sent(sender)[before:]:
+            lamp.receive(packet)
+            shown.append((now, lamp.leds))
+    assert shown == [(0.1, [(0, 0, 255)]), (1.1, [(0, 0, 255)])]
 
 
 def test_the_key_stands_in_no_repr_no_error_and_no_attribute() -> None:

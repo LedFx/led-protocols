@@ -112,6 +112,8 @@ class Sender(ABC):
     def service(self) -> None:
         """Keep the light awake: send the last frame again if that is due.
 
+        Or the newest one that send had to drop, as soon as the light can take it.
+
         Does nothing before the first frame and after close(). Raises what send raises.
         """
         self._engine.service()

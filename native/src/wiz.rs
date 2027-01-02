@@ -25,6 +25,8 @@ const MAX_RUNS: usize = 12;
 const FIRST_CUSTOM_SCENE: u16 = 256;
 /// The fastest stream that somebody has seen a lamp follow.
 const MAX_FRAMES_PER_SECOND: u8 = 30;
+/// The params that switch a lamp off.
+const OFF: &[u8] = b"{\"state\":false";
 /// How often a picture that stays the same goes out again, as a datagram can get lost.
 const REFRESH: Duration = Duration::from_secs(1);
 
@@ -86,7 +88,7 @@ impl Layout {
     fn write_color(&self, rgb: [u8; 3], params: &mut Vec<u8>) {
         let (dimming, [r, g, b]) = match rgb {
             [0, 0, 0] if self.off_for_black => {
-                params.extend_from_slice(b"{\"state\":false");
+                params.extend_from_slice(OFF);
                 return;
             }
             // A lamp refuses a color of zeros. This is the least light it has.
@@ -193,9 +195,11 @@ struct State<T: DatagramTransport> {
     layout: Layout,
     key: Option<hmac::Key>,
     pace: Pace,
-    /// The params of the picture that went out last, or nothing, and of the next one.
+    /// The params of the picture that went out last, and of the next one.
     sent: Vec<u8>,
     next: Vec<u8>,
+    /// Whether `next` is a frame that did not go out.
+    waiting: bool,
     request: Vec<u8>,
     refusal: Option<i32>,
     channels: Channels,
@@ -209,24 +213,27 @@ impl<T: DatagramTransport> State<T> {
         let pixels = self.channels.convert().map_err(SendError::Frame)?;
         self.next.clear();
         self.layout.write(pixels, &mut self.next);
+        self.waiting = true;
         self.send_next(now, unix_time).map_err(SendError::Transport)
     }
 
-    /// Send the last picture again if that is due. False if not.
+    /// Send the newest frame, if it did not go out yet, or else the last one again. False
+    /// if neither is due.
     fn service(&mut self, now: Instant, unix_time: u64) -> io::Result<bool> {
-        if self.sent.is_empty() || self.output.closed {
+        if self.output.closed || !self.waiting && self.sent.is_empty() {
             return Ok(false);
         }
-        self.next.clone_from(&self.sent);
+        if !self.waiting {
+            self.next.clone_from(&self.sent);
+        }
         self.send_next(now, unix_time)
     }
 
-    /// The dark picture doesn't wait for the pace.
+    /// A lamp has no black, so it is switched off. That doesn't wait for the pace.
     fn close(&mut self, blackout: bool, unix_time: u64) {
         if blackout && !self.output.closed {
             self.next.clear();
-            let dark = vec![0; self.layout.pixel_count() * 3];
-            self.layout.write(&dark, &mut self.next);
+            self.next.extend_from_slice(OFF);
             // The lamp may be off already. The counters have the error.
             let _ = self.transmit(unix_time);
         }
@@ -251,6 +258,7 @@ impl<T: DatagramTransport> State<T> {
         self.transmit(unix_time)?;
         self.pace.sent(now);
         std::mem::swap(&mut self.sent, &mut self.next);
+        self.waiting = false;
         Ok(true)
     }
     fn transmit(&mut self, unix_time: u64) -> io::Result<()> {
@@ -321,6 +329,7 @@ impl WizEngine {
                 },
                 sent: Vec::new(),
                 next: Vec::new(),
+                waiting: false,
                 request: Vec::new(),
                 refusal: None,
                 channels: Channels::default(),

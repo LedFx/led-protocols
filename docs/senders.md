@@ -29,7 +29,7 @@ Some lights need more, or something else:
 | --- | --- |
 | `send(frame)` | Sends a [frame](frames.md). Gives `True` if something went out. |
 | `connect(timeout=5.0)` | Opens the way to the light. `with` does it, and so does the first `send`. Only a protocol with a session waits for the light, for `timeout` seconds at most. |
-| `service()` | Sends the last frame again if that is due. See below. |
+| `service()` | Sends the last frame again if that is due, or the newest one that had to be dropped. See below. |
 | `service_interval` | How often to call `service()` at least, in seconds, or `None` if never. |
 | `close(blackout=False)` | Ends the sender for good. `with` does it. The light keeps what it shows. |
 | `connected`, `closed` | |
@@ -52,8 +52,12 @@ with DDPSender("192.0.2.10", 100) as light:
         light.service()
 ```
 
-It sends the last frame that went out, and only if none did for that long. Before the first frame
-and after `close()` it does nothing. It raises [the errors of `send`](errors.md).
+It sends the last frame again if that is due, or the newest one that had to be dropped. LIFX and
+WiZ lights don't take every frame: `send` gives `False` for one that comes too soon. If that was
+your last frame, `service()` sends it as soon as the light can take it.
+
+Before the first frame and after `close()` it does nothing. It raises
+[the errors of `send`](errors.md).
 
 ## Dark at the end
 

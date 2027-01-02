@@ -35,7 +35,8 @@ class WizSender(Sender):
     A lamp refuses a color of zeros. So a black frame shows the least light it has, or
     switches it off if off_for_black is true. Keep that false for firmware 1.39.1,
     which is reported to stop answering after an off until its power is cut. Runs need
-    neither: they can be dark while the lamp is on.
+    neither: they can be dark while the lamp is on. close(blackout=True) always switches
+    the lamp off.
 
     key is for a lamp that only takes signed requests: the 16 bytes of its home's
     udp_signing_key. The lamp refuses a signature that is about a minute old, so

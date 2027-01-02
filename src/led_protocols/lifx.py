@@ -24,11 +24,16 @@ class LifxSender(Sender):
     and row by row, or None for one that stays dark. It may name one twice and leave some
     out. Without source_pixels the light shows the frame in its own order.
 
+    The light keeps the last frame. service() is for the newest one that send had to drop,
+    which goes out once the light has caught up.
+
     Colors go out as hue, saturation and brightness at 3500 kelvin, without a fade. Finding
     the light, its power and its layout stay with the caller.
     """
 
     _engine: _native.LifxEngine
+    # After that long a frame without an answer no longer holds up the next one.
+    service_interval: float | None = 1.0
 
     def __init__(
         self,
@@ -85,7 +90,7 @@ class LifxSender(Sender):
         """Send one frame, unless the light is behind. See Sender.send().
 
         Returns False, and drops the frame, when the light has yet to acknowledge two
-        frames of the last second. Send the next one as usual.
+        frames of the last second. Send the next one as usual, or call service() for this.
         """
         sent = self._engine.send_common(frame)
         if sent is None:

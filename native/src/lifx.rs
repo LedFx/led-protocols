@@ -212,7 +212,8 @@ impl Packets {
         for (packet, leds) in self.bytes.iter_mut().zip(&self.leds) {
             if !leds.is_empty() {
                 for led in packet[self.colors_at..].as_chunks_mut::<COLOR_BYTES>().0 {
-                    *led = color([0; 3]);
+                    // All but the color temperature.
+                    led[..6].fill(0);
                 }
             }
         }
@@ -244,8 +245,8 @@ fn header(serial: Serial, source: u32, message_type: u16) -> Vec<u8> {
     header
 }
 
-/// The frames whose acknowledgement is still to come. A frame is dropped, never
-/// kept for later, while too many are: the light is behind.
+/// The frames whose acknowledgement is still to come. While too many are, the light is
+/// behind, and only the newest frame is kept for later.
 struct InFlight {
     source: [u8; 4],
     frames: Vec<(u8, Instant)>,
@@ -276,6 +277,8 @@ struct State<T: DatagramTransport> {
     in_flight: InFlight,
     next_sequence: u8,
     channels: Channels,
+    /// Whether `channels` has a frame that did not go out.
+    waiting: bool,
     output: Output<T>,
     clock: Clock,
 }
@@ -283,7 +286,9 @@ impl<T: DatagramTransport> State<T> {
     /// Send the snapshot in `channels`, or drop it and return false if the light
     /// is behind.
     fn send(&mut self, now: Instant) -> Result<bool, SendError> {
+        self.waiting = false;
         let pixels = self.channels.convert().map_err(SendError::Frame)?;
+        self.waiting = true;
         self.output
             .transport
             .receive(&mut |datagram| self.in_flight.take_answer(datagram))
@@ -301,7 +306,17 @@ impl<T: DatagramTransport> State<T> {
             .inspect_err(|_| self.in_flight.frames.clear())
             .map_err(SendError::Transport)?;
         self.in_flight.add(acknowledged, now);
+        self.waiting = false;
         Ok(true)
+    }
+
+    /// Send the newest frame if the light was behind and is no more. It keeps a picture
+    /// without being told again.
+    fn service(&mut self, now: Instant) -> Result<bool, SendError> {
+        if !self.waiting || self.output.closed {
+            return Ok(false);
+        }
+        self.send(now)
     }
 
     /// The dark picture goes out also to a light that is behind.
@@ -371,6 +386,7 @@ impl LifxEngine {
                 },
                 next_sequence: 0,
                 channels: Channels::default(),
+                waiting: false,
                 output,
                 clock: Clock::new(clock.map(python_clock)),
             }),
@@ -393,9 +409,9 @@ impl LifxEngine {
         output.check_open()?;
         py.detach(|| output.transport.connect()).map_err(os_error)
     }
-    /// The light keeps a picture without being told again.
     fn service(&self, py: Python<'_>) -> PyResult<bool> {
-        lock(py, &self.inner).and(Ok(false))
+        let state = &mut *lock(py, &self.inner)?;
+        Ok(py.detach(|| state.service(state.clock.at(Instant::now())))?)
     }
     fn close(&self, py: Python<'_>, blackout: bool) -> PyResult<()> {
         let state = &mut *lock(py, &self.inner)?;

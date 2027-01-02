@@ -66,8 +66,8 @@ falls behind or stops answering, set `frames_per_second` to 10.
 `send` returns whether something went out. A frame that comes too soon is dropped. A frame
 that shows the same as the last one goes out once a second, because messages get lost and
 the sender doesn't wait for the lamp's answer. So keep calling `send`, also for a picture that
-stands still, or call `service()` every second, which is `service_interval`. It repeats the last
-frame that went out. If your program stops after a frame that came too soon, send that one again.
+stands still, or call `service()` every second, which is `service_interval`. It sends the last frame
+again when that is due or, once the pace allows it, the newest one that came too soon.
 
 WiZ publishes no description of this protocol. Everything here comes from people who
 looked at their own lamps. What was seen on which lamp, and what is only reported, is in
@@ -99,11 +99,11 @@ that flashes between black and a color then switches the lamp each time. Nobody 
 measured what that does over months.
 
 Runs of segments need neither: brightness 0 makes a run dark while the lamp stays on
-([seen on a floor light, firmware 1.38.0][segments]). The sender never switches such a lamp
-off.
+([seen on a floor light, firmware 1.38.0][segments]). A frame never switches such a lamp off.
 
-`close(blackout=True)` sends such a black frame, so without `off_for_black` a lamp with one color
-may go on glowing.
+`close(blackout=True)` switches every lamp off, also without `off_for_black`: nothing else is sure to
+be dark. Leave it out for firmware 1.39.1. The first frame of the next sender switches the lamp on
+again.
 
 ## Before the first frame
 

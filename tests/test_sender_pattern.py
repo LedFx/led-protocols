@@ -51,6 +51,8 @@ NEEDED: dict[str, dict[str, object]] = {
 }
 # Where a datagram has its number, for those that count.
 SEQUENCE = {"DDPSender": 1}
+# The lights that keep a picture without being told again.
+KEEPERS = {"LifxSender", "NanoleafSender", "OPCSender"}
 # The lights whose datagrams don't end with the levels as they are.
 LIGHTS: dict[str, Callable[[], Light | LifxLight]] = {
     "LifxSender": lambda: LifxLight(LEDS, SERIAL),
@@ -168,11 +170,12 @@ def test_service_repeats_the_last_picture_when_it_is_due(
     clock.now += 0.1
     light.send(FRAME)
     interval = light.service_interval
-    if interval is None:
+    if name in KEEPERS:
         clock.now += 1000
         light.service()
         assert len(sent(light)) == 2
         return
+    assert interval is not None
     clock.now += interval - 0.01
     light.service()
     assert len(sent(light)) == 2
@@ -186,6 +189,23 @@ def test_service_repeats_the_last_picture_when_it_is_due(
     if name in SEQUENCE:
         first, *others = [packet[SEQUENCE[name]] for packet in sent(light)]
         assert others == [first + 1, first + 2, first + 3]
+
+
+@pytest.mark.parametrize("name", ["LifxSender", "WizSender"])
+def test_service_sends_the_newest_frame_that_was_dropped(
+    light: Sender, clock: Clock
+) -> None:
+    frames = [bytes([level] * len(FRAME)) for level in range(50, 250, 50)]
+    *went_out, dropped = [light.send(frame) for frame in frames]
+    assert went_out[0] and not dropped
+    shown = pictures(light)
+    light.service()
+    assert pictures(light) == shown
+    clock.now += 1.01
+    light.service()
+    assert pictures(light) == [*shown, frames[-1]]
+    light.service()
+    assert pictures(light) == [*shown, frames[-1]]
 
 
 def test_a_frame_puts_the_service_off(light: Sender, clock: Clock) -> None:
@@ -229,8 +249,8 @@ def test_a_blackout_gives_up_quietly_if_the_light_is_gone(gone: Sender) -> None:
     assert gone.closed
 
 
-def test_service_raises_what_send_raises(gone: Sender, clock: Clock) -> None:
-    if gone.service_interval is None:
+def test_service_raises_what_send_raises(name: str, gone: Sender, clock: Clock) -> None:
+    if name in KEEPERS:
         pytest.skip("nothing to send")
     gone.send(FRAME)
     with pytest.raises(ConnectionRefusedError):

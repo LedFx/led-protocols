@@ -17,8 +17,8 @@ with LifxSender("192.0.2.10", 128, serial=serial, tile_size=(8, 8)) as tiles:
     tiles.send(bytes(128 * 3))
 ```
 
-It is used [like every sender](../senders.md). `service_interval` is `None`: a light keeps the last
-frame.
+It is used [like every sender](../senders.md). A light keeps the last frame, but
+[that may not be your last one](#pace): so `service_interval` is 1 second.
 
 | Argument | Default | |
 | --- | --- | --- |
@@ -41,6 +41,10 @@ The light acknowledges one packet of each frame. While two frames of the last se
 for that, `send` drops the frame and returns `False`. So a light that falls behind shows the
 newest frame instead of a queue of old ones, and one that never answers gets two frames a
 second. The dark picture of `close(blackout=True)` doesn't wait.
+
+If the last frame of your program is a dropped one, the light goes on showing an older one. Call
+`service()` then: it sends the newest dropped frame once the light has answered, or once its answer
+is a second late. It does nothing if none was dropped.
 
 A frame has 200 ms to go out. After that `send` raises [`OSError`](../errors.md).
 

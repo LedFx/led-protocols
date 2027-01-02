@@ -113,8 +113,8 @@ go: other Python threads run while it converts, packs and sends. In an `asyncio`
 call it in a worker thread if 200 ms are too long for your event loop, and
 `HueSender.connect()` always.
 
-The library starts no threads. DDP, E1.31, Hue, Twinkly and WiZ need a call of `service()` from
-time to time if your program sends no frames.
+The library starts no threads. DDP, E1.31, Hue, LIFX, Twinkly and WiZ need a call of `service()`
+from time to time if your program sends no frames.
 On free-threaded Python the GIL stays off.
 
 `close()` can be called twice.

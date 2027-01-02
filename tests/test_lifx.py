@@ -192,6 +192,18 @@ def test_a_light_that_is_behind_still_gets_the_dark_picture() -> None:
     assert copy[24:] == packets(sender)[5][24:]
 
 
+def test_a_refused_frame_after_a_dropped_one_leaves_nothing_to_send() -> None:
+    now = 0.0
+    wire = Wire(mode="capture", clock=lambda: now)
+    sender = captured(lambda: LifxSender("127.0.0.1", 1, serial=SERIAL), wire)
+    assert [sender.send(bytes(3)) for _ in range(3)] == [True, True, False]
+    with pytest.raises(ValueError):
+        sender.send(np.array([[1, 2, np.nan]]))
+    now = 9.0
+    sender.service()
+    assert len(packets(sender)) == 2
+
+
 def test_a_light_that_never_answers_is_asked_again_after_a_second() -> None:
     now = 0.0
     wire = Wire(mode="capture", clock=lambda: now)
