@@ -1,11 +1,13 @@
 """The short way of a common frame gives what the way through Python gives."""
 
+import sys
 from collections.abc import Callable
 from typing import cast
 from uuid import UUID
 
 import numpy as np
 import pytest
+from busy_engine import assert_waits_without_the_gil
 from numpy.typing import DTypeLike
 
 from led_protocols import (
@@ -358,6 +360,47 @@ def test_a_closed_sender_refuses_a_common_frame(name: str) -> None:
     sender.close()
     with pytest.raises(RuntimeError, match="sender closed|part removed"):
         sender.send(levels())
+
+
+@pytest.mark.skipif(
+    not getattr(sys, "_is_gil_enabled", lambda: True)(),
+    reason="without a GIL a thread can always come in between",
+)
+# The others copy a frame under the lock of their part, which nobody holds here.
+@pytest.mark.parametrize(
+    "name", ["ddp", "opc", "osc", "realtime", "nanoleaf", "twinkly", "lifx", "wiz"]
+)
+@pytest.mark.parametrize("common", [True, False])
+@pytest.mark.parametrize("fits", [True, False])
+def test_a_frame_may_move_while_its_send_waits(
+    name: str, common: bool, fits: bool
+) -> None:
+    frame = levels(np.float64)
+    taken: list[np.ndarray] = []
+
+    def move() -> None:
+        """Give the levels another place. Something else then has the old one."""
+        frame.resize((LEDS * 1000, 3), refcheck=False)
+        taken.extend(levels(np.float64) for _ in range(100))
+        if fits:
+            frame.resize((LEDS, 3), refcheck=False)
+        frame[:] = 200
+
+    def send() -> None:
+        if fits:
+            sender.send(frame)
+        else:
+            with pytest.raises(ValueError, match="frame"):
+                sender.send(frame)
+
+    sender, other = MAKERS[name](), MAKERS[name]()
+    assert not isinstance(sender, DmxUsbProLight)
+    if not common:
+        through_python(sender)
+    assert_waits_without_the_gil(sender._engine._test_hold_lock, send, move)
+    if fits:
+        other.send(np.full((LEDS, 3), 200, np.float64))
+    assert sender._engine.captures() == other._engine.captures()
 
 
 @pytest.mark.parametrize("channels", [3, 4])
