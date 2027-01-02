@@ -84,7 +84,7 @@ impl NanoleafEngine {
             let state = &mut *state;
             pace::work(py, state, self.channels, |state| state.send(kind))
         };
-        drop(input);
+        input.release(py);
         result.map_err(send_error)
     }
 }

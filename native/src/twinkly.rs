@@ -188,7 +188,7 @@ impl TwinklyEngine {
             let state = &mut *state;
             pace::work(py, state, self.channels, |state| state.send())
         };
-        drop(input);
+        input.release(py);
         Ok(result?)
     }
 }

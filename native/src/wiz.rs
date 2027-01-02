@@ -256,7 +256,7 @@ impl WizEngine {
                 state.send(Instant::now(), unix_time)
             })
         };
-        drop(input);
+        input.release(py);
         Ok(result?)
     }
 }

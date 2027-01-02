@@ -348,7 +348,9 @@ impl<T: DatagramTransport> Sender<T> {
     /// It isn't frame data, so a failure is counted, not raised: they stay `left`, and
     /// the next picture tries it again.
     fn end_left(&mut self, deadline: &mut Deadline) {
-        let _ = self.end(deadline, Universe::left);
+        if self.universes.all().iter().any(Universe::left) {
+            let _ = self.end(deadline, Universe::left);
+        }
     }
     /// End the streams of the universes that `which` picks. Gives the first error.
     fn end(
