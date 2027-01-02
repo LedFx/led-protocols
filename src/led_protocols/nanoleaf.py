@@ -1,78 +1,55 @@
-"""Owned Nanoleaf UDP session, with immutable panel layout."""
-
-from ipaddress import IPv4Address, IPv6Address
-from typing import Self
+"""Nanoleaf sender: the colors of all panels in one UDP datagram."""
 
 from led_protocols import _native
 from led_protocols._destination import socket_destination
+from led_protocols._sender import Host, Sender, _whole_frame, _wire
 from led_protocols._validation import _integer
-from led_protocols.encoders import _nanoleaf_frame, _nanoleaf_layout
+from led_protocols.encoders import _nanoleaf_layout
 from led_protocols.frames import Frame
 
 
-class NanoleafSender:
-    """Finite RGB levels clamp then truncate; one complete UDP datagram.
+class NanoleafSender(Sender):
+    """External control of one Nanoleaf controller, over UDP.
 
-    V1 supports 255 panels, v2 8188 (IPv4 UDP payload ceiling). The manufacturer's
-    <=10 Hz recommendation is distinct from sender CPU throughput. No automatic
-    pacing, discovery, REST activation or HTTP animation is performed here.
+    panel_ids is a tuple with the number of each panel, and a frame has one LED for each,
+    in this order. Your program reads them from the controller over HTTP, and turns
+    external control on.
+
+    version is the one that it turned on. Version 2 is for every Nanoleaf and takes 8188
+    panels. Version 1 is for older Light Panels and takes 255: there the controller's
+    answer names the port, which need not be the default.
+
+    The maker asks for at most 10 frames a second. send doesn't keep to that by itself.
     """
+
+    _engine: _native.NanoleafEngine
 
     def __init__(
         self,
+        host: Host,
+        panel_ids: tuple[int, ...],
         *,
-        destination: str | IPv4Address | IPv6Address,
-        port: int,
-        version: int,
-        panel_ids: tuple[int, ...],
-    ) -> None:
-        self._setup(destination, port, version, panel_ids, "socket")
-
-    def _setup(
-        self,
-        destination: str | IPv4Address | IPv6Address,
-        port: int,
-        version: int,
-        panel_ids: tuple[int, ...],
-        mode: str,
+        port: int = 60222,
+        version: int = 2,
     ) -> None:
         _integer(version, "version", 1, 2)
         _integer(port, "port", 1, 65535)
         _nanoleaf_layout(version, panel_ids)
-        self._count = len(panel_ids)
+        self._host = host
+        self.pixel_count = len(panel_ids)
+        wire = _wire.get()
         self._engine = _native.NanoleafEngine(
-            socket_destination(destination, port), version, panel_ids, mode
+            socket_destination(host, port),
+            version,
+            panel_ids,
+            wire.mode,
+            wire.backend,
+            wire.batch_size,
+            wire.receiver,
         )
 
-    @classmethod
-    def _test_sender(
-        cls,
-        *,
-        destination: str | IPv4Address | IPv6Address,
-        port: int,
-        version: int,
-        panel_ids: tuple[int, ...],
-        mode: str,
-    ) -> Self:
-        sender = cls.__new__(cls)
-        sender._setup(destination, port, version, panel_ids, mode)
-        return sender
-
-    def send(self, frame: Frame) -> None:
-        """Send one frame.
-
-        Raises ConnectionRefusedError when the receiver's port is closed, and
-        OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
-        cannot be reached. The frame is then not, or not completely, sent. The OS
-        may notice only on a later send, so one that succeeds does not prove that the
-        receiver is there, and the first after it is back can still raise.
-        """
-        normalized, _, _ = _nanoleaf_frame(frame, self._count)
-        self._engine.send(normalized)
-
-    def close(self) -> None:
-        self._engine.close()
-
-    @property
-    def closed(self) -> bool:
-        return self._engine.closed
+    def send(self, frame: Frame) -> bool:
+        """Send one frame. Always True: each frame goes out. See Sender.send()."""
+        if not self._engine.send_common(frame):
+            self._engine.send(_whole_frame(frame, self.pixel_count, 3, rows=True))
+        return True

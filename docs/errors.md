@@ -3,15 +3,15 @@
 | Error | Meaning |
 | --- | --- |
 | `ValueError`, `TypeError` | The sender doesn't take the frame or a setting. Nothing was sent. |
-| `OverflowError` | The frame has an infinite level (OPC and Hue only). |
 | `ConnectionRefusedError` | Nothing listens on the port of the light. |
 | other `OSError` | The system could not send. `errno` says why, for example `EHOSTUNREACH` or `ENETUNREACH`. |
-| `OSError` without `errno` | The frame did not go out within 200 ms. |
+| `OSError` without `errno` | The system took no more packets for 200 ms, and the frame did not go out. |
 | `socket.gaierror` | The host name is unknown. Raised when the sender is made. |
-| `RuntimeError` | The sender is closed. |
+| `RuntimeError` | The sender is closed, or it is for Hue or Yeelight and `connect()` was not called yet. |
+| `TimeoutError` | The light did not answer `connect()` in time. Only Hue and Yeelight. |
 
-`ConnectionRefusedError` and `socket.gaierror` are `OSError`s too.
-`HueSender` differs, because it has a session: see [its page](protocols/hue.md#errors).
+`ConnectionRefusedError`, `TimeoutError` and `socket.gaierror` are `OSError`s too.
+`HueSender` has more, because its session can end: see [its page](protocols/hue.md#errors).
 
 Errors of the system keep their number, also "invalid argument" (`EINVAL`, on Windows
 `WSAEINVAL`, when the computer has lost the address that the socket sends from).

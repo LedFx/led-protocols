@@ -10,7 +10,10 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import NotRequired, TypedDict, cast
+from typing import TYPE_CHECKING, NotRequired, TypedDict, cast
+
+if TYPE_CHECKING:
+    from led_protocols._sender import ColorOrder
 
 
 class Case(TypedDict):
@@ -50,18 +53,19 @@ def worker(package: str) -> None:
     sys.path.insert(0, str(folder))
     import numpy as np
 
-    if not (folder / "led_protocols").is_dir():
-        # The pinned control is from before 0.12.0, when the package had this name.
-        for module in ("", "._native", ".encoders", ".packet_senders"):
+    # The pinned control is from before 0.12.0, when the package had another name.
+    control = not (folder / "led_protocols").is_dir()
+    if control:
+        for module in ("", "._native", ".encoders"):
             sys.modules[f"led_protocols{module}"] = importlib.import_module(
                 f"ledfx_senders{module}"
             )
+        # It predates root exports too.
+        senders = importlib.import_module("ledfx_senders.packet_senders")
+        sys.modules["led_protocols"].__dict__["ArtNetSender"] = senders.ArtNetSender
 
     import led_protocols
-    from led_protocols import _native, encoders
-
-    # The pinned historical control predates protocol modules and root exports.
-    from led_protocols.packet_senders import ArtNetSender
+    from led_protocols import ArtNetSender, _native, encoders
 
     assert led_protocols.__file__ is not None
     package_root = Path(led_protocols.__file__).resolve().parent
@@ -91,12 +95,13 @@ def worker(package: str) -> None:
         pixels = case["pixels"]
         frame = (np.arange(pixels * 3).reshape(pixels, 3) % 256).astype(case["dtype"])
         sender: ArtNetSender | None = None
-        call: Callable[[], bytes | None]
+        call: Callable[[], bytes | bool | None]
         captured_hash = None
         if case["protocol"] == "adalight":
             order = case["order"]
             call = lambda frame=frame, order=order: encoders.encode_adalight(
-                frame, order
+                frame,
+                color_order=cast("ColorOrder", order),
             )
         elif case["protocol"] == "openrgb":
             call = lambda frame=frame: encoders.encode_openrgb(frame, 0)
@@ -105,22 +110,38 @@ def worker(package: str) -> None:
             def make_sender(
                 mode: str, *, pixels: int = pixels, case: Case = case
             ) -> ArtNetSender:
-                return ArtNetSender._test_sender(
-                    destination="127.0.0.1",
-                    port=6454,
-                    universe=0,
-                    packet_size=512,
-                    even_packet_size=True,
-                    dmx_start_address=9,
-                    pixel_count=pixels,
-                    pixels_per_device=case["group"],
-                    pre_amble=b"\xff\x80",
-                    post_amble=b"\x40",
-                    rgb_order="BRG",
-                    white_mode=case["white"],
-                    broadcast=False,
-                    mode=mode,
-                )
+                if control:
+                    old = importlib.import_module("ledfx_senders.packet_senders")
+                    return old.ArtNetSender._test_sender(
+                        destination="127.0.0.1",
+                        port=6454,
+                        universe=0,
+                        packet_size=512,
+                        even_packet_size=True,
+                        dmx_start_address=9,
+                        pixel_count=pixels,
+                        pixels_per_device=case["group"],
+                        pre_amble=b"\xff\x80",
+                        post_amble=b"\x40",
+                        rgb_order="BRG",
+                        white_mode=case["white"],
+                        broadcast=False,
+                        mode=mode,
+                    )
+                from led_protocols import _sender
+
+                with _sender._on_wire(_sender.Wire(mode=mode)):
+                    return ArtNetSender(
+                        "127.0.0.1",
+                        pixels,
+                        universe_size=512,
+                        start_channel=9,
+                        pixels_per_device=case["group"],
+                        pre_amble=b"\xff\x80",
+                        post_amble=b"\x40",
+                        color_order="BRG",
+                        white_mode="accurate" if case["white"] == "Accurate" else None,
+                    )
 
             capture = make_sender("capture")
             try:
@@ -179,7 +200,7 @@ def worker(package: str) -> None:
                         "target_ns": 150_000_000,
                         "loop_cap": 1_000_000,
                         "encoded_sha256": hashlib.sha256(result).hexdigest()
-                        if result is not None
+                        if isinstance(result, bytes)
                         else captured_hash,
                     }
                 ),
@@ -214,7 +235,7 @@ def run(control: str, candidate: str, check_only: bool = False) -> None:
         cases: list[Case] = []
         for protocol in ("adalight", "openrgb"):
             for pixels in (1, 30, 127, 128, 129, 170, 1024, 50000):
-                for dtype in ("uint8", "float64"):
+                for dtype in ("uint8", "float32", "float64"):
                     cases.append(
                         {
                             "protocol": protocol,
@@ -223,9 +244,9 @@ def run(control: str, candidate: str, check_only: bool = False) -> None:
                             **({"order": "BRG"} if protocol == "adalight" else {}),
                         }
                     )
-        # Actual default order: retain BRG controls and add only four RGB cases.
+        # Actual default order: retain BRG controls and add only six RGB cases.
         for pixels in (170, 50000):
-            for dtype in ("uint8", "float64"):
+            for dtype in ("uint8", "float32", "float64"):
                 cases.append(
                     {
                         "protocol": "adalight",

@@ -19,8 +19,8 @@ pub struct Placement {
     short: bool,
 }
 impl Placement {
-    /// `count` channels of red, green and blue, `leds_each` LEDs in a group, or all of
-    /// them with 0. An incomplete last group is left out.
+    /// `count` levels of a frame, `leds_each` LEDs in a group, or all of them with 0. An
+    /// incomplete last group is left out.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         count: usize,
@@ -34,12 +34,13 @@ impl Placement {
         if count == 0 || !(1..=512).contains(&universe_size) {
             return Err("invalid channel count or universe size");
         }
-        let (groups, channels) = if leds_each == 0 || leds_each > count / 3 {
+        let given = color.given_channels();
+        let (groups, channels) = if leds_each == 0 || leds_each > count / given {
             (1, color.sent_count(count)?)
-        } else if count.is_multiple_of(3) {
-            (count / 3 / leds_each, leds_each * color.channels())
+        } else if count.is_multiple_of(given) {
+            (count / given / leds_each, leds_each * color.channels())
         } else {
-            return Err("groups of LEDs need three channels for each LED");
+            return Err("groups need whole LEDs");
         };
         let end = before
             .len()
@@ -352,6 +353,16 @@ impl Universes {
         let first = usize::from(part.first);
         part.filled
             .then_some(first..first + part.placement.universes)
+    }
+
+    /// Whether the next picture has the levels of the last one, in the same universes.
+    pub fn unchanged(&self) -> bool {
+        let (next, last) = (&self.banks[self.staging], &self.banks[self.staging ^ 1]);
+        let mut packets = self.all.iter().zip(next.iter().zip(last));
+        packets.all(|(universe, (next, last))| {
+            let same = || universe.used && next[self.header..] == last[self.header..];
+            !universe.left() && (!universe.live() || same())
+        })
     }
 
     /// Clear every channel of the last picture and the next.

@@ -1,12 +1,17 @@
 //! Art-Net: ArtDmx packets of universes that several parts can share, and ArtSync.
 //! Wire padding never changes the logical stride.
+//! After the specification of Art-Net 4, document revision 1.4dp of 23 October 2025.
 use crate::{
-    color::{Color, White},
+    clock::{Clock, python_clock},
+    color::{self, Color, White},
+    convert::Level,
     destination::SocketDestination,
+    input::Input,
     original::Original,
-    output::{Output, lock, poisoned},
+    output::{Output, lock, with_descriptors},
+    pace::{self, Sends},
     transport::{
-        Datagram, DatagramTransport, Destinations, FRAME_TIMEOUT, Transport, TransportInfo,
+        Datagram, DatagramTransport, Deadline, Destinations, LetGo, Transport, TransportInfo,
         os_error,
     },
     universes::{Bank, Placement, Universe, Universes},
@@ -14,16 +19,18 @@ use crate::{
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
-    types::PyMemoryView,
 };
 use std::{
     io,
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// Where the levels begin in an ArtDmx packet.
 const LEVELS: usize = 18;
+/// A picture that stands still is repeated after 0.8 to 1.0 s, as the specification
+/// recommends.
+const REFRESH: Duration = Duration::from_millis(800);
 
 /// A packet of a universe without levels. It has at least two channels, and with `even`
 /// an even number of them.
@@ -40,85 +47,60 @@ fn template(universe: u16, size: usize, even: bool) -> Vec<u8> {
 struct Frame {
     color: Color,
     input: Original,
+    /// The levels as bytes, for a light that gets a white of its own.
+    given: Vec<u8>,
     bytes: Vec<u8>,
     floats: Vec<f32>,
     doubles: Vec<f64>,
 }
 impl Frame {
-    fn new(pixels: usize, color: Color) -> Self {
-        let count = pixels * color.channels();
-        Self {
+    /// For frames of `count` levels.
+    fn new(count: usize, color: Color) -> Result<Self, &'static str> {
+        let sent = color.sent_count(count)?;
+        let given = if color.white == White::Given {
+            count
+        } else {
+            0
+        };
+        Ok(Self {
             color,
             input: Original::default(),
-            bytes: vec![0; count],
-            floats: vec![0.0; count],
-            doubles: vec![0.0; count],
-        }
+            given: vec![0; given],
+            bytes: vec![0; sent],
+            floats: vec![0.0; sent],
+            doubles: vec![0.0; sent],
+        })
     }
     /// The bytes to send. `ready` says that the input is in color order, with white.
     fn convert(&mut self, ready: bool) -> Result<&[u8], &'static str> {
-        if ready || (self.input.kind == 0 && self.color == Color::RGB) {
+        let as_it_is = self.color.keeps_frame();
+        if ready || (self.input.kind == 0 && as_it_is) {
             return Ok(&self.input.bytes);
         }
-        numeric(
-            &self.input,
-            self.color,
-            &mut self.bytes,
-            &mut self.floats,
-            &mut self.doubles,
-        )?;
+        let Color { order, white } = self.color;
+        // The white comes out of the levels as given, and only then they become bytes.
+        macro_rules! floating {
+            ($levels:ident, $transform:path) => {{
+                if self.input.$levels.iter().any(|level| level.is_nan()) {
+                    return Err("a level is NaN");
+                }
+                $transform(&self.input.$levels, &mut self.$levels, order, white);
+                // NaN is now infinite light less infinite white: 0, as the kernel writes.
+                Level::clamp_all(&self.$levels, &mut self.bytes);
+            }};
+        }
+        match self.input.kind {
+            _ if as_it_is => self.input.encode(&mut self.bytes)?,
+            0 => self.color.apply(&self.input.bytes, &mut self.bytes),
+            _ if white == White::Given => {
+                self.input.encode(&mut self.given)?;
+                self.color.apply(&self.given, &mut self.bytes);
+            }
+            1 => floating!(floats, color::f32),
+            _ => floating!(doubles, color::f64),
+        }
         Ok(&self.bytes)
     }
-}
-
-fn numeric(
-    input: &Original,
-    color: Color,
-    bytes: &mut [u8],
-    floats: &mut [f32],
-    doubles: &mut [f64],
-) -> Result<(), &'static str> {
-    let Color { order, white } = color;
-    let width = color.channels();
-    macro_rules! integers {
-        ($values:expr) => {{
-            for (rgb, out) in $values.chunks_exact(3).zip(bytes.chunks_exact_mut(width)) {
-                let w = rgb[0].min(rgb[1]).min(rgb[2]);
-                // Only the final low byte is observed: subtraction modulo any original
-                // integer width has the same low eight bits, including signed overflow.
-                for j in 0..3 {
-                    out[j] = if white == White::Accurate {
-                        (rgb[order[j]] as u8).wrapping_sub(w as u8)
-                    } else {
-                        rgb[order[j]] as u8
-                    };
-                }
-                if width == 4 {
-                    out[3] = if white == White::Zero { 0 } else { w as u8 };
-                }
-            }
-        }};
-    }
-    macro_rules! floating {
-        ($values:expr,$output:expr,$wrap:ident,$transform:ident) => {{
-            if $values.iter().any(|v| !v.is_finite()) {
-                return Err("nonfinite channel level");
-            }
-            crate::color::$transform($values, $output, order, white);
-            if crate::convert::$wrap($output, bytes) {
-                return Err("nonfinite channel level after RGBW arithmetic");
-            }
-        }};
-    }
-    match input.kind {
-        0 => color.apply(&input.bytes, bytes),
-        1 => floating!(&input.floats, floats, wrap_f32, f32),
-        2 => floating!(&input.doubles, doubles, wrap_f64, f64),
-        3 => integers!(&input.signed),
-        4 => integers!(&input.unsigned),
-        _ => return Err("invalid Art-Net numeric kind"),
-    }
-    Ok(())
 }
 /// Asks the receiver to show the universes it has got since the last one, all at once:
 /// OpSync, protocol version 14, and two bytes without a meaning.
@@ -136,15 +118,21 @@ struct State<T: DatagramTransport> {
     universes: Universes,
     output: Output<T>,
     sync: bool,
-    cleanup_error: Option<String>,
+    clock: Clock,
+    /// Whether staging has a picture that has not gone out.
+    unsent: bool,
+    /// When a picture last went out.
+    last: Option<Instant>,
 }
 impl<T: DatagramTransport> State<T> {
-    fn new(output: Output<T>, sync: bool) -> Self {
+    fn new(output: Output<T>, sync: bool, clock: Clock) -> Self {
         Self {
             universes: Universes::new(LEVELS),
             output,
             sync,
-            cleanup_error: None,
+            clock,
+            unsent: false,
+            last: None,
         }
     }
     fn add(
@@ -180,27 +168,61 @@ impl<T: DatagramTransport> State<T> {
         }
         Ok(part)
     }
-    /// Send one picture of all parts. One without a new frame shows its last.
-    fn send(&mut self) -> io::Result<()> {
+    /// Send one picture of all parts. One without a new frame shows its last. False if
+    /// there is nothing to show yet.
+    fn send(&mut self) -> io::Result<bool> {
         self.universes.stage();
+        self.unsent = true;
+        self.transmit_staging(Instant::now())
+    }
+    fn transmit_staging(&mut self, now: Instant) -> io::Result<bool> {
         // Also what a remove() that failed could not turn dark.
-        self.show(Bank::Staging, |u| u.live() || u.left())?;
+        let picture = self.show(Bank::Staging, |u| u.live() || u.left())?;
         self.universes.commit();
-        Ok(())
+        self.unsent = false;
+        if picture {
+            self.last = Some(self.clock.at(now));
+        }
+        Ok(picture)
+    }
+    /// Send the newest picture again when that is due. Says whether it went out.
+    fn service(&mut self) -> io::Result<bool> {
+        if self.output.closed {
+            return Ok(false);
+        }
+        let now = Instant::now();
+        if self.unsent {
+            return self.transmit_staging(now);
+        }
+        let time = self.clock.at(now);
+        if self.last.is_none_or(|last| time - last < REFRESH) {
+            return Ok(false);
+        }
+        let picture = self.show(Bank::Committed, |u| u.used && u.whole())?;
+        self.last = Some(time);
+        Ok(picture)
     }
     /// Send the universes that `which` picks. Those without a part are dark then, and
-    /// need no more packets.
-    fn show(&mut self, bank: Bank, which: impl Fn(&Universe) -> bool) -> io::Result<()> {
-        self.transmit(bank, which)?;
+    /// need no more packets. Says whether it picked one.
+    fn show(&mut self, bank: Bank, which: impl Fn(&Universe) -> bool) -> io::Result<bool> {
+        let picked = self.transmit(bank, which)?;
         for universe in self.universes.all() {
             universe.used &= universe.live();
         }
-        Ok(())
+        Ok(picked)
     }
     /// Send the packets of the universes that `which` picks, and then an ArtSync if it
-    /// is on.
-    fn transmit(&mut self, bank: Bank, which: impl Fn(&Universe) -> bool) -> io::Result<()> {
-        let deadline = Instant::now() + FRAME_TIMEOUT;
+    /// is on. Says whether it picked one.
+    fn transmit(&mut self, bank: Bank, which: impl Fn(&Universe) -> bool) -> io::Result<bool> {
+        with_descriptors!(self.universes.all().len(), |N| self
+            .transmit_chunks::<N>(bank, which))
+    }
+    fn transmit_chunks<const N: usize>(
+        &mut self,
+        bank: Bank,
+        which: impl Fn(&Universe) -> bool,
+    ) -> io::Result<bool> {
+        let deadline = &mut Deadline::of_frame();
         let output = &mut self.output;
         let (universes, packets) = self.universes.packets(bank);
         for (universe, p) in universes.iter().zip(packets.iter_mut()) {
@@ -209,13 +231,13 @@ impl<T: DatagramTransport> State<T> {
         let mut picked = false;
         let mut next = 0;
         while next < packets.len() {
-            let mut indices = [0usize; 1024];
-            let mut datagrams: [Datagram<'_>; 1024] = std::array::from_fn(|_| Datagram {
+            let mut indices = [0usize; N];
+            let mut datagrams: [Datagram<'_>; N] = std::array::from_fn(|_| Datagram {
                 bytes: &[],
                 destination: output.destination,
             });
             let mut count = 0;
-            while next < packets.len() && count < 1024 {
+            while next < packets.len() && count < N {
                 if which(&universes[next]) {
                     indices[count] = next;
                     datagrams[count].bytes = &packets[next];
@@ -249,7 +271,7 @@ impl<T: DatagramTransport> State<T> {
         if self.sync && picked {
             output.send_before(deadline, &[ART_SYNC])?;
         }
-        Ok(())
+        Ok(picked)
     }
     /// Take a part out. Its channels go dark at once; the others keep the picture that
     /// went out last. If that fails, it gives the error, and the next send does it.
@@ -263,19 +285,28 @@ impl<T: DatagramTransport> State<T> {
             .err()
             .map(|e| e.to_string())
     }
-    fn close(&mut self, blackout: bool) {
+    /// Close the socket, after a dark picture with `blackout`. Gives the error if that
+    /// can't go out.
+    fn close(&mut self, blackout: bool) -> Option<String> {
         if self.output.closed {
-            return;
+            return None;
         }
+        let mut dark = Ok(false);
         if blackout {
             self.universes.clear();
-            if let Err(e) = self.transmit(Bank::Staging, |u| u.taken() || u.left()) {
-                self.cleanup_error = Some(e.to_string());
-            }
+            let which = |u: &Universe| u.taken() || u.left();
+            dark = self.transmit(Bank::Staging, which);
         }
         self.output.close();
+        dark.err().map(|e| e.to_string())
     }
 }
+impl Sends for State<Transport> {
+    fn keep_gil(&mut self, let_go: Option<LetGo>) {
+        self.output.transport.keep_gil(let_go);
+    }
+}
+
 /// One Art-Net output: a socket, and the universes that its parts share.
 #[pyclass]
 pub struct ArtNetEngine {
@@ -287,19 +318,48 @@ pub struct ArtNetEnginePart {
     engine: Arc<Mutex<State<Transport>>>,
     part: usize,
     frame: Mutex<Frame>,
-    /// Channels in a frame of red, green and blue, and in one to send.
+    /// Levels in a frame, and for each LED, unless it is a raw universe.
     count: usize,
+    each: Option<usize>,
+    /// Bytes in a frame to send.
     sent_count: usize,
 }
 #[pymethods]
 impl ArtNetEnginePart {
-    /// Put a frame into the next picture. Sends nothing.
-    fn fill(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<()> {
-        self.put(py, frame, kind, |_| Ok(()))
+    /// Put a frame into the next picture. Sends nothing. One with the bytes to send, in
+    /// color order and with white, goes in as it is.
+    fn fill(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.put(py, Input::new(frame)?, |_| Ok(()))
     }
     /// Put a frame into the next picture and send that, with no other call in between.
-    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<()> {
-        self.put(py, frame, kind, |state| state.send().map_err(os_error))
+    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.put(py, Input::new(frame)?, |state| {
+            state.send().and(Ok(())).map_err(os_error)
+        })
+    }
+    /// Like fill and send, for a frame as `Input::common` takes it. False for another:
+    /// nothing was done.
+    fn fill_common(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let Some((input, _)) = Input::common(frame, self.count, self.each) else {
+            return Ok(false);
+        };
+        self.put(py, input, |_| Ok(())).and(Ok(true))
+    }
+    fn send_common(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let Some((input, _)) = Input::common(frame, self.count, self.each) else {
+            return Ok(false);
+        };
+        self.put(py, input, |state| {
+            state.send().and(Ok(())).map_err(os_error)
+        })
+        .and(Ok(true))
+    }
+    fn _test_hold_lock(
+        &self,
+        py: Python<'_>,
+        gate: &crate::test_gate::TestLockGate,
+    ) -> PyResult<()> {
+        gate.hold_lock(py, &self.frame)
     }
     /// Take the part out: its channels go dark at once. Gives the error if that failed.
     fn remove(&self, py: Python<'_>) -> PyResult<Option<String>> {
@@ -312,44 +372,44 @@ impl ArtNetEnginePart {
     fn put(
         &self,
         py: Python<'_>,
-        frame: &Bound<'_, PyAny>,
-        kind: u8,
+        mut input: Input,
         then: impl FnOnce(&mut State<Transport>) -> PyResult<()> + Send,
     ) -> PyResult<()> {
-        // Kind 6 is checked post-arithmetic u8 normalization for rare float formats.
-        if kind > 4 && kind != 6 {
-            return Err(PyValueError::new_err("invalid Art-Net numeric kind"));
-        }
-        let ready = kind == 6;
-        let view = PyMemoryView::from(frame)?;
+        let kind = input
+            .kind()
+            .ok_or_else(|| PyValueError::new_err("unsupported channel dtype"))?;
+        // With white, a frame of red, green and blue is shorter than that.
+        let ready = kind == 0 && self.count < self.sent_count && input.len() == self.sent_count;
         let result = {
-            let mut frame = lock(py, &self.frame)?;
-            let (kind, count) = if ready {
-                (0, self.sent_count)
-            } else {
-                (kind, self.count)
-            };
-            frame.input.snapshot(py, &view, kind, count)?;
-            let frame = &mut *frame;
-            py.detach(|| {
-                // Only the part is locked for the conversion, so the others go on.
-                let bytes = frame.convert(ready).map_err(PyValueError::new_err)?;
-                let mut state = self.engine.lock().map_err(poisoned)?;
-                state.output.check_open()?;
-                if !state.universes.fill(self.part, bytes) {
-                    return Err(PyRuntimeError::new_err("part removed"));
-                }
-                then(&mut state)
-            })
+            let mut frame = input.lock(py, &self.frame)?;
+            let count = if ready { self.sent_count } else { self.count };
+            frame.input.snapshot(py, &input, kind, count)?;
+            pace::part_work(
+                py,
+                &mut *frame,
+                self.count,
+                &self.engine,
+                |frame, engine| {
+                    let bytes = frame.convert(ready).map_err(PyValueError::new_err)?;
+                    engine.with(|state| {
+                        state.output.check_open()?;
+                        if !state.universes.fill(self.part, bytes) {
+                            return Err(PyRuntimeError::new_err("part removed"));
+                        }
+                        then(state)
+                    })
+                },
+            )
         };
-        drop(view);
+        input.release(py);
         result
     }
 }
 #[pymethods]
 impl ArtNetEngine {
     #[new]
-    #[pyo3(signature=(destination,broadcast,sync=false,mode="socket",backend="batched",batch_size=64,override_destination=None))]
+    #[pyo3(signature=(destination,broadcast,sync=false,mode="socket",backend="batched",batch_size=64,override_destination=None,clock=None))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         destination: SocketDestination,
         broadcast: bool,
@@ -358,7 +418,9 @@ impl ArtNetEngine {
         backend: &str,
         batch_size: usize,
         override_destination: Option<SocketDestination>,
+        clock: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
+        let clock = Clock::new(clock.map(python_clock));
         let receiver = destination.receiver(override_destination)?;
         // A broadcast has no one receiver to report gone.
         let destinations = if broadcast {
@@ -369,41 +431,45 @@ impl ArtNetEngine {
         let transport = Transport::open(destinations, broadcast, mode, backend, batch_size)?;
         let output = Output::new(transport, receiver);
         Ok(Self {
-            inner: Arc::new(Mutex::new(State::new(output, sync))),
+            inner: Arc::new(Mutex::new(State::new(output, sync, clock))),
         })
     }
-    /// Add a part. The caller has checked that no other part has its channels.
+    /// Add a part with frames of `count` levels, a row of an array for each LED if
+    /// `by_led`. The caller has checked that no other part has its channels.
+    #[pyo3(signature=(count,by_led,universe,universe_size,even_packet_size=true,start_channel=1,pixels_per_device=0,pre_amble=vec![],post_amble=vec![],color_order="RGB",white_mode=None))]
     #[allow(clippy::too_many_arguments)]
     fn add(
         &self,
         py: Python<'_>,
-        pixels: usize,
+        count: usize,
+        by_led: bool,
         universe: usize,
-        packet_size: usize,
+        universe_size: usize,
         even_packet_size: bool,
-        dmx_start_address: usize,
+        start_channel: usize,
         pixels_per_device: usize,
         pre_amble: Vec<u8>,
         post_amble: Vec<u8>,
-        rgb_order: &str,
-        white_mode: &str,
+        color_order: &str,
+        white_mode: Option<&str>,
     ) -> PyResult<ArtNetEnginePart> {
-        if pixels == 0
-            || pixels > 32768 * 512
+        if count == 0
+            || count > 32768 * 512 * 4
             || universe >= 32768
-            || !(1..=512).contains(&dmx_start_address)
+            || !(1..=512).contains(&start_channel)
         {
             return Err(PyValueError::new_err(
                 "invalid Art-Net layout or exceeds universe 32767",
             ));
         }
-        let color = Color::new(rgb_order, white_mode).map_err(PyValueError::new_err)?;
+        let color = Color::new(color_order, white_mode).map_err(PyValueError::new_err)?;
+        let frame = Frame::new(count, color).map_err(PyValueError::new_err)?;
         let placement = Placement::new(
-            pixels * 3,
+            count,
             color,
             pixels_per_device,
-            dmx_start_address - 1,
-            packet_size,
+            start_channel - 1,
+            universe_size,
             &pre_amble,
             &post_amble,
         )
@@ -411,35 +477,44 @@ impl ArtNetEngine {
         let mut state = lock(py, &self.inner)?;
         state.output.check_open()?;
         let part = state
-            .add(universe, packet_size, even_packet_size, placement)
+            .add(universe, universe_size, even_packet_size, placement)
             .map_err(PyValueError::new_err)?;
         Ok(ArtNetEnginePart {
             engine: Arc::clone(&self.inner),
             part,
-            count: pixels * 3,
-            sent_count: pixels * color.channels(),
-            frame: Mutex::new(Frame::new(pixels, color)),
+            count,
+            each: by_led.then(|| color.given_channels()),
+            sent_count: frame.bytes.len(),
+            frame: Mutex::new(frame),
         })
     }
-    /// Send one picture of all parts.
-    fn send(&self, py: Python<'_>) -> PyResult<()> {
+    /// Send one picture of all parts. False if there is nothing to show yet.
+    fn send(&self, py: Python<'_>) -> PyResult<bool> {
         let result = {
             let mut state = lock(py, &self.inner)?;
             state.output.check_open()?;
             let state = &mut *state;
-            py.detach(|| state.send())
+            pace::work(py, state, 0, |state| state.send())
         };
         result.map_err(os_error)
     }
-    #[pyo3(signature=(blackout=true))]
-    fn close(&self, py: Python<'_>, blackout: bool) -> PyResult<()> {
-        let mut s = lock(py, &self.inner)?;
-        let s = &mut *s;
-        py.detach(|| s.close(blackout));
-        Ok(())
+    fn connect(&self, py: Python<'_>) -> PyResult<()> {
+        let output = &mut lock(py, &self.inner)?.output;
+        output.check_open()?;
+        py.detach(|| output.transport.connect()).map_err(os_error)
     }
-    fn cleanup_error(&self, py: Python<'_>) -> PyResult<Option<String>> {
-        Ok(lock(py, &self.inner)?.cleanup_error.clone())
+    fn service(&self, py: Python<'_>) -> PyResult<bool> {
+        let s = &mut *lock(py, &self.inner)?;
+        pace::work(py, s, 0, |s| s.service()).map_err(os_error)
+    }
+    /// Gives the error if the dark picture can't go out.
+    fn close(&self, py: Python<'_>, blackout: bool) -> PyResult<Option<String>> {
+        let s = &mut *lock(py, &self.inner)?;
+        Ok(py.detach(|| s.close(blackout)))
+    }
+    #[getter]
+    fn connected(&self, py: Python<'_>) -> PyResult<bool> {
+        Ok(lock(py, &self.inner)?.output.connected())
     }
     fn _test_broadcast(&self, py: Python<'_>) -> PyResult<bool> {
         let state = lock(py, &self.inner)?;

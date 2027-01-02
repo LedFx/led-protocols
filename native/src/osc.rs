@@ -1,4 +1,17 @@
 //! OSC packet layout. Setup paths are already Python str.format-expanded UTF-8.
+//! After the specification of OSC 1.0 of 26 March 2002.
+
+/// What goes out for each byte: 0 to 1, as a big-endian float.
+const LEVELS: [[u8; 4]; 256] = {
+    let mut levels = [[0; 4]; 256];
+    let mut n = 0;
+    while n < 256 {
+        levels[n] = ((n as f64 / 255.0) as f32).to_be_bytes();
+        n += 1;
+    }
+    levels
+};
+
 pub struct Layout {
     pub packets: Vec<Vec<u8>>,
     offsets: Vec<usize>,
@@ -7,11 +20,11 @@ pub struct Layout {
 impl Layout {
     pub fn new(count: usize, mode: &str, paths: Vec<Vec<u8>>) -> Result<Self, &'static str> {
         let (width, tags) = match mode {
-            "One_Argument" => (3, ",[fff]".to_owned()),
-            "Three_Arguments" => (3, ",fff".to_owned()),
-            "Three_Addresses" => (1, ",f".to_owned()),
-            "All_To_One" => (count, format!(",{}", "[fff]".repeat(count / 3))),
-            _ => return Err("invalid OSC send type"),
+            "one" => (3, ",[fff]".to_owned()),
+            "three" => (3, ",fff".to_owned()),
+            "three_addresses" => (1, ",f".to_owned()),
+            "all" => (count, format!(",{}", "[fff]".repeat(count / 3))),
+            _ => return Err("invalid OSC arguments"),
         };
         if paths.len() != count / width {
             return Err("incorrect OSC path count");
@@ -42,20 +55,20 @@ impl Layout {
             width,
         })
     }
-    pub fn pack(&mut self, values: &[f32]) {
-        for ((packet, &offset), values) in self
+    pub fn pack(&mut self, levels: &[u8]) {
+        for ((packet, &offset), levels) in self
             .packets
             .iter_mut()
             .zip(&self.offsets)
-            .zip(values.chunks_exact(self.width))
+            .zip(levels.chunks_exact(self.width))
         {
-            for (slot, value) in packet[offset..]
+            for (slot, &level) in packet[offset..]
                 .as_chunks_mut::<4>()
                 .0
                 .iter_mut()
-                .zip(values)
+                .zip(levels)
             {
-                slot.copy_from_slice(&value.to_be_bytes());
+                *slot = LEVELS[usize::from(level)];
             }
         }
     }

@@ -1,6 +1,15 @@
 name: Manual SIMD validation and measurements
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Where to measure
+        type: choice
+        default: all
+        options: [all, ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025]
+      control:
+        description: The commit to compare whole calls with
+        default: 12d9030a181a828b0738b04134e4dc5608f6d7a8
   push:
     branches: [feat/native-packet-senders]
     paths:
@@ -23,7 +32,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025]
+        runner: >-
+          ${{ fromJSON(inputs.runner && inputs.runner != 'all'
+          && format('["{0}"]', inputs.runner)
+          || '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "macos-15-intel", "windows-2025"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -38,7 +50,7 @@ jobs:
       - name: Native platform and runtime
         shell: bash
         run: |
-          # For the control: its commit pins 1.94.0. The candidate is built with
+          # For the usual control: its commit pins 1.94.0. The candidate is built with
           # this checkout's rust-toolchain.toml, so the whole-call comparison is
           # of two compilers as well as two sources. The profiles differ too: only
           # the control's has `debug = 1`.
@@ -51,7 +63,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: 12d9030a181a828b0738b04134e4dc5608f6d7a8
+          ref: ${{ inputs.control || '12d9030a181a828b0738b04134e4dc5608f6d7a8' }}
           path: .benchmark-control-source
       - name: Build immutable control and candidate wheels
         shell: bash
@@ -72,11 +84,14 @@ jobs:
       - name: Optimized paths and matched scalar control
         shell: bash
         working-directory: native
+        env:
+          # On ARM LLVM puts many constants into one. In a release, which is one unit, a
+          # test program then can't leave out the functions for Python, and doesn't link.
+          RUSTFLAGS: -C llvm-args=-enable-global-merge=false
         run: |
           PYO3_PYTHON="$(uv python find 3.12)"
           export PYO3_PYTHON
           cargo test --locked --release --lib convert::tests
-          cargo test --locked --release --lib osc_numeric::tests
           cargo test --locked --release --lib change_mask::tests
           cargo test --locked --release --lib original::tests
           cargo test --locked --release --lib artnet
@@ -84,8 +99,6 @@ jobs:
           cargo test --locked --release --lib nanoleaf
           "$MEASURE_PYTHON" ../ci/archive_measurement.py
           cargo test --locked --release --lib convert::tests::benchmark_supported_kernels -- --ignored --exact --nocapture --test-threads=1 | tee simd-results.log
-          cargo test --locked --release --lib osc_numeric::tests::benchmark_osc_kernels -- --ignored --exact --nocapture --test-threads=1 | tee osc-simd-results.log
-          cargo test --locked --release --lib original::tests::benchmark_stateful_kernels -- --ignored --exact --nocapture --test-threads=1 | tee original-results.log
           cargo test --locked --release --lib change_mask::tests::benchmark_change_masks -- --ignored --exact --nocapture --test-threads=1 | tee mask-results.log
           cargo test --locked --release --lib color::tests::benchmark_color_transforms -- --ignored --exact --nocapture --test-threads=1 | tee artnet-simd-results.log
           cargo test --locked --release --lib artnet::tests::benchmark_artnet_stages -- --ignored --exact --nocapture --test-threads=1 | tee artnet-stage-results.log
@@ -105,8 +118,6 @@ jobs:
           name: simd-${{ matrix.runner }}
           path: |
             native/simd-results.log
-            native/osc-simd-results.log
-            native/original-results.log
             native/mask-results.log
             native/artnet-simd-results.log
             native/artnet-stage-results.log
@@ -114,6 +125,6 @@ jobs:
             native/vendor-packing-results.log
             native/short-span-results.log
             native/vendor-gather-results.log
-            native/target/release/deps/_native*.s
+            native/target/release/**/_native*.s
             native/whole-call-results.log
             measurement-artifacts/

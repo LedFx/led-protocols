@@ -1,5 +1,5 @@
 use super::*;
-use crate::transport::Datagram;
+use crate::transport::{Datagram, Deadline};
 use std::{collections::VecDeque, hint::black_box, io};
 
 const SERIAL: Serial = [0xd0, 0x73, 0xd5, 1, 2, 3];
@@ -18,7 +18,7 @@ struct Light {
     is_gone: bool,
 }
 impl DatagramTransport for Light {
-    fn send_batch(&mut self, packets: &[Datagram<'_>], _: Instant) -> io::Result<usize> {
+    fn send_batch(&mut self, packets: &[Datagram<'_>], _: &mut Deadline) -> io::Result<usize> {
         if self.is_gone {
             return Err(io::ErrorKind::ConnectionRefused.into());
         }
@@ -41,7 +41,10 @@ fn state(shape: Shape, leds: usize) -> State<Light> {
         },
         next_sequence: 0,
         channels: Channels::default(),
+        newest: Vec::new(),
+        waiting: false,
         output: Output::new(Light::default(), "127.0.0.1:56700".parse().unwrap()),
+        clock: Clock::new(None),
     };
     state.channels.test_bytes(vec![0; leds * 3]);
     state
@@ -79,6 +82,25 @@ fn a_light_that_is_behind_gets_no_frame_until_it_answers() {
     state.output.transport.answers.push_back(right);
     assert!(state.send(now).unwrap());
     assert!(!state.send(now).unwrap());
+}
+
+#[test]
+fn the_newest_dropped_frame_goes_out_once_the_light_has_answered() {
+    let mut state = state(Shape::Strip, 1);
+    let now = Instant::now();
+    for level in 1..=4 {
+        state.channels.test_bytes(vec![level; 3]);
+        assert_eq!(state.send(now).unwrap(), level <= 2);
+    }
+    assert!(!state.service(now).unwrap());
+    let right = answer(ACKNOWLEDGEMENT, SOURCE_ID, 0);
+    state.output.transport.answers.push_back(right);
+    assert!(state.service(now).unwrap());
+    let last = state.output.transport.sent.last().unwrap();
+    assert!(last[state.packets.colors_at..].starts_with(&color([4; 3])));
+    // Nothing waits any more, also not after a whole second.
+    assert!(!state.service(now + Duration::from_secs(9)).unwrap());
+    assert_eq!(state.output.transport.sent.len(), 3);
 }
 
 #[test]

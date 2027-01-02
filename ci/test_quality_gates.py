@@ -112,7 +112,9 @@ def test_benchmark_measures_the_package_it_is_given(tmp_path: Path, name: str) -
     package.mkdir()
     for module in ("__init__", "_native", "encoders"):
         (package / f"{module}.py").write_text("")
-    (package / "packet_senders.py").write_text("class ArtNetSender: ...\n")
+    former = name == "ledfx_senders"
+    module = "packet_senders" if former else "__init__"
+    (package / f"{module}.py").write_text("class ArtNetSender: ...\n")
     completed = subprocess.run(
         [sys.executable, "ci/benchmark_whole_call.py", "--worker", str(tmp_path)],
         cwd=ROOT,

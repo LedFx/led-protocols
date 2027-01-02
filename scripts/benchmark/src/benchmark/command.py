@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import shutil
@@ -22,9 +23,13 @@ from benchmark import native, network
 from benchmark.cases import (
     ALL_OURS,
     OURS,
+    OURS_SYNC,
     PARTS,
+    PLAIN,
     PROTOCOLS,
     SENDERS,
+    SLOWED,
+    SLOWER,
     STREAMS,
     Case,
     Part,
@@ -46,6 +51,8 @@ class Wired(TypedDict):
     packets: int
     bytes: int
     to_light: int
+    # SHA-256 of the packets, one after the other.
+    digest: str
     # What the dummy cards are given for it, by the name of the card in network.CARDS.
     to_card: dict[str, int]
 
@@ -69,6 +76,20 @@ def senders() -> None:
         choices=PARTS,
         help="only this part of the measuring; the folder of --into keeps the others",
     )
+    parser.add_argument(
+        "--like",
+        type=Path,
+        metavar="FOLDER",
+        help="stop after the checks if a sender that isn't ours differs from these"
+        " earlier results by more than --within",
+    )
+    parser.add_argument(
+        "--within",
+        type=float,
+        default=1.5,
+        metavar="TIMES",
+        help="how many times as fast or slow is still alike (%(default)g)",
+    )
     arguments = parser.parse_args()
     cases = _chosen(arguments, all_cases())
     cases = _built(cases, arguments.python_only)
@@ -80,12 +101,16 @@ def senders() -> None:
     from benchmark.results import Results
 
     run = _Run(arguments)
-    full = not arguments.only and not arguments.sender
+    full = not (arguments.only or arguments.sender or arguments.part)
     if arguments.quick or full:
         with tempfile.TemporaryDirectory() as folder:
             results = Results(Path(folder))
             run.check(package, results, cases)
             found = [f"{case.name}: {fault}" for case, fault in results.faults()]
+            found += run.slowed(package)
+            if arguments.like:
+                earlier = Results(arguments.like)
+                found += results.unlike(earlier, arguments.within)
         if found:
             raise SystemExit("\n".join(["Mend this first:", *found]))
         _say("Every sender went through the checks.")
@@ -124,13 +149,19 @@ def prepare() -> None:
 
 
 def releases() -> None:
-    """Compare versions of led-protocols with the first one, on this computer."""
+    """Compare versions of led-protocols, from 0.12.0 on, with the first one. They have to
+    send the same bytes."""
     parser = _parser(releases.__doc__ or "")
     parser.add_argument(
         "versions", nargs="+", help="versions on PyPI, oldest first; . is this checkout"
     )
     arguments = parser.parse_args()
-    cases = [case for case in all_cases() if case.sender == OURS]
+    # 0.12.0 can't send sACN without sync packets.
+    cases = [
+        case
+        for case in all_cases()
+        if case.sender == (OURS_SYNC if case.protocol == "sacn" else OURS)
+    ]
     cases = _chosen(arguments, cases)
     native.build_recorder()
     packages = []
@@ -145,7 +176,10 @@ def releases() -> None:
     folder = run.folder("releases")
     pairs = [(package, Results(folder / package.version)) for package in packages]
     run.look(pairs, cases, PARTS)
+    if found := run.different(pairs, cases):
+        raise SystemExit("\n".join(["They don't send the same:", *found]))
     run.measure(pairs, cases)
+    run.calls(pairs, cases)
     _show(folder, report.compare([results for _, results in pairs]))
 
 
@@ -186,6 +220,13 @@ def _parser(description: str) -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--cores", help="one for the sender and one for the light, as 2,4"
+    )
+    parser.add_argument(
+        "--stop-above",
+        type=float,
+        metavar="LOAD",
+        help="stop when the load average is higher, as others use the computer then;"
+        " the benchmark itself makes up to 6",
     )
     parser.add_argument(
         "--into",
@@ -250,8 +291,9 @@ def _install(name: str, label: str) -> Path:
         )
         package = str(next(wheels.glob("*.whl")))
     else:
-        old = tuple(map(int, name.split("."))) < (0, 12)
-        package = f"{'ledfx-senders' if old else 'led-protocols'}=={name}"
+        if tuple(map(int, name.split("."))) < (0, 12):
+            raise SystemExit("Versions before 0.12.0 have other calls and another name")
+        package = f"led-protocols=={name}"
     subprocess.run(
         [
             *(uv, "pip", "install", "--python", sys.executable, "--no-deps"),
@@ -298,6 +340,8 @@ class _Run:
         self._rounds: int = arguments.rounds
         self._processes: int = arguments.processes
         self._into: Path | None = arguments.into
+        self._stop_above: float | None = arguments.stop_above
+        self._some = bool(arguments.only)
         self._wires: dict[tuple[str, str], Wired] = {}
         if arguments.cores:
             first, second = map(int, arguments.cores.split(","))
@@ -310,15 +354,21 @@ class _Run:
         return self._into or native.ROOT / "results" / f"{command}-{stamp}"
 
     def check(self, package: _Package, results: Results, cases: list[Case]) -> None:
-        """Each sender once, with its smallest and its largest frame and at 60 a
-        second."""
+        """Each case once. Of all cases only the smallest and the largest frame of each
+        sender, and the one that a light shows."""
         chosen = []
         for case in cases:
             protocol = PROTOCOLS[case.protocol]
-            if case.leds in (protocol.leds[0], protocol.leds[-1], protocol.light):
+            few = (protocol.leds[0], protocol.leds[-1], protocol.light)
+            if self._some or case.leds in few:
                 chosen.append(case)
         quick = argparse.Namespace(
-            rounds=1, processes=1, into=None, cores=",".join(map(str, self._cores))
+            rounds=1,
+            processes=1,
+            into=None,
+            only=[],
+            stop_above=self._stop_above,
+            cores=",".join(map(str, self._cores)),
         )
         _Run(quick).all(package, results, chosen, PARTS, only_good=True)
 
@@ -334,7 +384,7 @@ class _Run:
         if "speed" in parts:
             self.measure([(package, results)], cases)
         if "calls" in parts:
-            self.calls(package, results, cases)
+            self.calls([(package, results)], cases)
         if "steady" in parts:
             self.steady(package, results, cases, only_good)
 
@@ -359,6 +409,7 @@ class _Run:
                     if results.failure(case) is None:
                         _say(f"Round {number} of {self._rounds}: {case.name}")
                         self._measure(case, package, results, number)
+            self._watch(pairs, cases)
 
     def _look(self, case: Case, package: _Package, results: Results) -> None:
         wired = _look(case, package.folder)
@@ -370,6 +421,7 @@ class _Run:
     def _measure(
         self, case: Case, package: _Package, results: Results, number: int
     ) -> None:
+        self._quiet()
         with tempfile.TemporaryDirectory() as folder:
             counts, result = Path(folder) / "counts", Path(folder) / "result.json"
             counts.touch()
@@ -398,27 +450,82 @@ class _Run:
                 _version(case.sender, package),
             )
 
-    def calls(self, package: _Package, results: Results, cases: list[Case]) -> None:
+    def calls(self, pairs: list[tuple[_Package, Results]], cases: list[Case]) -> None:
         """One call at a time, at 60 frames a second."""
-        from benchmark import calls
+        from benchmark.calls import LARGEST
 
         for number in range(1, self._rounds + 1):
             for case in cases:
-                if case.leds > calls.LARGEST or results.failure(case) is not None:
-                    continue
-                _say(f"Round {number} of {self._rounds}: {case.name}, single calls")
-                wired = self._wires[package.version, case.name]
-                try:
-                    one = calls.run(
-                        case,
-                        wired["to_card"].get("offload"),
-                        self._cores,
-                        package.environment,
-                        _version(case.sender, package),
-                    )
-                    results.save_calls(one, number)
-                except subprocess.CalledProcessError:
-                    results.fail(case, "it ended with an error in single calls")
+                for package, results in pairs:
+                    if case.leds > LARGEST or results.failure(case) is not None:
+                        continue
+                    _say(f"Round {number} of {self._rounds}: {case.name}, single calls")
+                    self._calls(case, package, results, number)
+            self._watch(pairs, cases)
+
+    def _calls(
+        self, case: Case, package: _Package, results: Results, number: int
+    ) -> None:
+        from benchmark import calls
+
+        self._quiet()
+        try:
+            one = calls.run(
+                case,
+                self._wires[package.version, case.name]["to_card"].get("offload"),
+                self._cores,
+                package.environment,
+                _version(case.sender, package),
+            )
+            results.save_calls(one, number)
+        except subprocess.CalledProcessError:
+            results.fail(case, "it ended with an error in single calls")
+
+    def different(
+        self, pairs: list[tuple[_Package, Results]], cases: list[Case]
+    ) -> list[str]:
+        """The cases in which not all packages send the same bytes."""
+        found = []
+        for case in cases:
+            wires = [self._wires.get((one.version, case.name)) for one, _ in pairs]
+            digests = {wired["digest"] if wired else None for wired in wires}
+            if len(digests) > 1 or None in digests:
+                found.append(case.name)
+        return found
+
+    def slowed(self, package: _Package) -> list[str]:
+        """Whether the results show a sender that wastes a known time in each call."""
+        cases = [Case("ddp", 170, PLAIN), Case("ddp", 170, SLOWED)]
+        with tempfile.TemporaryDirectory() as folder:
+            from benchmark.results import Results
+
+            results = Results(Path(folder))
+            self.all(package, results, cases, ("speed", "calls"))
+            both = [results.medians(case) for case in cases]
+        found = []
+        for name, usual in both[0].items():
+            more = both[1].get(name, 0) - usual
+            _say(f"Slowed by {SLOWER * 1e6:.0f} µs, {name}: {more * 1e6:.1f} µs more")
+            if not 0.75 * SLOWER < more < 1.5 * SLOWER:
+                found.append(
+                    f"a sender slowed by {SLOWER * 1e6:.0f} µs came out"
+                    f" {more * 1e6:.1f} µs slower ({name})"
+                )
+        return found
+
+    def _quiet(self) -> None:
+        load = float(Path("/proc/loadavg").read_text().split()[0])
+        if self._stop_above is not None and load > self._stop_above:
+            raise SystemExit(f"Stopped: the load average is {load}")
+
+    def _watch(self, pairs: list[tuple[_Package, Results]], cases: list[Case]) -> None:
+        """After a round: stop if more goes wrong than single cases."""
+        for _, results in pairs:
+            wrong = {case for case, _ in results.faults()} & set(cases)
+            if len(wrong) > max(3, len(cases) // 10):
+                names = sorted(case.name for case in wrong)
+                text = "\n".join([f"Stopped: {len(names)} cases are wrong", *names])
+                raise SystemExit(text)
 
     def steady(
         self,
@@ -447,6 +554,7 @@ class _Run:
     ) -> None:
         from benchmark import steady
 
+        self._quiet()
         network.worsen(bad, seed=number)
         try:
             one = steady.run(
@@ -468,6 +576,8 @@ def _version(sender: str, package: _Package) -> str:
     """The version on PyPI, or the commit that it was built from."""
     if sender in ALL_OURS:
         return package.version
+    if sender == SLOWED:
+        return "none"
     about = SENDERS[sender]
     if about.package is not None:
         return version(about.package)
@@ -477,7 +587,7 @@ def _version(sender: str, package: _Package) -> str:
 
 
 def _say(text: str) -> None:
-    print(text, file=sys.stderr, flush=True)
+    print(f"{_now().astimezone():%H:%M:%S} {text}", file=sys.stderr, flush=True)
 
 
 def _look(case: Case, package: Path) -> Wired | str:
@@ -535,6 +645,7 @@ def _look_inside(case: Case, package: Path, pipe: Connection) -> None:
             packets=len(packets),
             bytes=sum(len(data) for _, data in packets),
             to_light=len(to_light),
+            digest=hashlib.sha256(b"".join(data for _, data in packets)).hexdigest(),
             to_card=to_card,
         )
     )

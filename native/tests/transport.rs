@@ -3,6 +3,10 @@ use crate::output::Output;
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::time::Duration;
+
+fn a_second() -> Deadline {
+    Deadline::at(Instant::now() + Duration::from_secs(1))
+}
 #[test]
 fn accepted_prefixes_and_no_duplicate_retry() {
     for prefix in 0..=4 {
@@ -96,6 +100,47 @@ fn interrupted_would_block_and_readiness_deadline() {
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
 }
 #[test]
+fn what_goes_out_at_once_reads_no_clock() {
+    let deadline = Instant::now();
+    let read = || panic!("nothing was waited for");
+    let sent = drive_batch(3, 64, deadline, read, |_, end| Ok(end), |_| Ok(()));
+    assert_eq!(sent.unwrap(), 3);
+}
+#[test]
+fn the_time_of_a_frame_begins_when_the_os_takes_no_more() {
+    for refusal in [io::ErrorKind::WouldBlock, io::ErrorKind::Interrupted] {
+        let start = Instant::now();
+        let time = Cell::new(start);
+        let mut deadline = Deadline::of_frame();
+        let result = drive_batch_from(
+            0,
+            3,
+            1,
+            &mut deadline,
+            || time.get(),
+            |offset, _| {
+                // Each takes 150 ms. The third is refused, again and again.
+                time.set(time.get() + Duration::from_millis(150));
+                if offset < 2 {
+                    Ok(1)
+                } else {
+                    Err(refusal.into())
+                }
+            },
+            |end| {
+                assert_eq!(end, start + Duration::from_millis(3 * 150 + 200));
+                Ok(())
+            },
+        );
+        assert_eq!(result.unwrap(), 2);
+        assert_eq!(time.get(), start + Duration::from_millis(5 * 150));
+        // What is left of the frame has no time of its own.
+        let end = start + Duration::from_millis(3 * 150 + 200);
+        assert_eq!(deadline.end(|| time.get()), end);
+        assert!(deadline.is_over(|| time.get()));
+    }
+}
+#[test]
 fn impossible_short_udp_write_is_rejected() {
     assert_eq!(
         complete_datagram(2, 3).unwrap_err().kind(),
@@ -136,9 +181,7 @@ fn real_socket_backends_preserve_batch_payloads() {
         let mut transport = SocketTransport::new(destinations, batched, 64).unwrap();
         let allocations = crate::buffer::test_allocation_count();
         assert_eq!(
-            transport
-                .send_batch(&packets, Instant::now() + Duration::from_secs(1))
-                .unwrap(),
+            transport.send_batch(&packets, &mut a_second()).unwrap(),
             130
         );
         assert_eq!(crate::buffer::test_allocation_count(), allocations);
@@ -157,11 +200,7 @@ fn real_socket_backends_preserve_batch_payloads() {
             assert_eq!(&bytes[..n], &[i; 20]);
         }
         transport.close();
-        assert!(
-            transport
-                .send_batch(&packets, Instant::now() + Duration::from_secs(1))
-                .is_err()
-        );
+        assert!(transport.send_batch(&packets, &mut a_second()).is_err());
     }
 }
 
@@ -241,7 +280,7 @@ fn ipv4(address: std::net::SocketAddr) -> SocketAddrV4 {
 /// answers one send is reported by a later one.
 fn refused(transport: &mut SocketTransport, packets: &[Datagram<'_>]) -> io::Error {
     for _ in 0..200 {
-        match transport.send_batch(packets, Instant::now() + Duration::from_secs(1)) {
+        match transport.send_batch(packets, &mut a_second()) {
             Ok(_) => std::thread::sleep(Duration::from_millis(10)),
             Err(error) => return error,
         }
@@ -262,8 +301,7 @@ fn closed_receiver_is_refused_and_a_receiver_bound_again_receives() {
                 destination,
             })
             .collect();
-        let deadline = || Instant::now() + Duration::from_secs(1);
-        assert_eq!(transport.send_batch(&frame, deadline()).unwrap(), 3);
+        assert_eq!(transport.send_batch(&frame, &mut a_second()).unwrap(), 3);
         drop(receiver);
 
         let error = refused(&mut transport, &frame);
@@ -277,7 +315,7 @@ fn closed_receiver_is_refused_and_a_receiver_bound_again_receives() {
         receiver
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
-        assert_eq!(transport.send_batch(&frame, deadline()).unwrap(), 3);
+        assert_eq!(transport.send_batch(&frame, &mut a_second()).unwrap(), 3);
         for expected in [&[1][..], &[1, 2], &[1, 2, 3]] {
             let mut bytes = [0; 8];
             let n = receiver.recv(&mut bytes).unwrap();
@@ -292,6 +330,18 @@ fn receiver_output(receiver: SocketAddrV4) -> Output<SocketTransport> {
         SocketTransport::new(destinations, true, 4).unwrap(),
         receiver,
     )
+}
+
+#[test]
+fn a_wait_ends_when_the_socket_has_room_and_never_after_the_deadline() {
+    let transport = SocketTransport::new(Destinations::Groups, true, 1).unwrap();
+    let socket = transport.groups.as_ref().unwrap();
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(5);
+    transport.wait(socket, deadline).unwrap();
+    assert!(Instant::now() < deadline);
+    let error = transport.wait(socket, start).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
 }
 
 /// Reads until there are `count` datagrams, or a report.
@@ -387,12 +437,7 @@ fn groups_socket_never_reports_a_closed_port() {
             destination,
         }];
         for _ in 0..20 {
-            assert_eq!(
-                transport
-                    .send_batch(&packet, Instant::now() + Duration::from_secs(1))
-                    .unwrap(),
-                1
-            );
+            assert_eq!(transport.send_batch(&packet, &mut a_second()).unwrap(), 1);
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -426,4 +471,297 @@ fn only_the_receiver_socket_asks_for_extended_errors() {
     assert_eq!(extended_errors(&both.groups.unwrap()), 0);
     let groups = SocketTransport::new(Destinations::Groups, true, 64).unwrap();
     assert_eq!(extended_errors(&groups.groups.unwrap()), 0);
+}
+
+/// Datagrams of these sizes. Each has content of its own, so none can stand for another.
+fn datagrams(sizes: &[usize]) -> Vec<Vec<u8>> {
+    let content = |number: usize, size| (0..size).map(move |i| (number * 7 + i) as u8).collect();
+    sizes
+        .iter()
+        .enumerate()
+        .map(|(number, &size)| content(number, size))
+        .collect()
+}
+
+fn to(destination: SocketAddrV4, payloads: &[Vec<u8>]) -> Vec<Datagram<'_>> {
+    payloads
+        .iter()
+        .map(|bytes| Datagram { bytes, destination })
+        .collect()
+}
+
+/// Sizes of the datagrams in a batch, around what one send with segmentation can carry.
+fn batches() -> Vec<Vec<usize>> {
+    vec![
+        vec![638],
+        vec![638; 2],
+        vec![638; 63],
+        vec![638; 64],
+        vec![638; 65],
+        vec![638; 130],
+        [vec![1450; 20], vec![70]].concat(),
+        [vec![1450; 64], vec![1]].concat(),
+        // 45 of them are all that fit in 65,507 bytes.
+        vec![1450; 45],
+        vec![1450; 46],
+        vec![1450; 100],
+        vec![100, 200, 200, 50, 50, 300, 20, 30, 30],
+        vec![400, 0, 400, 400, 0, 0, 400],
+        vec![1; 70],
+        (1..=70).collect(),
+        (1..=70).rev().collect(),
+    ]
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn a_send_joins_datagrams_of_one_size_and_address() {
+    let here: SocketAddrV4 = "192.0.2.1:1".parse().unwrap();
+    let there: SocketAddrV4 = "192.0.2.2:1".parse().unwrap();
+    for (sizes, expected) in [
+        (vec![638], 1),
+        (vec![638; 64], 64),
+        (vec![638; 65], 64),
+        (vec![1450, 1450, 9, 9], 3),
+        (vec![9, 1450], 1),
+        (vec![1450; 46], 45),
+        // Exactly 65,507 bytes, and one more.
+        ([vec![1450; 45], vec![257]].concat(), 46),
+        ([vec![1450; 45], vec![258]].concat(), 45),
+        (vec![9, 0, 9], 1),
+        (vec![0, 0], 1),
+    ] {
+        assert_eq!(joined(&to(here, &datagrams(&sizes))), expected, "{sizes:?}");
+    }
+    let payloads = datagrams(&[638; 3]);
+    let mut packets = to(here, &payloads);
+    packets[2].destination = there;
+    assert_eq!(joined(&packets), 2);
+}
+
+#[cfg(all(target_os = "linux", miri))]
+thread_local! {
+    /// What the kernel would have been given: where to, and the datagrams of each message.
+    static GIVEN: std::cell::RefCell<Vec<(Option<SocketAddrV4>, Vec<Vec<u8>>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Follows every pointer that the kernel follows, for Miri, and takes all.
+#[cfg(all(target_os = "linux", miri))]
+pub(super) unsafe fn sendmmsg(
+    _: libc::c_int,
+    headers: *mut libc::mmsghdr,
+    count: libc::c_uint,
+    _: libc::c_int,
+) -> libc::c_int {
+    // SAFETY: the caller says that so many headers are there.
+    for header in unsafe { std::slice::from_raw_parts_mut(headers, count as usize) } {
+        let message = &header.msg_hdr;
+        // SAFETY: the caller says so of what a header points to.
+        let (to, parts, size) = unsafe {
+            let address = message.msg_name.cast::<libc::sockaddr_in>().as_ref();
+            let parts = std::slice::from_raw_parts(message.msg_iov, message.msg_iovlen as usize);
+            let bytes = |part: &libc::iovec| {
+                std::slice::from_raw_parts(part.iov_base.cast::<u8>(), part.iov_len).to_vec()
+            };
+            let control = libc::CMSG_FIRSTHDR(message);
+            let size = (!control.is_null()).then(|| *libc::CMSG_DATA(control).cast::<u16>());
+            (address, parts.iter().map(bytes).collect::<Vec<_>>(), size)
+        };
+        assert_eq!(size.is_some(), parts.len() > 1);
+        assert!(size.is_none_or(|size| usize::from(size) == parts[0].len()));
+        header.msg_len = parts.iter().map(Vec::len).sum::<usize>() as _;
+        let to = to.map(|to| {
+            let address = Ipv4Addr::from(to.sin_addr.s_addr.to_ne_bytes());
+            SocketAddrV4::new(address, u16::from_be(to.sin_port))
+        });
+        GIVEN.with_borrow_mut(|given| given.push((to, parts)));
+    }
+    count as _
+}
+
+/// For Miri: `cargo +nightly miri test --lib the_kernel_can_follow`, with
+/// MIRIFLAGS=-Zmiri-disable-isolation for the sockets. They send nothing.
+#[cfg(all(target_os = "linux", miri))]
+#[test]
+fn the_kernel_can_follow_every_pointer_of_a_batch() {
+    let here: SocketAddrV4 = "127.0.0.1:1".parse().unwrap();
+    let there: SocketAddrV4 = "127.0.0.2:2".parse().unwrap();
+    let socket = || UdpSocket::bind("127.0.0.1:0").unwrap();
+    // Miri doesn't know all options that the constructors set.
+    let receiver = ReceiverSocket {
+        socket: socket(),
+        address: here,
+        connected: Cell::new(true),
+        segmentation: Cell::new(true),
+        spares_this_computer: Cell::new(false),
+        reported: Cell::new(None),
+        unexplained: Cell::new(0),
+    };
+    let transport = SocketTransport {
+        receiver: Some(receiver),
+        groups: Some(socket()),
+        batched: true,
+        batch_size: 9,
+        syscalls: Cell::new(0),
+        readiness_waits: Cell::new(0),
+        let_go: None,
+        storage: std::cell::RefCell::new(BatchStorage::new(9)),
+    };
+    let payloads = datagrams(&[5, 6, 6, 2, 0, 7, 7, 7, 9]);
+    let mut packets = to(there, &payloads);
+    packets[3].destination = here;
+    // Each alone, with its address, and then those of one size together.
+    let groups = Route::Groups(transport.groups.as_ref().unwrap());
+    assert_eq!(transport.linux_batch(groups, &packets).unwrap(), 9);
+    let alone = packets
+        .iter()
+        .map(|p| (Some(p.destination), vec![p.bytes.to_vec()]));
+    assert_eq!(GIVEN.take(), alone.collect::<Vec<_>>());
+
+    let packets = to(here, &payloads);
+    let receiver = Route::Receiver(transport.receiver.as_ref().unwrap());
+    assert_eq!(transport.linux_batch(receiver, &packets).unwrap(), 9);
+    let joined = [0..1, 1..4, 4..5, 5..8, 8..9].map(|range| (None, payloads[range].to_vec()));
+    assert_eq!(GIVEN.take(), joined);
+}
+
+/// Linux refuses segmentation without checksums. So a send of several datagrams fails as
+/// with a card that has no checksum offload, and one of a single datagram goes out.
+#[cfg(target_os = "linux")]
+fn refuse_segmentation(transport: &SocketTransport) {
+    use std::os::fd::AsRawFd;
+    for socket in transport.sockets().unwrap() {
+        let on: libc::c_int = 1;
+        // SAFETY: the option value is one live c_int, and its size is given.
+        let result = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_NO_CHECK,
+                (&raw const on).cast(),
+                std::mem::size_of_val(&on) as _,
+            )
+        };
+        assert_eq!(result, 0);
+    }
+}
+
+/// A transport that joins datagrams on loopback too, where users' senders don't.
+#[cfg(any(target_os = "linux", windows))]
+fn segmented(destination: SocketAddrV4) -> SocketTransport {
+    let transport = SocketTransport::new(Destinations::Receiver(destination), true, 64).unwrap();
+    let receiver = transport.receiver.as_ref().unwrap();
+    receiver.spares_this_computer.set(false);
+    transport
+}
+
+#[test]
+fn every_way_to_send_delivers_the_same_datagrams_in_order() {
+    let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+    socket2::SockRef::from(&receiver)
+        .set_recv_buffer_size(1024 * 1024)
+        .unwrap();
+    receiver
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let destination = ipv4(receiver.local_addr().unwrap());
+    let open = |destinations, batched| SocketTransport::new(destinations, batched, 64).unwrap();
+    let mut ways = vec![
+        (
+            "one by one",
+            open(Destinations::Receiver(destination), false),
+        ),
+        ("batched", open(Destinations::Receiver(destination), true)),
+        (
+            "one by one, not connected",
+            open(Destinations::Groups, false),
+        ),
+        ("batched, not connected", open(Destinations::Groups, true)),
+    ];
+    #[cfg(any(target_os = "linux", windows))]
+    ways.push(("segmented", segmented(destination)));
+    #[cfg(target_os = "linux")]
+    {
+        let refused = segmented(destination);
+        refuse_segmentation(&refused);
+        ways.push(("refused", refused));
+    }
+    for (way, transport) in &mut ways {
+        for sizes in batches() {
+            let payloads = datagrams(&sizes);
+            let packets = to(destination, &payloads);
+            let allocations = crate::buffer::test_allocation_count();
+            let sent = transport.send_batch(&packets, &mut a_second()).unwrap();
+            assert_eq!(crate::buffer::test_allocation_count(), allocations);
+            assert_eq!(sent, sizes.len(), "{way}: {sizes:?}");
+            for payload in &payloads {
+                let mut bytes = [0; 2048];
+                let n = receiver.recv(&mut bytes).unwrap();
+                assert!(&bytes[..n] == payload, "{way}: {sizes:?}");
+            }
+        }
+        // Nothing came twice.
+        receiver.set_nonblocking(true).unwrap();
+        assert!(receiver.recv(&mut [0; 8]).is_err(), "{way}");
+        receiver.set_nonblocking(false).unwrap();
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_send_goes_again_at_once_and_the_socket_remembers_it() {
+    use std::os::fd::AsRawFd;
+    // A receiver that asks for UDP_GRO gets the datagrams of one send in one read.
+    let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+    receiver
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let on: libc::c_int = 1;
+    // SAFETY: the option value is one live c_int, and its size is given.
+    let result = unsafe {
+        libc::setsockopt(
+            receiver.as_raw_fd(),
+            libc::SOL_UDP,
+            libc::UDP_GRO,
+            (&raw const on).cast(),
+            std::mem::size_of_val(&on) as _,
+        )
+    };
+    assert_eq!(result, 0);
+    let destination = ipv4(receiver.local_addr().unwrap());
+    // The first goes out alone, so the refusal comes in the middle of the batch.
+    let payloads = datagrams(&[5, 638, 638, 638, 20]);
+    let mut output = Output::new(segmented(destination), destination);
+    let reads = |output: &mut Output<SocketTransport>, count| {
+        let before = output.transport.syscalls.get();
+        output.send_frame(&payloads).unwrap();
+        let sizes: Vec<_> = (0..count)
+            .map(|_| receiver.recv(&mut [0; 65535]).unwrap())
+            .collect();
+        (sizes, output.transport.syscalls.get() - before)
+    };
+    assert_eq!(reads(&mut output, 2), (vec![5, 3 * 638 + 20], 1));
+    refuse_segmentation(&output.transport);
+    let apart = vec![5, 638, 638, 638, 20];
+    // What went, what was refused, and the rest again; and then no more attempts.
+    assert_eq!(reads(&mut output, 5), (apart.clone(), 3));
+    assert_eq!(reads(&mut output, 5), (apart, 1));
+    assert_eq!(output.counters.datagrams, 3 * payloads.len() as u64);
+    assert_eq!(output.counters.bytes, 3 * (5 + 3 * 638 + 20));
+    assert_eq!(output.counters.errors, 0);
+}
+
+/// The kernel drops a send as a whole, so its count is that of all its datagrams.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_device_queue_takes_all_datagrams_of_one_send() {
+    let destination = "127.0.0.1:9".parse().unwrap();
+    let receiver = ReceiverSocket::open(destination).unwrap();
+    let payloads = datagrams(&[638, 638, 20, 638]);
+    let packets = to(destination, &payloads);
+    let full = || Err(io::Error::from_raw_os_error(libc::ENOBUFS));
+    assert_eq!(receiver.settle(full(), &packets, false).unwrap(), 3);
+    receiver.segmentation.set(false);
+    assert_eq!(receiver.settle(full(), &packets, false).unwrap(), 1);
 }

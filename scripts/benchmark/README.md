@@ -15,7 +15,7 @@ uv run --locked senders --python-only          # without QLC+, OLA and the C cli
 uv run --locked senders --sender sacn --into results/FOLDER    # measure one again
 uv run --locked senders --quick                # only the checks: about 15 minutes
 uv run --locked tables results/FOLDER          # the tables again, without measuring
-uv run --locked releases 0.9.2 0.12.0 .        # our versions, and this checkout
+uv run --locked releases 0.12.0 .        # our versions, and this checkout
 uv run --locked prepare                        # only download and build, for later
 ```
 

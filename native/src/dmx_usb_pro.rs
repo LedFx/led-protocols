@@ -1,16 +1,19 @@
 //! DMX USB Pro: a message with a whole universe for each port of a box. The caller
 //! writes them to the serial port.
+//! After Enttec's DMX USB Pro API 1.44.
 use crate::{
-    buffer::{Levels, NumericPolicy},
+    buffer::Levels,
     color::Color,
-    output::{lock, poisoned},
+    input::Input,
+    output::lock,
+    pace::{self, Sends},
     test_gate::TestLockGate,
     universes::{Bank, Placement, Universes},
 };
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
-    types::{PyBytes, PyMemoryView},
+    types::PyBytes,
 };
 use std::{
     net::{Ipv4Addr, SocketAddrV4},
@@ -70,6 +73,8 @@ impl Ports {
     }
 }
 
+impl Sends for Ports {}
+
 /// The ports of one box, and the lights that share them.
 #[pyclass]
 pub struct DmxUsbProEngine {
@@ -81,30 +86,53 @@ pub struct DmxUsbProEnginePart {
     engine: Arc<Mutex<Ports>>,
     part: usize,
     levels: Mutex<Levels>,
+    /// Levels in a frame, and for each LED.
+    channels: usize,
+    each: usize,
+}
+impl DmxUsbProEnginePart {
+    fn fill_input(&self, py: Python<'_>, mut input: Input) -> PyResult<()> {
+        let result = {
+            let mut levels = input.lock(py, &self.levels)?;
+            let kind = levels.snapshot(py, &input)?;
+            pace::part_work(
+                py,
+                &mut *levels,
+                self.channels,
+                &self.engine,
+                |levels, engine| {
+                    let bytes = levels.convert(kind).map_err(PyValueError::new_err)?;
+                    engine.with(|ports| {
+                        if !ports.universes.fill(self.part, bytes) {
+                            return Err(PyRuntimeError::new_err("part removed"));
+                        }
+                        Ok(())
+                    })
+                },
+            )
+        };
+        // The caller's buffer is let go of after the locks: that can run its code.
+        input.release(py);
+        result
+    }
 }
 
 #[pymethods]
 impl DmxUsbProEnginePart {
+    /// Put a frame into the next picture, as `Input::common` takes it. False for another:
+    /// nothing was done.
+    fn fill_common(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let Some((input, _)) = Input::common(frame, self.channels, Some(self.each)) else {
+            return Ok(false);
+        };
+        self.fill_input(py, input).and(Ok(true))
+    }
     /// Put a frame into the next picture.
     fn fill(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<()> {
-        // The caller's buffer is let go of after the locks: that can run its code.
-        let view = PyMemoryView::from(frame)?;
-        let result = {
-            let mut levels = lock(py, &self.levels)?;
-            let kind = levels.snapshot(py, &view)?;
-            let levels = &mut *levels;
-            py.detach(|| {
-                // Only the part is locked for the conversion, so the others go on.
-                let bytes = levels.convert(kind).map_err(PyValueError::new_err)?;
-                let mut ports = self.engine.lock().map_err(poisoned)?;
-                if !ports.universes.fill(self.part, bytes) {
-                    return Err(PyRuntimeError::new_err("part removed"));
-                }
-                Ok(())
-            })
-        };
-        drop(view);
-        result
+        self.fill_input(py, Input::new(frame)?)
+    }
+    fn _test_hold_lock(&self, py: Python<'_>, gate: &TestLockGate) -> PyResult<()> {
+        gate.hold_lock(py, &self.levels)
     }
     /// Take the part out. The next picture has its channels dark.
     fn remove(&self, py: Python<'_>) -> PyResult<()> {
@@ -133,26 +161,25 @@ impl DmxUsbProEngine {
     fn add(
         &self,
         py: Python<'_>,
-        pixels: usize,
+        count: usize,
         port: u16,
-        dmx_start_address: usize,
+        start_channel: usize,
         pixels_per_device: usize,
         pre_amble: Vec<u8>,
         post_amble: Vec<u8>,
-        rgb_order: &str,
-        white_mode: &str,
+        color_order: &str,
+        white_mode: Option<&str>,
     ) -> PyResult<DmxUsbProEnginePart> {
-        if !(1..=CHANNELS).contains(&pixels) || !(1..=CHANNELS).contains(&dmx_start_address) {
+        if !(1..=CHANNELS * 4).contains(&count) || !(1..=CHANNELS).contains(&start_channel) {
             return Err(PyValueError::new_err("invalid layout"));
         }
-        let color = Color::new(rgb_order, white_mode).map_err(PyValueError::new_err)?;
-        let levels =
-            Levels::new(pixels * 3, NumericPolicy::Clip, color).map_err(PyValueError::new_err)?;
+        let color = Color::new(color_order, white_mode).map_err(PyValueError::new_err)?;
+        let levels = Levels::new(count, color).map_err(PyValueError::new_err)?;
         let placement = Placement::new(
-            pixels * 3,
+            count,
             color,
             pixels_per_device,
-            dmx_start_address - 1,
+            start_channel - 1,
             CHANNELS,
             &pre_amble,
             &post_amble,
@@ -165,6 +192,8 @@ impl DmxUsbProEngine {
             engine: Arc::clone(&self.inner),
             part,
             levels: Mutex::new(levels),
+            channels: count,
+            each: color.given_channels(),
         })
     }
     /// The messages with the next picture, one for each port that shows something.
@@ -188,7 +217,7 @@ impl DmxUsbProEngine {
         let bytes = {
             let mut ports = lock(py, &self.inner)?;
             let ports = &mut *ports;
-            py.detach(|| make(ports))
+            pace::encoding(py, ports.dark.len() * CHANNELS, || make(ports))
         };
         Ok(PyBytes::new(py, &bytes).unbind())
     }

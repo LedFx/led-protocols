@@ -5,6 +5,7 @@ from collections.abc import Callable
 from ipaddress import IPv4Address, IPv6Address
 
 import pytest
+from colors import captured
 
 from led_protocols import (
     ArtNetSender,
@@ -17,9 +18,11 @@ from led_protocols import (
     OSCSender,
     TwinklySender,
     UDPRealtimeSender,
+    WizSender,
+    YeelightSender,
     _native,
 )
-from led_protocols.e131 import ChannelLayout, E131Destinations
+from led_protocols._sender import Wire
 
 UUID = "12345678-1234-1234-1234-123456789abc"
 
@@ -27,62 +30,33 @@ Constructor = Callable[[object], object]
 
 # One public constructor per UDP sender, each taking only the destination.
 UDP_SENDERS: dict[str, Constructor] = {
-    "ddp": lambda destination: DDPSender(3, destination=destination),  # type: ignore[arg-type]
-    "opc": lambda destination: OPCSender(1, destination=destination),  # type: ignore[arg-type]
-    "e131": lambda destination: E131Sender.unicast(
-        ChannelLayout(3),
-        destination,  # type: ignore[arg-type]
-        source_name="typed",
-    ),
+    "ddp": lambda destination: DDPSender(destination, 1),  # type: ignore[arg-type]
+    "opc": lambda destination: OPCSender(destination, 1),  # type: ignore[arg-type]
+    "e131": lambda destination: E131Sender(destination, 1),  # type: ignore[arg-type]
     "artnet": lambda destination: ArtNetSender(
-        destination=destination,  # type: ignore[arg-type]
-        port=6454,
-        universe=0,
-        packet_size=510,
-        even_packet_size=True,
-        dmx_start_address=1,
-        pixel_count=1,
-        pixels_per_device=0,
-        pre_amble=b"",
-        post_amble=b"",
-        rgb_order="RGB",
-        white_mode="None",
-        broadcast=False,
+        destination,  # type: ignore[arg-type]
+        1,
     ),
-    "osc": lambda destination: OSCSender(
-        destination=destination,  # type: ignore[arg-type]
-        pixel_count=1,
-        path="/x",
-        send_type="One_Argument",
-    ),
+    "osc": lambda destination: OSCSender(destination, 1),  # type: ignore[arg-type]
     "realtime": lambda destination: UDPRealtimeSender(
-        destination=destination,  # type: ignore[arg-type]
-        pixel_count=1,
-        packet_type="DRGB",
-        timeout=1,
-        minimise_traffic=True,
+        destination,  # type: ignore[arg-type]
+        1,
     ),
-    "nanoleaf": lambda destination: NanoleafSender(
-        destination=destination,  # type: ignore[arg-type]
-        port=60222,
-        version=1,
-        panel_ids=(7,),
-    ),
+    "nanoleaf": lambda destination: NanoleafSender(destination, (7,)),  # type: ignore[arg-type]
     "lifx": lambda destination: LifxSender(
-        destination=destination,  # type: ignore[arg-type]
+        destination,  # type: ignore[arg-type]
+        1,
         serial=bytes(6),
-        source=2,
-        tile_size=None,
-        pixel_count=1,
-        source_pixels=(0,),
     ),
     "twinkly": lambda destination: TwinklySender(
-        destination=destination,  # type: ignore[arg-type]
-        version=3,
+        destination,  # type: ignore[arg-type]
+        1,
         token=bytes(8),
-        pixel_count=1,
-        source_pixels=(0,),
-        channel_order=(0, 1, 2),
+    ),
+    "wiz": lambda destination: WizSender(destination),  # type: ignore[arg-type]
+    "yeelight": lambda destination: YeelightSender(
+        destination,  # type: ignore[arg-type]
+        method="set_scene",
     ),
 }
 
@@ -95,10 +69,10 @@ NATIVE_ENGINES: dict[str, Constructor] = {
     ),
     "PacketEngine": lambda destination: _native.PacketEngine(
         "ddp",
-        3,
+        1,
         destination,  # type: ignore[arg-type]
         1,
-        "capture",
+        mode="capture",
     ),
     "StatefulEngine": lambda destination: _native.StatefulEngine(
         "realtime",
@@ -128,7 +102,7 @@ NATIVE_ENGINES: dict[str, Constructor] = {
         2,
         None,
         1,
-        (0,),
+        None,
         "capture",
     ),
     "TwinklyEngine": lambda destination: _native.TwinklyEngine(
@@ -136,22 +110,36 @@ NATIVE_ENGINES: dict[str, Constructor] = {
         3,
         bytes(8),
         1,
-        (0,),
-        (0, 1, 2),
+        None,
+        3,
+        "capture",
+    ),
+    "WizEngine": lambda destination: _native.WizEngine(
+        destination,  # type: ignore[arg-type]
+        None,
+        258,
+        10,
+        False,
+        None,
+        20,
+        "capture",
+    ),
+    "YeelightEngine": lambda destination: _native.YeelightEngine(
+        destination,  # type: ignore[arg-type]
+        "set_scene",
         "capture",
     ),
 }
 
 
-def hue(destination: object, port: int = 2100, timeout: float = 5.0) -> HueSender:
+def hue(destination: object, port: int = 2100) -> HueSender:
     return HueSender(
-        destination=destination,  # type: ignore[arg-type]
+        destination,  # type: ignore[arg-type]
+        (7,),
         port=port,
         psk_identity=b"hue-fixture",
         client_key=bytes(range(16)),
         entertainment_id=UUID,
-        channel_ids=(7,),
-        connect_timeout=timeout,
     )
 
 
@@ -205,36 +193,31 @@ def test_native_packet_engine_sends_to_a_typed_address() -> None:
         engine = _native.PacketEngine("opc", 1, (IPv4Address("127.0.0.1"), port), 0)
         engine.send(b"abc")
         assert receiver.recv(65535) == bytes([0, 0, 0, 3]) + b"abc"
-        engine.close()
+        engine.close(False)
 
 
 def test_native_typed_override_must_still_be_loopback() -> None:
     with pytest.raises(ValueError, match="override must be loopback"):
         _native.PacketEngine(
             "ddp",
-            3,
+            1,
             "192.0.2.1:4048",
             1,
-            "capture",
+            mode="capture",
             override_destination=(IPv4Address("192.0.2.2"), 4048),
         )
 
 
 def test_e131_unicast_to_a_typed_address() -> None:
-    sender = E131Sender._test_sender(
-        ChannelLayout(3),
-        E131Destinations.unicast(IPv4Address("127.0.0.1")),
-        source_name="typed",
-        sync_universe=63999,
-        mode="capture",
-        clock=lambda: 0.0,
+    sender = captured(
+        lambda: E131Sender(IPv4Address("127.0.0.1"), 1, sync_universe=63999)
     )
     sender.send(bytes(3))
     assert [d for _, d in sender._engine.captures()] == [
         "127.0.0.1:5568",
         "127.0.0.1:5568",
     ]
-    sender.close(False)
+    sender.close()
 
 
 @pytest.mark.parametrize("backend", ["portable", "batched"])
@@ -242,24 +225,21 @@ def test_e131_typed_override_sends_over_loopback(backend: str) -> None:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
         receiver.bind(("127.0.0.1", 0))
         receiver.settimeout(2)
-        sender = E131Sender._test_sender(
-            ChannelLayout(3),
-            E131Destinations.unicast(IPv4Address("192.0.2.1")),
-            source_name="typed",
-            sync_universe=63999,
-            mode="socket",
-            backend=backend,
-            override_destination=(
-                IPv4Address("127.0.0.1"),
-                int(receiver.getsockname()[1]),
+        sender = captured(
+            lambda: E131Sender(IPv4Address("192.0.2.1"), 1, sync_universe=63999),
+            Wire(
+                backend=backend,
+                receiver=(
+                    IPv4Address("127.0.0.1"),
+                    int(receiver.getsockname()[1]),
+                ),
             ),
-            clock=lambda: 0.0,
         )
         sender.send(bytes([1, 2, 3]))
         packets = [receiver.recv(2048) for _ in range(2)]
         assert [len(p) for p in packets] == [638, 49]
         assert packets[0][126:129] == bytes([1, 2, 3])
-        sender.close(False)
+        sender.close()
 
 
 @pytest.mark.parametrize("protocol", ["osc", "realtime"])
@@ -272,29 +252,16 @@ def test_stateful_sender_sends_to_its_destination(
         receiver.settimeout(1)
         port = int(receiver.getsockname()[1])
         sender = (
-            OSCSender(
-                destination=destination,
-                port=port,
-                pixel_count=1,
-                path="/x",
-                send_type="One_Argument",
-            )
+            OSCSender(destination, 1, "/x", port=port)
             if protocol == "osc"
-            else UDPRealtimeSender(
-                destination=destination,
-                port=port,
-                pixel_count=1,
-                packet_type="DRGB",
-                timeout=1,
-                minimise_traffic=True,
-            )
+            else UDPRealtimeSender(destination, 1, port=port, packet_type="DRGB")
         )
-        sender.send(bytes([1, 2, 3]), now=0)
+        sender.send(bytes([1, 2, 3]))
         packet = receiver.recv(65535)
         assert (
             packet.startswith(b"/x\0")
             if protocol == "osc"
-            else packet == bytes([2, 1, 1, 2, 3])
+            else packet == bytes([2, 2, 1, 2, 3])
         )
         sender.close()
 
@@ -313,10 +280,10 @@ def test_hue_connect_sends_its_handshake_to_the_destination(
     with socket.socket(family, socket.SOCK_DGRAM) as peer:
         peer.bind((str(destination), 0))
         peer.settimeout(2)
-        sender = hue(destination, port=int(peer.getsockname()[1]), timeout=0.2)
+        sender = hue(destination, port=int(peer.getsockname()[1]))
         try:
             with pytest.raises(TimeoutError):
-                sender.connect()
+                sender.connect(0.2)
             record = peer.recv(65535)
             # A DTLS 1.2 handshake record carrying the ClientHello.
             assert record[0] == 22 and record[1:3] == b"\xfe\xfd"
@@ -326,7 +293,7 @@ def test_hue_connect_sends_its_handshake_to_the_destination(
 
 @pytest.mark.parametrize("destination", [2130706433, b"127.0.0.1", None])
 def test_hue_rejects_a_destination_of_the_wrong_type(destination: object) -> None:
-    with pytest.raises(TypeError, match="destination"):
+    with pytest.raises(TypeError, match="host"):
         hue(destination)
 
 
@@ -343,7 +310,6 @@ def test_native_hue_engine_rejects_a_destination_of_the_wrong_type(
             UUID.encode(),
             bytes([7]),
             0,
-            1.0,
             1.0,
             1.0,
         )

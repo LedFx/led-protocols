@@ -2,9 +2,6 @@
 
 import os
 import statistics
-import subprocess
-import sys
-import tempfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from importlib.metadata import version
 from pathlib import Path
@@ -19,6 +16,7 @@ from benchmark.cases import (
     ALL_PLAIN,
     OURS,
     OURS_FLOATS,
+    OURS_SYNC,
     PLAIN,
     PLAIN_FLOATS,
     PROTOCOLS,
@@ -547,27 +545,47 @@ def _lights(protocol: Protocol, runs: Sequence[Steady]) -> list[str]:
     ]
 
 
-def compare(results: Sequence[Results]) -> str:
-    """pyperf's own comparison of the versions with the first one."""
-    with tempfile.TemporaryDirectory() as folder:
-        files = []
-        for one in results:
-            file = Path(folder) / f"{one.folder.name}.json"
-            whole: pyperf.BenchmarkSuite | None = None
-            for case in all_cases():
-                for suite in one.speeds(case):
-                    if whole is None:
-                        whole = suite
-                        continue
-                    whole.add_runs(suite)
-            if whole is None:
-                raise SystemExit(f"No results of {one.folder.name}")
-            whole.dump(str(file))
-            files.append(str(file))
-        command = [sys.executable, "-m", "pyperf", "compare_to", "--table"]
-        return subprocess.run(
-            [*command, "--table-format=md", *files],
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout
+def compare(results: Sequence[Results], spread: float = faults.SPREAD) -> str:
+    """Our versions next to each other, and how many times as fast the last one is."""
+    versions = [one.folder.name for one in results]
+    lines = []
+    wrong = {
+        case: f"{one.folder.name}: {reason}"
+        for one in results
+        for case, reason in one.faults(spread)
+    }
+    first = next(
+        (each for one in results for case in all_cases() if (each := one.speeds(case))),
+        None,
+    )
+    if first is None:
+        raise SystemExit("Nothing to show")
+    lines += [_computer(first[0]), ""]
+    for name, title in RELEASES.items():
+        lines += [
+            *(title, ""),
+            _row("Protocol", "LEDs", *versions, "Times as fast"),
+            _row("---", *("---:" for _ in range(len(versions) + 2))),
+        ]
+        for case in all_cases():
+            medians = [one.medians(case).get(name) for one in results]
+            times = [median for median in medians if median is not None]
+            if case in wrong or len(times) < len(versions):
+                continue
+            named = PROTOCOLS[case.protocol].title
+            if case.sender == OURS_SYNC:
+                named += ", with sync packets"
+            factor = f"{times[0] / times[-1]:.2f}"
+            lines.append(_row(named, f"{case.leds:,}", *map(_time, times), factor))
+        lines.append("")
+    if wrong:
+        lines += ["Left out:", ""]
+        lines += [f"- {case.name}: {reason}" for case, reason in wrong.items()]
+    return "\n".join(lines).rstrip() + "\n"
+
+
+RELEASES = {
+    "calls": "Microseconds for one call at 60 frames a second:",
+    "offload": "Microseconds for a frame, one after the other, on a card that cuts:",
+    "plain": "The same on a card that leaves the cutting to Linux:",
+}

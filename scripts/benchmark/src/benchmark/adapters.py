@@ -6,6 +6,7 @@ here, and that is part of the time, as it is for a program that uses the library
 """
 
 import asyncio
+import importlib.util
 import socket
 from collections.abc import Callable
 from typing import TypeVar, override
@@ -19,11 +20,12 @@ from benchmark.cases import (
     PLAIN,
     PLAIN_FLOATS,
     PROTOCOLS,
+    SLOWED,
     Case,
 )
 from benchmark.pictures import Given
-from benchmark.plain import PLAIN_SENDERS
-from benchmark.sender import Nowhere, Sender
+from benchmark.plain import PLAIN_SENDERS, Slowed
+from benchmark.sender import Nowhere, Sender, timed
 
 T = TypeVar("T")
 CHANNELS = LEDS_PER_UNIVERSE * 3
@@ -31,14 +33,20 @@ CHANNELS = LEDS_PER_UNIVERSE * 3
 
 class Ours(Sender):
     def __init__(self, case: Case, host: str, discard: bool) -> None:
-        from benchmark import ours
+        from benchmark import ours, ours_0_12
 
-        self._sender = ours.open_sender(
+        old = importlib.util.find_spec("led_protocols.packet_senders") is not None
+        self._sender = (ours_0_12 if old else ours).open_sender(
             case.protocol, case.leds, host, discard, sync=case.sender == OURS_SYNC
         )
 
     def send(self, frame: Given) -> None:
         self._sender.send(frame)
+
+    @override
+    def time(self, frames: tuple[Given, Given], loops: int) -> float:
+        # It takes the array as it is, so there is nothing to do before its own send().
+        return timed(self._sender.send, frames, loops)
 
     def close(self) -> None:
         self._sender.close()
@@ -294,6 +302,7 @@ def open_sender(case: Case, host: str, discard: bool = False) -> Sender:
         "aioddp": AioDdp,
         PLAIN: plain,
         PLAIN_FLOATS: plain,
+        SLOWED: Slowed,
         "opc.py": OpcPy,
         "openpixelcontrol (C)": Native,
         "python-osc": PythonOsc,

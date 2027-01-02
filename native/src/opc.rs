@@ -1,5 +1,6 @@
 //! OPC is one UDP datagram with an exact RGB payload length.
-use crate::buffer::{Banks, NumericPolicy};
+//! After the description at openpixelcontrol.org, which has TCP in place of UDP.
+use crate::buffer::Banks;
 pub fn banks(pixels: usize, channel: u8) -> Result<Banks, &'static str> {
     if pixels == 0 || pixels > (65507 - 4) / 3 {
         return Err("OPC frame exceeds UDP payload ceiling");
@@ -8,11 +9,5 @@ pub fn banks(pixels: usize, channel: u8) -> Result<Banks, &'static str> {
     let mut packet = vec![0; 4 + count];
     packet[0] = channel;
     packet[2..4].copy_from_slice(&(count as u16).to_be_bytes());
-    Banks::with_policy(
-        vec![packet],
-        vec![(0, 0, 0, count)],
-        count,
-        4,
-        NumericPolicy::Clip,
-    )
+    Banks::new(vec![packet], vec![(0, 0, 0, count)], count, 4)
 }

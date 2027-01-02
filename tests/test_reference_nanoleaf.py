@@ -1,7 +1,7 @@
 """What Nanoleaf panels show, read after their maker's document."""
 
 import pytest
-from colors import DTYPES, frame_of, sent, shown
+from colors import DTYPES, captured, frame_of, sent, shown
 from reference.nanoleaf.simulator import NanoleafPanels
 
 from led_protocols import NanoleafSender
@@ -9,13 +9,7 @@ from led_protocols.encoders import encode_nanoleaf_anim_data
 
 
 def nanoleaf(version: int, panel_ids: tuple[int, ...]) -> NanoleafSender:
-    return NanoleafSender._test_sender(
-        destination="127.0.0.1",
-        port=60222,
-        version=version,
-        panel_ids=panel_ids,
-        mode="capture",
-    )
+    return captured(lambda: NanoleafSender("127.0.0.1", panel_ids, version=version))
 
 
 @pytest.mark.parametrize("dtype", DTYPES)
@@ -42,7 +36,7 @@ def test_an_effect_sets_every_panel(version: int, panels: int, dtype: str) -> No
     ids = tuple(range(panels))[::-1]
     light = NanoleafPanels(version, ids)
     frame = frame_of(panels, dtype)
-    light.receive_effect(encode_nanoleaf_anim_data(frame, version, ids))
+    light.receive_effect(encode_nanoleaf_anim_data(frame, ids, version=version))
     assert light.leds == [led[:3] for led in shown(frame)]
     assert set(light.transitions.values()) == {0}
     assert not light.refused
@@ -91,7 +85,7 @@ def test_our_packets_are_the_examples_but_for_the_time() -> None:
     assert sent(second) == [example]
 
     effect = encode_nanoleaf_anim_data(
-        bytes([255, 0, 255, 0, 255, 255, 0, 0, 0]), 1, (82, 60, 118)
+        bytes([255, 0, 255, 0, 255, 255, 0, 0, 0]), (82, 60, 118), version=1
     )
     assert effect == EFFECT.replace("0 20", "0 0")
 

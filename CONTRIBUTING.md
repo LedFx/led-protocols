@@ -63,6 +63,10 @@ Python 3.12 or newer, and are skipped where the system forbids it, as Ubuntu doe
 To run them there, allow it until the next restart:
 `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.
 
+Property tests use [Hypothesis](https://hypothesis.readthedocs.io). `tests/conftest.py` takes
+away its time limits for all of them, since some computers in CI are very slow. So keep an
+example small: bound what a test draws.
+
 `tests/test_docs.py` runs every `python` block of the documentation by itself, with the
 lights' addresses changed to 127.0.0.1. In an example write a light's address as `192.0.2.10`,
 which is reserved for documentation. Another address fails the test.
@@ -103,6 +107,13 @@ The private `_native` module and the `_test_*` methods are not part of the API.
 in `docs/protocols/` and a row in the README's table. Correct the page in the pull request that
 changes what the sender does.
 
+## License of contributions
+
+The library is under `MIT OR Apache-2.0`. Unless you say otherwise, what you contribute is under
+both licenses too, as section 5 of the Apache license has it, without further terms. Don't bring
+code of others under another license into the library. Simulated lights may have it, with the
+[rules for them](tests/reference/README.md#rules).
+
 ## Pull requests and CI
 
 The title is a [Conventional Commit](https://www.conventionalcommits.org), since it becomes the
@@ -140,8 +151,9 @@ comes from the locked `rtc` crates with `ring` only. The audit's artifact has th
 SHA-256 of each wheel.
 
 The source distribution has the Rust sources, the locked dependencies, the build hook, the
-documentation, the tests with their fixtures, and the CI scripts. CI builds and tests it outside
-a checkout.
+documentation, the tests with their fixtures, and the CI scripts. It leaves out the simulated
+lights under a copyleft license and their tests, and the program in `native/bench/registered_io`.
+`excludes` in `pyproject.toml` names them. CI builds and tests it outside a checkout.
 
 Which wheels are built is set in `[tool.cibuildwheel]` in `pyproject.toml`, and on which runner
 in `[[tool.release-ci.targets]]`. cibuildwheel's version is pinned once, in the `wheel-build`
@@ -151,6 +163,20 @@ group: change it together with `uv.lock`. PyO3 0.29 doesn't support free-threade
 The oldest macOS for a wheel comes from both Rust and Python: on Intel 10.12 for CPython 3.11,
 10.13 for 3.12 and 3.13, and 10.15 from 3.14 on, and on ARM64 11.0. These are what the build aims
 at. NumPy may need a newer one.
+
+### Licenses of the crates
+
+`LICENSE-THIRD-PARTY.txt` has the licenses of the Rust crates, and of the parts of Rust's standard
+library, that are compiled into a wheel on any platform. It is in every wheel and in the source
+distribution. CI fails if it is not current: when a crate comes or goes, when a license text
+changes, or sometimes with a new version of Rust. Then run
+
+```sh
+mise run licenses                        # or: uv run --no-project --python 3.12 python ci/third_party_licenses.py
+```
+
+and look at what changed: a crate under a new kind of license needs a decision. If a crate is
+published without its license file, take the file from its repository into `ci/licenses/`.
 
 ## Releases
 
@@ -194,25 +220,40 @@ draft was given up.
 
 Releases from before this process have no attestations.
 
+## The way of a frame
+
+`native/src/input.rs` takes a common frame, which needs nothing from Python, and the `send` of each
+sender tries that first: `send_common`, or `common_pixels` for what only makes bytes. It does
+nothing for another frame and says so. Only then Python checks the frame, makes an array of it that
+the native code takes, and raises the errors. `tests/test_common_frames.py` sends every kind of
+frame both ways and compares the packets and the errors. Add a new sender to it.
+
+What all senders have in common is the class `Sender` in `src/led_protocols/_sender.py`. Each has its
+own `send`, which calls the engine directly: another Python call in between costs a small frame several
+percent. Tests make a sender inside `_on_wire(Wire(...))` to keep its datagrams, to send them to
+127.0.0.1 in place of the light, or to set the clock. `tests/test_sender_pattern.py` has the rules for
+all of them: add a new sender to its table, and to that of `tests/test_wrong_calls.py`, which calls
+them with wrong settings.
+
+A release build is one unit with link time optimization (`[profile.release]` in
+`native/Cargo.toml`), so measure with `--release`.
+
 ## SIMD
 
-Levels become bytes in `native/src/convert.rs`, with one kernel for each rule (wrap, strict,
-clamp) and for `float32` and `float64`. Every kernel looks at every level, and there is no way
-around the check. Which one runs is decided when the program runs. Nothing is built for the CPU
+Levels become bytes in `native/src/convert.rs`, with one kernel for `float32` and one for
+`float64`. Every kernel looks at every level, and there is no way around the check. Which one runs is decided when the program runs. Nothing is built for the CPU
 of the build computer.
 
 | | x86-64 | AArch64 | Others |
 | --- | --- | --- | --- |
-| Levels to bytes | AVX-512 (F, DQ, BW, VL), AVX2 or SSE2 | NEON for wrap and for strict `float64`. The compiler's loops for the rest. | portable |
-| OSC levels (`osc_numeric.rs`) | AVX-512, AVX, or the compiler's loop | NEON on Linux, the compiler's loop on macOS | portable |
+| Levels to bytes | AVX-512 (F, DQ, BW, VL), AVX2 or SSE2 | the compiler's loop | portable |
 | Changed LEDs of `float64` (`change_mask.rs`) | AVX2, or the compiler's loop | the compiler's loop | portable |
-| Order and white of bytes (`color.rs`) | SSSE3 | NEON for white on Linux | portable |
+| Order and white of bytes (`color.rs`), also for OpenRGB | SSSE3 | NEON for white on Linux | portable |
 | Check bytes of AWA (`awa.rs`) | AVX2 | portable | portable |
 | White of Art-Net floats (`color.rs`) | the compiler's loop | NEON on Linux | portable |
 
 "The compiler's loop" means plain Rust that was measured at least as fast there. ARMv7 uses the
-portable code. Rare types (`float16`, `longdouble`, other integers) go through NumPy or exact
-portable code.
+portable code. Rare types (`float16`, `longdouble`, other integers) go through NumPy.
 
 Packing has faster routes too, all plain Rust: Art-Net copies groups of up to 32 channels
 with a route of its own on x86-64. OpenRGB fills a buffer made in advance from 128 LEDs on, on the
@@ -239,7 +280,7 @@ cargo test --locked --release --lib convert::tests::benchmark_supported_kernels 
 The workflow "Manual SIMD validation and measurements" (`simd-benchmark.yml`) is started by hand.
 On Linux x86-64 and ARM64, macOS Intel and ARM64 and Windows it tests the kernels, measures them
 against the scalar code, and compares whole calls of today's build with the pinned build of
-`12d9030`. The wheels, programs, sources and their SHA-256 are frozen before and checked after. It
+`12d9030`. Or choose one runner, and another commit to compare with. The wheels, programs, sources and their SHA-256 are frozen before and checked after. It
 releases nothing, and no release waits for it.
 
 Say what a number is of. A kernel's time has neither the copy of the frame nor the packing and the
@@ -259,6 +300,7 @@ What was found so far:
   before it compares.
 
 `validation/` lists the evidence of earlier measurements, and the commit that has it.
+[`docs/speed-ideas.md`](docs/speed-ideas.md) has ideas that were measured and left out. Add yours there.
 
 ### The recorder
 

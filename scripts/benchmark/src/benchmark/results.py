@@ -14,7 +14,7 @@ import pyperf
 
 from benchmark import faults
 from benchmark.calls import Calls
-from benchmark.cases import PARTS, Case, Kind, Part, all_cases
+from benchmark.cases import ALL_OURS, PARTS, Case, Kind, Part, all_cases
 from benchmark.steady import Steady
 
 Suites = list[pyperf.BenchmarkSuite]
@@ -75,6 +75,34 @@ class Results:
     def calls(self, case: Case) -> list[Calls]:
         files = sorted(self._calls.glob(f"{self._name(case)}.*.json"))
         return [json.loads(file.read_text()) for file in files]
+
+    def medians(self, case: Case) -> dict[str, float]:
+        """The time of a frame: by kind, and "calls" for single calls."""
+        speeds = summary(self.speeds(case)).rounds if self.speeds(case) else {}
+        found: dict[str, float] = {
+            kind: statistics.median(rounds) for kind, rounds in speeds.items()
+        }
+        if calls := self.calls(case):
+            seconds = [second for one in calls for second in one["seconds"]]
+            found["calls"] = statistics.median(seconds)
+        return found
+
+    def unlike(self, earlier: "Results", times: float) -> list[str]:
+        """What others need now and in earlier results, where that differs too much."""
+        found = []
+        for case in all_cases():
+            if case.sender in ALL_OURS:
+                continue
+            before = earlier.medians(case)
+            for name, now in self.medians(case).items():
+                # Making alone is so short that a little more is many times as much.
+                if name in before and name != "make":
+                    factor = now / before[name]
+                    if not 1 / times <= factor <= times:
+                        found.append(
+                            f"{case.name}: {factor:.2f} times the earlier time ({name})"
+                        )
+        return found
 
     def faults(self, spread: float = faults.SPREAD) -> Iterator[tuple[Case, str]]:
         """Each case that no table may show, and why."""

@@ -5,15 +5,18 @@
 //! them and an `Output`, and a Python class around a `Mutex<State<Transport>>`:
 //!
 //! - its constructor takes `destination.receiver(None)?` and gives it to `Output::open`;
-//! - its `send` copies the frame with the GIL (`encoders::Channels`, or `Banks`), and then,
-//!   in `py.detach`, converts it, fills the packets and calls `Output::send_frame`;
-//! - `lock`, `Output::check_open`, `Output::close`, `Transport::captures` and
-//!   `TestLockGate::hold_lock` are all that its other methods need.
+//! - its `send` takes the lock with `Input::lock` and copies the frame with the GIL (the
+//!   `Input` outlives the lock, and the copy goes into `encoders::Channels` or `Banks`).
+//!   Then, in `pace::work`, it converts it, fills the packets and calls
+//!   `Output::send_frame`. `send_common` does that for `Input::common`;
+//! - `connect`, `service` and `close(blackout)` are what `Sender` in `_sender.py` calls.
+//!   `ddp.rs` has them all. `lock`, `Output::check_open`, `Output::connected`, `Output::close`,
+//!   `Transport::captures` and `TestLockGate::hold_lock` are all that the methods need.
 //!
 //! A sender that waits for answers, as `lifx.rs` does, reads them with
 //! `output.transport.receive`. What only makes bytes, for a serial port or a session of the
 //! caller, needs none of this: it is a function in `encoders.rs` around `encoders::encode`.
-use crate::transport::{Datagram, DatagramTransport, Destinations, FRAME_TIMEOUT, Transport};
+use crate::transport::{Datagram, DatagramTransport, Deadline, Destinations, Transport};
 use pyo3::{
     exceptions::{PyOSError, PyRuntimeError},
     prelude::*,
@@ -23,10 +26,37 @@ use std::{
     io,
     net::SocketAddrV4,
     sync::{Mutex, MutexGuard},
-    time::Instant,
 };
 
+/// Evaluates a call with a constant: how many descriptors it puts on the stack for so many
+/// packets. With more than 1024 packets it has to work in chunks. Writing 1024 descriptors
+/// takes a microsecond, which a small frame needn't wait for.
+macro_rules! with_descriptors {
+    ($packets:expr, |$n:ident| $call:expr) => {
+        match $packets {
+            0 | 1 => {
+                const $n: usize = 1;
+                $call
+            }
+            2..=16 => {
+                const $n: usize = 16;
+                $call
+            }
+            17..=128 => {
+                const $n: usize = 128;
+                $call
+            }
+            _ => {
+                const $n: usize = 1024;
+                $call
+            }
+        }
+    };
+}
+pub(crate) use with_descriptors;
+
 /// Wait for an engine's state. Python goes on meanwhile.
+#[inline]
 pub fn lock<'a, S>(py: Python<'_>, state: &'a Mutex<S>) -> PyResult<MutexGuard<'a, S>> {
     state.lock_py_attached(py).map_err(poisoned)
 }
@@ -87,6 +117,10 @@ impl<T: DatagramTransport> Output<T> {
         Ok(())
     }
 
+    pub fn connected(&self) -> bool {
+        !self.closed && self.transport.connected()
+    }
+
     pub fn close(&mut self) {
         self.transport.close();
         self.closed = true;
@@ -94,22 +128,17 @@ impl<T: DatagramTransport> Output<T> {
 
     /// Send every packet of one frame, or fail.
     pub fn send_frame<P: AsRef<[u8]>>(&mut self, packets: &[P]) -> io::Result<()> {
-        self.send_before(Instant::now() + FRAME_TIMEOUT, packets)
+        self.send_before(&mut Deadline::of_frame(), packets)
     }
 
     /// Send every packet, or fail. Allocates nothing: the descriptors are on the stack.
     pub fn send_before<P: AsRef<[u8]>>(
         &mut self,
-        deadline: Instant,
+        deadline: &mut Deadline,
         packets: &[P],
     ) -> io::Result<()> {
-        // Writing 1024 descriptors takes a microsecond: a small frame needn't wait for it.
-        let sent = match packets.len() {
-            0 | 1 => self.send_chunks::<1, P>(deadline, packets),
-            2..=16 => self.send_chunks::<16, P>(deadline, packets),
-            17..=128 => self.send_chunks::<128, P>(deadline, packets),
-            _ => self.send_chunks::<1024, P>(deadline, packets),
-        };
+        let sent = with_descriptors!(packets.len(), |N| self
+            .send_chunks::<N, P>(deadline, packets));
         if sent.is_err() {
             self.counters.errors += 1;
         }
@@ -118,7 +147,7 @@ impl<T: DatagramTransport> Output<T> {
 
     fn send_chunks<const N: usize, P: AsRef<[u8]>>(
         &mut self,
-        deadline: Instant,
+        deadline: &mut Deadline,
         packets: &[P],
     ) -> io::Result<()> {
         let mut datagrams: [Datagram<'_>; N] = std::array::from_fn(|_| Datagram {

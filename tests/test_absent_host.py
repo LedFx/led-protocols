@@ -16,7 +16,6 @@ from network_namespace import run_in_network_namespace
 _LAN = """
 import shutil, subprocess, time
 from led_protocols import DDPSender, E131Sender, UDPRealtimeSender
-from led_protocols.e131 import ChannelLayout
 
 HOST = '''
 import os, socket, subprocess, sys
@@ -54,17 +53,18 @@ if made.returncode:
 # A DDP sender with a receiver on loopback, and ICMP errors about its datagrams.
 _FORGED = """
 from led_protocols import DDPSender
+from led_protocols._sender import Wire, _on_wire
 
 receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+# Some systems have a default that holds less than the largest frame here.
+receiver.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
 receiver.bind(("127.0.0.1", 0))
 receiver.settimeout(2)
 port = receiver.getsockname()[1]
 
 def open_sender(datagrams, backend, batch_size=64):
-    return DDPSender._test_sender(
-        1440 * datagrams, destination="127.0.0.1", port=port, mode="socket",
-        backend=backend, batch_size=batch_size,
-    )
+    with _on_wire(Wire(backend=backend, batch_size=batch_size)):
+        return DDPSender("127.0.0.1", 480 * datagrams, port=port)
 
 def checksum(data):
     total = sum(struct.unpack(f"!{len(data) // 2}H", data))
@@ -86,21 +86,24 @@ raw = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP)
 
 def outcome(sender, value):
     try:
-        sender.send(bytes([value]) * sender.channel_count)
+        sender.send(bytes([value]) * 3 * sender.pixel_count)
         return None
     except OSError as error:
         return error.errno
 
 def arrived(at=receiver, headers=0):
     # Loopback delivers before send returns, so whatever was sent is waiting.
+    # A raw socket gets the datagrams of one send with segmentation in one piece.
     frames = []
     at.setblocking(False)
     while True:
         try:
-            packet = at.recv(2048)[headers:]
+            sent = at.recv(65535)[headers:]
         except BlockingIOError:
             return frames
-        frames.append((int.from_bytes(packet[4:8], "big") // 1440, packet[10]))
+        for start in range(0, len(sent), 1450):
+            packet = sent[start:start + 1450]
+            frames.append((int.from_bytes(packet[4:8], "big") // 1440, packet[10]))
 """
 
 
@@ -108,25 +111,23 @@ def test_an_absent_host_is_reported_until_it_is_back() -> None:
     result = run_in_network_namespace(
         _LAN
         + """
+import itertools
+
 senders = {
-    "ddp": DDPSender(30, destination="10.9.0.2"),
-    "ddp, seven datagrams": DDPSender(9000, destination="10.9.0.2"),
-    "e131": E131Sender.unicast(
-        ChannelLayout(1024), "10.9.0.2", source_name="test", port=4048
-    ),
-    "realtime": UDPRealtimeSender(
-        destination="10.9.0.2", port=4048, pixel_count=10, packet_type="DRGB",
-        timeout=2, minimise_traffic=False,
-    ),
+    "ddp": DDPSender("10.9.0.2", 10),
+    "ddp, seven datagrams": DDPSender("10.9.0.2", 3000),
+    "e131": E131Sender("10.9.0.2", 341, port=4048),
+    "realtime": UDPRealtimeSender("10.9.0.2", 10, port=4048, skip_unchanged=False),
 }
 
-def send(name, value):
+values = itertools.cycle(range(1, 250))
+
+def send(name):
     sender = senders[name]
-    frame = bytes([value]) * (1024 if name == "e131" else sender.channel_count)
-    if name == "realtime":
-        sender.send(frame, time.monotonic())
-    else:
-        sender.send(frame)
+    leds = {"ddp": 10, "ddp, seven datagrams": 3000, "e131": 341, "realtime": 10}
+    # It changes each time: sACN leaves out a picture that stays the same.
+    frame = bytes([next(values)]) * 3 * leds[name]
+    sender.send(frame)
 
 def tell_host():
     host.stdin.write("\\n")
@@ -138,7 +139,7 @@ def send_for(seconds):
     while time.monotonic() - start < seconds:
         for name in senders:
             try:
-                send(name, 1)
+                send(name)
             except OSError as error:
                 errors[name].append(error.errno)
         time.sleep(0.02)
@@ -175,7 +176,33 @@ print(json.dumps({"errors": errors, "received": received}))
     assert result["received"] == "received\n"
 
 
-@pytest.mark.parametrize("backend", ["portable", "batched"])
+@pytest.mark.parametrize("leds", [170, 3000, 50000])
+def test_an_absent_host_makes_no_send_wait(leds: int) -> None:
+    """Its packets wait for ARP in the send buffer, which must not become full of them."""
+    result = run_in_network_namespace(
+        _LAN
+        + f"""
+sender = DDPSender("10.9.0.2", {leds})
+errors, longest = [], 0.0
+for _ in range(120):
+    start = time.monotonic()
+    try:
+        sender.send(bytes(3 * sender.pixel_count))
+    except OSError as error:
+        errors.append(error.errno)
+    longest = max(longest, time.monotonic() - start)
+    time.sleep(0.01)
+host.kill()
+print(json.dumps({{"errors": errors, "longest": longest}}))
+"""
+    )
+    assert result["errors"] == []
+    # A send that finds no room waits for 200 ms.
+    longest = result["longest"]
+    assert isinstance(longest, float) and longest < 0.19
+
+
+@pytest.mark.parametrize("backend", ["portable", "batched", "segmented"])
 @pytest.mark.parametrize(
     "kind,code,expected",
     [
@@ -236,10 +263,7 @@ def test_a_sender_that_reads_answers_tells_these_errors_apart_too(
         + f"""
 from led_protocols import LifxSender
 
-sender = LifxSender(
-    destination="127.0.0.1", port=port, serial=bytes(6), source=2,
-    tile_size=None, pixel_count=1, source_pixels=(0,),
-)
+sender = LifxSender("127.0.0.1", 1, serial=bytes(6), port=port)
 sender.send(bytes(3))
 source_port = receiver.recvfrom(2048)[1][1]
 for _ in range(3):
@@ -287,12 +311,14 @@ def answered(sender, datagrams, undisturbed, wire, headers):
 
 # The backend, its batch size, and the submissions that 40 datagrams take without
 # an error. In a batch of 64 Linux stops at the error and says only how many went
-# out. After a whole batch, here of one, the next submission fails with it.
+# out. After a whole batch, here of one, the next submission fails with it. With
+# segmentation a batch goes out whole or not at all.
 _BACKENDS = pytest.mark.parametrize(
     "backend,batch_size,undisturbed",
     [
         pytest.param("portable", 64, 40, id="portable"),
         pytest.param("batched", 64, 1, id="batched"),
+        pytest.param("segmented", 16, 3, id="segmented"),
         pytest.param("batched", 1, 40, id="batched-one-by-one"),
     ],
 )
@@ -309,12 +335,13 @@ def test_errors_during_a_batch_never_split_or_repeat_a_frame(
 import threading
 
 sender = open_sender(40, {backend!r}, {batch_size})
-sender.send(bytes(sender.channel_count))
+sender.send(bytes(3 * sender.pixel_count))
 source_port = receiver.recvfrom(2048)[1][1]
 # From here on Linux answers each datagram with port unreachable. A raw socket
 # still sees them all.
 receiver.close()
 wire = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_UDP)
+wire.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
 stop = threading.Event()
 
 def flood():
@@ -356,7 +383,7 @@ def test_a_batch_that_an_error_stops_goes_on_from_there(
 import itertools, re, signal, time
 
 sender = open_sender(40, "batched")
-sender.send(bytes(sender.channel_count))
+sender.send(bytes(3 * sender.pixel_count))
 source_port = receiver.recvfrom(2048)[1][1]
 arrived()
 # This sees datagrams and errors in the order in which they arrive.
@@ -440,7 +467,7 @@ print(json.dumps({"outcomes": outcomes, "frames": frames}))
     }
 
 
-@pytest.mark.parametrize("backend", ["portable", "batched"])
+@pytest.mark.parametrize("backend", ["portable", "batched", "segmented"])
 def test_a_full_device_queue_still_drops_silently(backend: str) -> None:
     result = run_in_network_namespace(
         _FORGED

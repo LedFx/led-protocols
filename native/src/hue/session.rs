@@ -8,6 +8,24 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
+pub const CLOSE_NOTIFY: u8 = 0;
+
+/// The code of the alert in a datagram, if it isn't encrypted. Those that refuse a session
+/// are not, as there are no keys yet.
+pub fn alert_in_clear(mut datagram: &[u8]) -> Option<u8> {
+    const ALERT: u8 = 21;
+    // The type, the version, the epoch, the number and the length.
+    while let Some((header, rest)) = datagram.split_first_chunk::<13>() {
+        let length = usize::from(u16::from_be_bytes([header[11], header[12]]));
+        let (body, next) = rest.split_at_checked(length)?;
+        if let ([ALERT, _, _, 0, 0, ..], [_level, code]) = (header, body) {
+            return Some(*code);
+        }
+        datagram = next;
+    }
+    None
+}
+
 pub struct Session {
     endpoint: Endpoint,
     handshake: Arc<HandshakeConfig>,
@@ -44,7 +62,11 @@ impl Session {
         let events = self
             .endpoint
             .read(now, self.peer, None, BytesMut::from(bytes.as_slice()))
-            .map_err(|_| HueError::Protocol("DTLS operation failed"))?;
+            // rtc-dtls doesn't say which alert it was.
+            .map_err(|_| match alert_in_clear(&bytes) {
+                Some(alert) if !self.connected => HueError::Alert(alert),
+                _ => HueError::Protocol("DTLS operation failed"),
+            })?;
         // Hue has no receive API: drop established application data after the
         // adapter's bounded drain. Only the authenticated engine event connects.
         for event in events {
@@ -55,7 +77,7 @@ impl Session {
                 // adapter disposes the session and the caller sees it end.
                 EndpointEvent::PeerClosed => {
                     self.connected = false;
-                    return Err(HueError::Protocol("DTLS peer closed the session"));
+                    return Err(HueError::Alert(CLOSE_NOTIFY));
                 }
                 _ => {}
             }
@@ -65,7 +87,7 @@ impl Session {
 
     pub fn write(&mut self, now: Instant, bytes: &[u8]) -> Result<(), HueError> {
         if !self.connected {
-            return Err(HueError::Closed);
+            return Err(HueError::Lost);
         }
         self.endpoint
             .write(now, self.peer, bytes)

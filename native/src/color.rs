@@ -12,6 +12,8 @@ pub enum White {
     Brighter,
     /// The least of red, green and blue, taken out of the three.
     Accurate,
+    /// A frame has it: four channels for each LED.
+    Given,
 }
 
 /// The order of a light's color channels, and its white LEDs.
@@ -26,7 +28,7 @@ impl Color {
         order: [0, 1, 2],
         white: White::None,
     };
-    pub fn new(order: &str, white: &str) -> Result<Self, &'static str> {
+    pub fn new(order: &str, white: Option<&str>) -> Result<Self, &'static str> {
         let order = match order {
             "RGB" => [0, 1, 2],
             "RBG" => [0, 2, 1],
@@ -34,41 +36,64 @@ impl Color {
             "GBR" => [1, 2, 0],
             "BRG" => [2, 0, 1],
             "BGR" => [2, 1, 0],
-            _ => return Err("invalid RGB order"),
+            _ => return Err("invalid color order"),
         };
         let white = match white {
-            "None" => White::None,
-            "Zero" => White::Zero,
-            "Brighter" => White::Brighter,
-            "Accurate" => White::Accurate,
+            None => White::None,
+            Some("zero") => White::Zero,
+            Some("brighter") => White::Brighter,
+            Some("accurate") => White::Accurate,
+            Some("given") => White::Given,
             _ => return Err("invalid white mode"),
         };
         Ok(Self { order, white })
+    }
+    /// How many channels an LED has in a frame.
+    pub fn given_channels(self) -> usize {
+        if self.white == White::Given { 4 } else { 3 }
+    }
+    /// Whether a frame goes out as it is.
+    pub fn keeps_frame(self) -> bool {
+        self.order == Self::RGB.order && matches!(self.white, White::None | White::Given)
     }
     /// How many channels an LED has.
     pub fn channels(self) -> usize {
         if self.white == White::None { 3 } else { 4 }
     }
-    /// How many bytes go out for `count` channels of red, green and blue.
+    /// How many bytes go out for `count` channels of a frame.
     pub fn sent_count(self, count: usize) -> Result<usize, &'static str> {
-        if self == Self::RGB {
+        if self.keeps_frame() {
             return Ok(count);
         }
-        if !count.is_multiple_of(3) {
+        let given = self.given_channels();
+        if !count.is_multiple_of(given) {
             return Err("a color order or white LEDs need three channels for each LED");
         }
-        (count / 3)
+        (count / given)
             .checked_mul(self.channels())
             .ok_or("too many channels")
     }
     /// Levels that are bytes already, in this order and with this white. Panics unless
     /// `output` has the channels of exactly the LEDs in `input`.
     pub fn apply(self, input: &[u8], output: &mut [u8]) {
-        // The kernels below write without looking at the lengths.
-        assert!(input.len().is_multiple_of(3));
-        assert_eq!(input.len() / 3 * self.channels(), output.len());
+        if self.white == White::Given {
+            assert!(input.len().is_multiple_of(4));
+            assert_eq!(input.len(), output.len());
+            return given_u8(input, output, self.order);
+        }
         u8(input, output, self.order, self.white);
     }
+}
+
+/// How many levels the kernels below make of `levels` in red, green and blue. They write so
+/// many without a look at the output, and can't take a white that is given.
+fn made_of(levels: usize, white: White) -> Option<usize> {
+    let width = match white {
+        White::None => 3,
+        White::Zero | White::Brighter | White::Accurate => 4,
+        White::Given => return None,
+    };
+    levels.is_multiple_of(3).then(|| levels / 3 * width)
 }
 
 macro_rules! scalar {
@@ -94,24 +119,28 @@ macro_rules! scalar {
 scalar!(scalar_f32, f32);
 scalar!(scalar_f64, f64);
 
+/// Like `u8`, for levels that are not bytes yet.
 pub(crate) fn f32(input: &[f32], output: &mut [f32], order: [usize; 3], white: White) {
+    assert_eq!(Some(output.len()), made_of(input.len(), white));
     // Native Linux ARM measurements win for white modes. Mac's compiler wins
     // the large cases; retain its block-SIMD route instead of a size heuristic.
     #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
     if white != White::None && std::arch::is_aarch64_feature_detected!("neon") {
-        // SAFETY: ISA guard; validated slices and complete blocks plus scalar tail.
+        // SAFETY: checked feature and lengths; whole blocks, and a scalar tail.
         unsafe {
             return neon_f32(input, output, order, white);
         }
     }
     scalar_f32(input, output, order, white)
 }
+/// Like `u8`, for levels that are not bytes yet.
 pub(crate) fn f64(input: &[f64], output: &mut [f64], order: [usize; 3], white: White) {
+    assert_eq!(Some(output.len()), made_of(input.len(), white));
     #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
     if matches!(white, White::Brighter | White::Accurate)
         && std::arch::is_aarch64_feature_detected!("neon")
     {
-        // SAFETY: ISA guard; validated slices and complete blocks plus scalar tail.
+        // SAFETY: checked feature and lengths; whole blocks, and a scalar tail.
         unsafe {
             return neon_f64(input, output, order, white);
         }
@@ -331,14 +360,24 @@ pub(crate) fn scalar_u8(input: &[u8], output: &mut [u8], order: [usize; 3], whit
         }
     }
 }
-pub(crate) fn u8(input: &[u8], output: &mut [u8], order: [usize; 3], white: White) {
+/// Put the colors of LEDs with four channels in order, and leave their white.
+fn given_u8(input: &[u8], output: &mut [u8], order: [usize; 3]) {
+    let leds = input.as_chunks::<4>().0;
+    for (led, out) in leds.iter().zip(output.as_chunks_mut::<4>().0) {
+        *out = [led[order[0]], led[order[1]], led[order[2]], led[3]];
+    }
+}
+/// Put the colors of LEDs in order, and add their white. Panics unless `output` has the
+/// channels of exactly the LEDs in `input`, and for a white that is given.
+fn u8(input: &[u8], output: &mut [u8], order: [usize; 3], white: White) {
+    assert_eq!(Some(output.len()), made_of(input.len(), white));
     if order == [0, 1, 2] && white == White::None {
         output.copy_from_slice(input);
         return;
     }
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("ssse3") {
-        // SAFETY: runtime ISA guard; validated RGB/output lengths; bounded loads
+        // SAFETY: checked feature and lengths; bounded loads
         // and stores in kernel leave the short tail to the portable path.
         unsafe {
             return ssse3_u8(input, output, order, white);
@@ -346,7 +385,7 @@ pub(crate) fn u8(input: &[u8], output: &mut [u8], order: [usize; 3], white: Whit
     }
     #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
     if white != White::None && std::arch::is_aarch64_feature_detected!("neon") {
-        // SAFETY: ISA guard; validated slices and complete blocks plus scalar tail.
+        // SAFETY: checked feature and lengths; whole blocks, and a scalar tail.
         unsafe {
             return neon_u8(input, output, order, white);
         }
@@ -355,10 +394,40 @@ pub(crate) fn u8(input: &[u8], output: &mut [u8], order: [usize; 3], white: Whit
 }
 
 #[cfg(target_arch = "x86_64")]
+const NONE: u8 = White::None as u8;
+#[cfg(target_arch = "x86_64")]
+const ZERO: u8 = White::Zero as u8;
+#[cfg(target_arch = "x86_64")]
+const BRIGHTER: u8 = White::Brighter as u8;
+#[cfg(target_arch = "x86_64")]
+const ACCURATE: u8 = White::Accurate as u8;
+
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "ssse3")]
 pub(crate) unsafe fn ssse3_u8(input: &[u8], output: &mut [u8], order: [usize; 3], white: White) {
+    // A loop for each, without a look at the white for every block.
+    // SAFETY: the caller's guarantees are those of the loops.
+    unsafe {
+        match white {
+            White::None => ssse3_blocks::<NONE>(input, output, order, white),
+            White::Zero => ssse3_blocks::<ZERO>(input, output, order, white),
+            White::Brighter => ssse3_blocks::<BRIGHTER>(input, output, order, white),
+            White::Accurate => ssse3_blocks::<ACCURATE>(input, output, order, white),
+            White::Given => given_u8(input, output, order),
+        }
+    }
+}
+/// `WHITE` is `white`, for the compiler.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "ssse3")]
+unsafe fn ssse3_blocks<const WHITE: u8>(
+    input: &[u8],
+    output: &mut [u8],
+    order: [usize; 3],
+    white: White,
+) {
     use std::arch::x86_64::*;
-    let width = if white == White::None { 3 } else { 4 };
+    let width = if WHITE == NONE { 3 } else { 4 };
     let pixels = input.len() / 3;
     // Each 16-byte load covers 12 consumed bytes and four safe lookahead bytes.
     // RGB-only stores similarly overlap four bytes overwritten by the next block/tail.
@@ -371,40 +440,25 @@ pub(crate) unsafe fn ssse3_u8(input: &[u8], output: &mut [u8], order: [usize; 3]
             }
         }
         let shuffle = _mm_loadu_si128(indices.as_ptr().cast());
-        let expand_min = _mm_setr_epi8(0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8, 12, 12, 12, 12);
-        let keep_rgb = _mm_set1_epi32(0x00ffffff);
+        let to_colors = _mm_setr_epi8(0, 0, 0, -1, 4, 4, 4, -1, 8, 8, 8, -1, 12, 12, 12, -1);
         let compact = _mm_setr_epi8(0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, -1, -1, -1, -1);
         for block in 0..blocks {
             let rgb = _mm_shuffle_epi8(
                 _mm_loadu_si128(input.as_ptr().add(block * 12).cast()),
                 shuffle,
             );
-            let w = _mm_shuffle_epi8(
-                _mm_min_epu8(
-                    _mm_min_epu8(rgb, _mm_srli_epi32::<8>(rgb)),
-                    _mm_srli_epi32::<16>(rgb),
-                ),
-                expand_min,
+            // The lowest of the three, in the first byte of its LED.
+            let lowest = _mm_min_epu8(
+                _mm_min_epu8(rgb, _mm_srli_epi32::<8>(rgb)),
+                _mm_srli_epi32::<16>(rgb),
             );
-            let v = if white == White::Accurate {
-                _mm_sub_epi8(rgb, w)
-            } else {
-                rgb
-            };
-            let v = if width == 3 {
-                _mm_shuffle_epi8(v, compact)
-            } else {
-                _mm_or_si128(
-                    _mm_and_si128(keep_rgb, v),
-                    _mm_andnot_si128(
-                        keep_rgb,
-                        if white == White::Zero {
-                            _mm_setzero_si128()
-                        } else {
-                            w
-                        },
-                    ),
-                )
+            let own = _mm_slli_epi32::<24>(lowest);
+            let v = match WHITE {
+                NONE => _mm_shuffle_epi8(rgb, compact),
+                // The shuffle left a zero after the colors.
+                ZERO => rgb,
+                BRIGHTER => _mm_or_si128(rgb, own),
+                _ => _mm_or_si128(_mm_sub_epi8(rgb, _mm_shuffle_epi8(lowest, to_colors)), own),
             };
             _mm_storeu_si128(output.as_mut_ptr().add(block * 4 * width).cast(), v);
         }
@@ -508,12 +562,38 @@ mod tests {
     }
     #[test]
     fn apply_refuses_an_output_of_another_size() {
-        let color = Color::new("GRB", "Accurate").unwrap();
+        let color = Color::new("GRB", Some("accurate")).unwrap();
         for (input, output) in [(30, 39), (30, 41), (30, 0), (31, 40), (0, 4)] {
             let apply = || color.apply(&vec![1; input], &mut vec![0; output]);
             assert!(std::panic::catch_unwind(apply).is_err());
         }
         color.apply(&[1; 30], &mut [0; 40]);
+    }
+    /// The kernels for ARM rely on it, so each computer has to find it out.
+    #[test]
+    fn every_way_to_a_kernel_refuses_what_it_could_not_take() {
+        fn refuses<L: Copy + Default>(transform: fn(&[L], &mut [L], [usize; 3], White)) {
+            let refused = |input, output, white| {
+                let (input, mut output) = (vec![L::default(); input], vec![L::default(); output]);
+                let call = std::panic::AssertUnwindSafe(|| {
+                    transform(&input, &mut output, [1, 0, 2], white);
+                });
+                std::panic::catch_unwind(call).is_err()
+            };
+            for white in [White::None, White::Zero, White::Brighter, White::Accurate] {
+                let sent = if white == White::None { 300 } else { 400 };
+                assert!(!refused(300, sent, white), "{white:?}");
+                for (input, output) in [(300, sent - 1), (300, sent + 1), (300, 0), (301, sent)] {
+                    assert!(refused(input, output, white), "{white:?} {input} {output}");
+                }
+            }
+            // Four levels for each LED, which the kernels would take for three.
+            assert!(refused(400, 400, White::Given));
+            assert!(refused(300, 400, White::Given));
+        }
+        refuses(super::u8);
+        refuses(super::f32);
+        refuses(super::f64);
     }
     #[test]
     fn all_orders_modes_offsets_and_tails() {

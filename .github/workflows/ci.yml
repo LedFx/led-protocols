@@ -118,7 +118,7 @@ jobs:
              [[ "$(jq -s length <<< "$files")" == "$CHANGED_FILES" ]]; then
             # previous_filename: a rename out of a path still changes that path
             names=$(jq -r '.filename, (.previous_filename // empty)' <<< "$files")
-            cannot='^([^/]+\.md|LICENSE\.txt|\.gitignore|\.release-please-manifest\.json|release-please-config\.json|renovate\.json|hk\.pkl|docs/.*|validation/.*|mise\.toml|mise\.lock|src/.*\.pyi?|tests/.*|ci/.*|scripts/benchmark/.*|\.github/(actionlint\.yml|zizmor\.yml|scripts/.*|workflows/(ci|pr-title|release-please|runner-retry|simd-benchmark)\.yml))$'
+            cannot='^([^/]+\.md|LICENSE-(MIT|APACHE)|\.gitignore|\.release-please-manifest\.json|release-please-config\.json|renovate\.json|hk\.pkl|docs/.*|validation/.*|mise\.toml|mise\.lock|src/.*\.pyi?|tests/.*|ci/.*|scripts/benchmark/.*|\.github/(actionlint\.yml|zizmor\.yml|scripts/.*|workflows/(ci|pr-title|release-please|runner-retry|simd-benchmark)\.yml))$'
             # The audit of the built wheels has a macOS part: it is packaging.
             if ! grep -qvE "$cannot" <<< "$names" &&
                ! grep -qx 'ci/audit_native_wheels\.py' <<< "$names"; then
@@ -204,6 +204,8 @@ jobs:
           rustup toolchain install "$CHANNEL" --profile minimal --component clippy --component rustfmt
           echo "RUSTUP_TOOLCHAIN=$CHANNEL" >> "$GITHUB_ENV"
           uv python install 3.12
+      - name: Check that LICENSE-THIRD-PARTY.txt is current
+        run: uv run --no-project --python 3.12 python ci/third_party_licenses.py --check
       - name: Check formatting, lints and native contracts
         working-directory: native
         run: |
@@ -425,7 +427,7 @@ jobs:
           fi
           "$venv/bin/python" -I "$GITHUB_WORKSPACE/ci/native_wheel_smoke.py"
           "$venv/bin/python" -I "$GITHUB_WORKSPACE/ci/hue_wheel_smoke.py"
-          "$venv/bin/python" -I -m pytest --noconftest "$GITHUB_WORKSPACE/tests" -m "not native_probe" -q -rs
+          "$venv/bin/python" -I -m pytest "$GITHUB_WORKSPACE/tests" -m "not native_probe" -q -rs
           if [[ "$python" == *t ]]; then
             PYTHON_GIL=0 "$venv/bin/python" -I -X gil=0 "$GITHUB_WORKSPACE/ci/native_wheel_smoke.py"
             PYTHON_GIL=0 "$venv/bin/python" -I -X gil=0 "$GITHUB_WORKSPACE/ci/hue_wheel_smoke.py"
@@ -472,7 +474,7 @@ jobs:
           if ($version.EndsWith('t')) { $env:LEDFX_REQUIRE_FREE_THREADING = '1' }
           Invoke-Checked $python -I $smoke
           Invoke-Checked $python -I $hueSmoke
-          Invoke-Checked $python -I -m pytest --noconftest $tests -m 'not native_probe' -q -rs
+          Invoke-Checked $python -I -m pytest $tests -m 'not native_probe' -q -rs
           if ($version.EndsWith('t')) {
             $env:PYTHON_GIL = '0'
             Invoke-Checked $python -I -X gil=0 $smoke
@@ -634,7 +636,7 @@ jobs:
           cd "$RUNNER_TEMP"
           source-venv/bin/python -I source-tests/ci/native_wheel_smoke.py
           source-venv/bin/python -I source-tests/ci/hue_wheel_smoke.py
-          source-venv/bin/python -I -m pytest --noconftest source-tests/tests -m "not native_probe" -q -rs
+          source-venv/bin/python -I -m pytest source-tests/tests -m "not native_probe" -q -rs
 
   # The one check branch protection requires. Every gating job belongs in
   # needs and, unless it always runs, has a plan output of its own name; this

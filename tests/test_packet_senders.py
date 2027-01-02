@@ -8,42 +8,26 @@ from typing import TypeAlias
 
 import numpy as np
 import pytest
-from busy_engine import assert_waits_without_the_gil
+from colors import captured
 
 from led_protocols import DDPSender, OPCSender
+from led_protocols._sender import Wire
 
 Sender: TypeAlias = DDPSender | OPCSender
 
 
-def numeric_oracle(frame: np.ndarray, opc: bool = False) -> bytes:
+def numeric_oracle(frame: np.ndarray) -> bytes:
     """Integer math from original scalar precision, never float->uint8 casts."""
-    output = bytearray()
-    for value in frame.flat:
-        integer = int(value)
-        if opc:
-            output.append(min(255, max(0, integer)))
-        elif frame.dtype.kind == "f" and not (-2147483648 <= value < 2147483648):
-            output.append(0)
-        else:
-            output.append(integer % 256)
-    return bytes(output)
+    return bytes(min(255, max(0, int(value))) for value in frame.flat)
 
 
-def capture(
-    cls: type[Sender], count: int, *, destination_id: int = 1, channel: int = 0
-) -> Sender:
-    return cls._test_sender(
-        count,
-        destination="127.0.0.1",
-        mode="capture",
-        destination_id=destination_id,
-        channel=channel,
-    )
+def capture(cls: type[Sender], pixels: int) -> Sender:
+    return captured(lambda: cls("127.0.0.1", pixels))
 
 
 @pytest.mark.parametrize("pixels", [1, 479, 480, 481, 960, 961, 50000])
 def test_ddp_wire(pixels: int) -> None:
-    sender = capture(DDPSender, pixels * 3, destination_id=249)
+    sender = captured(lambda: DDPSender("127.0.0.1", pixels, destination_id=249))
     frame = (np.arange(pixels * 3) % 256).astype(np.uint8)
     sender.send(frame)
     packets = [p for p, _ in sender._engine.captures()]
@@ -67,7 +51,7 @@ def test_ddp_wire(pixels: int) -> None:
 
 
 def test_ddp_sequence_wrap() -> None:
-    sender = capture(DDPSender, 3)
+    sender = capture(DDPSender, 1)
     for _ in range(32):
         sender.send(bytes(3))
     assert [p[1] for p, _ in sender._engine.captures()] == [
@@ -77,7 +61,7 @@ def test_ddp_sequence_wrap() -> None:
 
 @pytest.mark.parametrize("pixels", [1, 480, 1000, 21834])
 def test_opc_wire(pixels: int) -> None:
-    sender = capture(OPCSender, pixels, channel=247)
+    sender = captured(lambda: OPCSender("127.0.0.1", pixels, channel=247))
     frame = (np.arange(pixels * 3) % 256).astype(np.uint8).reshape(pixels, 3)
     sender.send(frame)
     assert (
@@ -90,7 +74,7 @@ def test_opc_wire(pixels: int) -> None:
 @pytest.mark.parametrize(
     "dtype", ["float32", "float64", ">f8", "int16", "uint64", "uint8"]
 )
-def test_numeric_policy_strides_and_alias(cls: type[Sender], dtype: str) -> None:
+def test_levels_strides_and_alias(cls: type[Sender], dtype: str) -> None:
     if dtype == "uint64":
         frame = np.array([[2**64 - 257, 2**64 - 1, 256], [255, 511, 100]], dtype=dtype)
     elif dtype == "uint8":
@@ -101,8 +85,8 @@ def test_numeric_policy_strides_and_alias(cls: type[Sender], dtype: str) -> None
         ).astype(dtype)
     frame = np.repeat(frame, 2, axis=0)[::2, ::-1]
     original = frame.copy()
-    sender = capture(cls, 6 if cls is DDPSender else 2)
-    expected = numeric_oracle(frame, opc=cls is OPCSender)
+    sender = capture(cls, 2)
+    expected = numeric_oracle(frame)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         sender.send(frame)
@@ -114,10 +98,9 @@ def test_numeric_policy_strides_and_alias(cls: type[Sender], dtype: str) -> None
 
 
 @pytest.mark.parametrize("cls", [DDPSender, OPCSender])
-@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
 @pytest.mark.parametrize("dtype", ["float64", "float16", ">f8", "longdouble"])
-def test_late_invalid_atomicity(cls: type[Sender], value: float, dtype: str) -> None:
-    sender = capture(cls, 3000 if cls is DDPSender else 1000)
+def test_late_invalid_atomicity(cls: type[Sender], dtype: str) -> None:
+    sender = capture(cls, 1000)
     frame = np.zeros((1000, 3), dtype=dtype)
     sender.send(frame)
     before = (
@@ -125,8 +108,8 @@ def test_late_invalid_atomicity(cls: type[Sender], value: float, dtype: str) -> 
         sender._engine.counters(),
         sender._engine.committed_copy(),
     )
-    frame[-1, -1] = value
-    with pytest.raises((ValueError, OverflowError)):
+    frame[-1, -1] = float("nan")
+    with pytest.raises(ValueError):
         sender.send(frame)
     assert (
         sender._engine.captures(),
@@ -139,24 +122,17 @@ def test_late_invalid_atomicity(cls: type[Sender], value: float, dtype: str) -> 
         assert sender._engine.captures()[-1][0][1] == 3
 
 
-@pytest.mark.parametrize("cls,count", [(DDPSender, 6), (OPCSender, 2)])
-@pytest.mark.parametrize("destination", ["127.0.0.1", IPv4Address("127.0.0.1")])
-def test_bytes_close_and_loopback(
-    cls: type[Sender], count: int, destination: str | IPv4Address
-) -> None:
+@pytest.mark.parametrize("cls", [DDPSender, OPCSender])
+@pytest.mark.parametrize("host", ["127.0.0.1", IPv4Address("127.0.0.1")])
+def test_bytes_and_loopback(cls: type[Sender], host: str | IPv4Address) -> None:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
         receiver.bind(("127.0.0.1", 0))
         receiver.settimeout(1)
         port = int(receiver.getsockname()[1])
-        sender = cls(count, destination=destination, port=port)
-        sender.send(b"abcdef")
-        packet, address = receiver.recvfrom(65535)
-        assert packet.endswith(b"abcdef") and address[1] != receiver.getsockname()[1]
-        sender.close()
-        sender.close()
-        assert sender.closed
-        with pytest.raises(RuntimeError):
+        with cls(host, 2, port=port) as sender:
             sender.send(b"abcdef")
+        packet, address = receiver.recvfrom(65535)
+        assert packet.endswith(b"abcdef") and address[1] != port
 
 
 def test_opc_limits_and_shape() -> None:
@@ -170,20 +146,6 @@ def test_opc_limits_and_shape() -> None:
 
 
 @pytest.mark.parametrize("cls", [DDPSender, OPCSender])
-@pytest.mark.parametrize("operation", ["send", "close"])
-def test_contended_calls_release_gil(cls: type[Sender], operation: str) -> None:
-    sender = capture(cls, 3 if cls is DDPSender else 1)
-    try:
-        assert_waits_without_the_gil(
-            sender._engine._test_hold_lock,
-            lambda: sender.send(bytes(3)) if operation == "send" else sender.close(),
-        )
-        assert sender.closed == (operation == "close")
-    finally:
-        sender.close()
-
-
-@pytest.mark.parametrize("cls", [DDPSender, OPCSender])
 @pytest.mark.parametrize("dtype", ["float32", "float64", "longdouble"])
 def test_finite_boundaries(cls: type[Sender], dtype: str) -> None:
     frame = np.array(
@@ -194,8 +156,8 @@ def test_finite_boundaries(cls: type[Sender], dtype: str) -> None:
         ],
         dtype=dtype,
     )
-    sender = capture(cls, 9 if cls is DDPSender else 3)
-    expected = numeric_oracle(frame, opc=cls is OPCSender)
+    sender = capture(cls, 3)
+    expected = numeric_oracle(frame)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         sender.send(frame)
@@ -205,7 +167,7 @@ def test_finite_boundaries(cls: type[Sender], dtype: str) -> None:
 @pytest.mark.parametrize("cls", [DDPSender, OPCSender])
 def test_dtype_comparison_alias_uses_original_precision(cls: type[Sender]) -> None:
     frame = np.array([[1, 2, 3]], dtype=np.longdouble)
-    sender = capture(cls, 3 if cls is DDPSender else 1)
+    sender = capture(cls, 1)
     sender.send(frame)
     assert sender._engine.captures()[0][0].endswith(b"\x01\x02\x03")
     frame[0, -1] = np.longdouble("nan")
@@ -225,8 +187,10 @@ def test_native_exporter_reentrancy(cls: type[Sender], callback: str) -> None:
     script = """
 import sys
 from led_protocols import DDPSender, OPCSender
+from led_protocols._sender import Wire, _on_wire
 cls = DDPSender if sys.argv[1] == 'ddp' else OPCSender
-sender = cls._test_sender(3 if cls is DDPSender else 1, destination='127.0.0.1', mode='capture')
+with _on_wire(Wire(mode='capture')):
+    sender = cls('127.0.0.1', 1)
 events = []
 class Exporter:
     def __buffer__(self, flags):
@@ -264,16 +228,13 @@ def test_routed_loopback_preserves_packet_boundaries(
         receiver.bind(("127.0.0.1", 0))
         receiver.settimeout(1)
         port = int(receiver.getsockname()[1])
-        sender = cls._test_sender(
-            1443 if cls is DDPSender else 480,
-            destination=IPv4Address("192.0.2.1") if typed else "192.0.2.1",
-            mode="socket",
-            backend=backend,
-            override_destination=(
-                (IPv4Address("127.0.0.1"), port) if typed else f"127.0.0.1:{port}"
-            ),
+        host = IPv4Address("192.0.2.1") if typed else "192.0.2.1"
+        here = (IPv4Address("127.0.0.1"), port) if typed else f"127.0.0.1:{port}"
+        sender = captured(
+            lambda: cls(host, 481 if cls is DDPSender else 480),
+            Wire(backend=backend, receiver=here),
         )
-        sender.send(bytes([42]) * sender.channel_count)
+        sender.send(bytes([42]) * 3 * sender.pixel_count)
         packets = [
             receiver.recvfrom(65535)[0] for _ in range(2 if cls is DDPSender else 1)
         ]
@@ -288,7 +249,7 @@ def test_routed_loopback_preserves_packet_boundaries(
 
 @pytest.mark.parametrize("cls", [DDPSender, OPCSender])
 def test_byte_views_and_rejection(cls: type[Sender]) -> None:
-    sender = capture(cls, 3 if cls is DDPSender else 1)
+    sender = capture(cls, 1)
     for frame in (bytearray([1, 2, 3]), memoryview(bytes([1, 2, 3]))):
         sender.send(frame)
     before = sender._engine.counters()
@@ -299,98 +260,18 @@ def test_byte_views_and_rejection(cls: type[Sender]) -> None:
     assert sender._engine.counters() == before
 
 
-@pytest.mark.parametrize("cls", [DDPSender, OPCSender])
-@pytest.mark.parametrize("count", [0, -1, True])
-def test_invalid_configuration(cls: type[Sender], count: int) -> None:
-    with pytest.raises((TypeError, ValueError)):
-        capture(cls, count)
-    with pytest.raises(ValueError):
-        cls._test_sender(
-            3 if cls is DDPSender else 1,
-            destination="127.0.0.1",
-            mode="capture",
-            port=0,
-        )
-
-
-def test_protocol_numeric_policies_are_distinct() -> None:
-    from led_protocols import E131Sender
-    from led_protocols.e131 import ChannelLayout, E131Destinations
-
-    frame = np.array([[-1.0, 256.0, 300.0]])
-    ddp = capture(DDPSender, 3)
-    opc = capture(OPCSender, 1)
-    strict = E131Sender._test_sender(
-        ChannelLayout(3),
-        E131Destinations.unicast("127.0.0.1"),
-        source_name="policy",
-        mode="capture",
-    )
-    ddp.send(frame)
-    opc.send(frame)
-    assert ddp._engine.captures()[0][0][-3:] == bytes([255, 0, 44])
-    assert opc._engine.captures()[0][0][-3:] == bytes([0, 255, 255])
-    with pytest.raises(ValueError):
-        strict.send(frame)
-    assert strict._engine.counters() == (0, 0, 0)
-    strict.close(False)
-
-
-@pytest.mark.parametrize("dtype", ["float32", "float64", "longdouble", ">f8"])
-@pytest.mark.parametrize(
-    "first,second,error",
-    [
-        (float("nan"), float("inf"), ValueError),
-        (float("inf"), float("nan"), OverflowError),
-    ],
-)
-def test_opc_preserves_first_invalid_exception(
-    dtype: str, first: float, second: float, error: type[Exception]
-) -> None:
-    sender = capture(OPCSender, 1)
-    sender.send(bytes(3))
-    before = (
-        sender._engine.captures(),
-        sender._engine.counters(),
-        sender._engine.committed_copy(),
-    )
-    frame = np.array([[first, second, 0.0]], dtype=dtype)
-    with pytest.raises(error):
-        sender.send(frame)
-    assert (
-        sender._engine.captures(),
-        sender._engine.counters(),
-        sender._engine.committed_copy(),
-    ) == before
-
-
-@pytest.mark.parametrize("dtype", ["float32", "float64", ">f4", ">f8", "longdouble"])
-def test_ddp_float_cutoffs_preserve_original_precision(dtype: str) -> None:
-    kind = np.dtype(dtype).type
-    lower, upper = kind(-2147483648), kind(2147483648)
-    values = [
-        kind(-1025.99),
-        kind(-1.99),
-        kind(-0.99),
-        kind(255.99),
-        kind(256.01),
-        np.nextafter(lower, kind("-inf")),
-        lower,
-        np.nextafter(lower, kind("inf")),
-        np.nextafter(upper, kind("-inf")),
-        upper,
-        np.nextafter(upper, kind("inf")),
-        kind(np.finfo(kind).max),
-    ]
-    frame = np.repeat(np.array(values, dtype=dtype), 2)[::2]
-    sender = capture(DDPSender, frame.size)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        sender.send(frame)
-    assert sender._engine.captures()[0][0][10:] == numeric_oracle(frame)
-    # The last representable value below 2**31 must not round up through f64.
-    if np.finfo(kind).nmant > np.finfo(np.float64).nmant:
-        assert sender._engine.captures()[0][0][10 + 8] == 255
+def test_settings_outside_their_range() -> None:
+    for destination_id in (0, 256):
+        with pytest.raises(ValueError, match="destination_id must be between 1 and"):
+            DDPSender("127.0.0.1", 1, destination_id=destination_id)
+    for channel in (-1, 256):
+        with pytest.raises(ValueError, match="channel must be between 0 and 255"):
+            OPCSender("127.0.0.1", 1, channel=channel)
+    # The offset of a packet has 32 bits.
+    with pytest.raises(ValueError, match="between 1 and 1431655765$"):
+        DDPSender("127.0.0.1", 2**32 // 3 + 1)
+    with pytest.raises(ValueError, match="between 1 and 1073741823$"):
+        DDPSender("127.0.0.1", 2**30, white_mode="zero")
 
 
 @pytest.mark.parametrize(
@@ -398,7 +279,7 @@ def test_ddp_float_cutoffs_preserve_original_precision(dtype: str) -> None:
 )
 def test_ddp_normal_channel_numpy_parity(dtype: str) -> None:
     frame = np.array([0, 0.99, 1.01, 100.75, 254.99, 255], dtype=dtype)
-    sender = capture(DDPSender, frame.size)
+    sender = capture(DDPSender, 2)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         sender.send(frame)

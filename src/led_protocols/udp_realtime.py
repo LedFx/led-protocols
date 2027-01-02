@@ -1,10 +1,19 @@
-"""WLED realtime sender with original-value traffic suppression."""
+"""WLED's realtime UDP packets, and HyperHDR's raw RGB."""
 
-from ipaddress import IPv4Address, IPv6Address
-from typing import Self
+from typing import Literal
 
-from led_protocols._destination import SocketDestination
-from led_protocols._sender import _StatefulSender
+from led_protocols._sender import (
+    ColorOrder,
+    Host,
+    WhiteMode,
+    _light_colors,
+    _StatefulSender,
+)
+from led_protocols._validation import _choice, _integer
+
+PacketType = Literal[
+    "DRGB", "WARLS", "DRGBW", "DNRGB", "adaptive_smallest", "RGB (HyperHDR)"
+]
 
 # HyperHDR gives the LEDs back after this many seconds without a packet, whatever the
 # timeout, which its packets have no room for.
@@ -12,128 +21,63 @@ _HYPERHDR_WAITS = 3
 
 
 class UDPRealtimeSender(_StatefulSender):
-    """WLED realtime with exact original deltas and whole-frame refresh.
+    """WLED's realtime UDP packets, or raw RGB as HyperHDR takes it.
 
-    now uses a monotonic clock. Floating encoding follows the deterministic DDP
-    wrap policy, independently of original-value comparisons. No input aliases
-    survive send; callers must not mutate input during send.
+    packet_type: "DNRGB" has room for every number of LEDs. The others have a limit, and
+    above it the sender uses DRGB or DNRGB. Only "RGB (HyperHDR)" raises ValueError for
+    more than its 500 LEDs, as HyperHDR drops every longer packet.
+
+    timeout: seconds without a packet after which WLED goes back to its own effect.
+
+    skip_unchanged: leave out a frame that is equal to the last one, until
+    keepalive_interval is over. Without it every frame is sent. In WARLS and
+    adaptive_smallest an unchanged one then has no LEDs, and only keeps the light in
+    realtime mode.
 
     keepalive_interval: seconds after which an unchanged frame is sent again. None, the
-    default, is half the timeout, and 1.5 at most for RGB (HyperHDR). In WARLS and
+    default, is half the timeout, and 1.5 at most for "RGB (HyperHDR)". In WARLS and
     adaptive_smallest a frame has only its changed LEDs, but once per interval it has
     every LED, so that a light that lost a packet or restarted catches up, also while
     the picture changes.
 
-    minimise_traffic: leave out an unchanged frame until then. Otherwise every frame is
-    sent. In WARLS and adaptive_smallest an unchanged one without every LED then has
-    none, and only keeps the light in realtime mode.
-
-    rgb_order and white_mode are those of ArtNetSender. Only DRGBW packets have room
-    for white, for 364 LEDs at most. Any other packets, also those that DRGBW falls
-    back to for more LEDs, carry the whole color in red, green and blue.
-
-    RGB (HyperHDR) takes at most 500 LEDs and raises ValueError for more, as HyperHDR
-    drops every longer packet.
+    color_order and white_mode are those of DDPSender. Only DRGBW packets have room for
+    white, for 364 LEDs at most. Any other packets, also those that DRGBW falls back to
+    for more LEDs, carry the whole color in red, green and blue, and "given" raises
+    ValueError for them.
     """
 
     _protocol = "realtime"
 
     def __init__(
         self,
-        *,
-        destination: str | IPv4Address | IPv6Address,
+        host: Host,
         pixel_count: int,
-        packet_type: str,
-        timeout: int,
-        minimise_traffic: bool,
-        port: int = 21324,
-        keepalive_interval: float | None = None,
-        rgb_order: str = "RGB",
-        white_mode: str = "None",
-    ) -> None:
-        self._setup(
-            destination=destination,
-            pixel_count=pixel_count,
-            packet_type=packet_type,
-            timeout=timeout,
-            minimise_traffic=minimise_traffic,
-            port=port,
-            keepalive_interval=keepalive_interval,
-            rgb_order=rgb_order,
-            white_mode=white_mode,
-        )
-
-    def _setup(
-        self,
         *,
-        destination: str | IPv4Address | IPv6Address,
-        pixel_count: int,
-        packet_type: str,
-        timeout: int,
-        minimise_traffic: bool,
         port: int = 21324,
+        packet_type: PacketType = "DNRGB",
+        timeout: int = 2,
+        skip_unchanged: bool = True,
         keepalive_interval: float | None = None,
-        rgb_order: str = "RGB",
-        white_mode: str = "None",
-        mode: str = "socket",
-        backend: str = "batched",
-        batch_size: int = 64,
-        override_destination: SocketDestination | None = None,
+        color_order: ColorOrder = "RGB",
+        white_mode: WhiteMode | None = None,
     ) -> None:
+        _integer(pixel_count, "pixel_count", 1, 65536)
+        _choice(packet_type, "packet_type", PacketType)
+        _integer(timeout, "timeout", 1, 255)
+        _light_colors(color_order, white_mode)
         if keepalive_interval is None:
             hyperhdr = packet_type == "RGB (HyperHDR)"
             keepalive_interval = (
                 min(timeout, _HYPERHDR_WAITS) if hyperhdr else timeout
             ) / 2
-        self._initialize_stateful(
-            destination=destination,
-            port=port,
-            pixel_count=pixel_count,
-            mode_name=packet_type,
-            paths=[],
+        self._open(
+            host,
+            pixel_count,
+            port,
+            packet_type,
+            keepalive_interval,
             timeout=timeout,
-            minimise=minimise_traffic,
-            interval=keepalive_interval,
-            mode=mode,
-            backend=backend,
-            batch_size=batch_size,
-            override_destination=override_destination,
-            rgb_order=rgb_order,
+            skip_unchanged=skip_unchanged,
+            color_order=color_order,
             white_mode=white_mode,
         )
-
-    @classmethod
-    def _test_sender(
-        cls,
-        *,
-        destination: str | IPv4Address | IPv6Address,
-        pixel_count: int,
-        packet_type: str,
-        timeout: int,
-        minimise_traffic: bool,
-        port: int = 21324,
-        keepalive_interval: float | None = None,
-        rgb_order: str = "RGB",
-        white_mode: str = "None",
-        mode: str,
-        backend: str = "batched",
-        batch_size: int = 64,
-        override_destination: SocketDestination | None = None,
-    ) -> Self:
-        sender = cls.__new__(cls)
-        sender._setup(
-            destination=destination,
-            pixel_count=pixel_count,
-            packet_type=packet_type,
-            timeout=timeout,
-            minimise_traffic=minimise_traffic,
-            port=port,
-            keepalive_interval=keepalive_interval,
-            rgb_order=rgb_order,
-            white_mode=white_mode,
-            mode=mode,
-            backend=backend,
-            batch_size=batch_size,
-            override_destination=override_destination,
-        )
-        return sender

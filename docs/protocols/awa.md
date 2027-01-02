@@ -16,23 +16,22 @@ doesn't take plain Adalight.
 from led_protocols.encoders import encode_awa
 
 frame = bytes([255, 0, 0, 0, 128, 255])  # two LEDs
-packet = encode_awa(frame, "RGB")
+packet = encode_awa(frame)
 assert packet[:3] == b"Awa"
 ```
 
-`encode_awa(frame, color_order, white_mode="None", calibration=None)` returns the frame as
+`encode_awa(frame, color_order="RGB", white_mode=None, calibration=None)` returns the frame as
 `bytes`. Your program opens the port and writes them. [HyperHDR opens it like this](#opening-the-port).
 
 - A frame has 1 to 4,096 LEDs, and more raise `ValueError`. All three boards drop a longer
   frame without a word, so their LEDs would just stay as they are.
-- Levels outside 0 to 255 [wrap](../frames.md#what-becomes-of-a-level), as with
-  [Adalight](adalight.md).
+- Levels outside 0 to 255 [are clamped](../frames.md#what-becomes-of-a-level).
 - Write each frame to its end. After half a frame, the board takes the next one for the
   rest of it, and both are lost.
 
 ## Which color order
 
-Choose `"RGB"` first. The firmware already turns the colors to the usual order of the
+Begin with `"RGB"`, the default. The firmware already turns the colors to the usual order of the
 strip it is for. If the colors are wrong, the LEDs of your strip take them in another
 order. Look up that order on the left, and your firmware at the top:
 
@@ -60,7 +59,7 @@ from led_protocols.encoders import AwaCalibration, encode_awa
 
 frame = bytes([255, 255, 255, 0, 128, 255])  # two LEDs
 neutral = AwaCalibration(gain=255, red=176, green=176, blue=112)
-packet = encode_awa(frame, "RGB", calibration=neutral)
+packet = encode_awa(frame, calibration=neutral)
 assert packet[:3] == b"AwA"
 ```
 
@@ -70,12 +69,12 @@ with every frame, as HyperHDR does. The firmware starts with 255, 160, 160, 160 
 white and 255, 176, 176, 112 for neutral white. On the Pico the neutral one starts with the
 numbers for cold white too: send the calibration above.
 
-**You send it** with [`white_mode`](../colors.md) `"Zero"`, `"Brighter"` or `"Accurate"`. This
-needs firmware 11 (March 2026) or later: an older one drops the frame. The board doesn't
+**You send it** with [`white_mode`](../colors.md) `"zero"`, `"brighter"` or `"accurate"`, or with
+`"given"` and a fourth value for each LED in the frame. This needs firmware 11 (March 2026) or later: an older one drops the frame. The board doesn't
 calibrate then, so you can't give both.
 
 Firmware for WS281x and WS2801 refuses a frame with a white mode. Firmware for APA102 takes
-the fourth level as the brightness, so with `"Zero"` its strip stays dark. Leave
+the fourth level as the brightness, so with `"zero"` its strip stays dark. Leave
 `white_mode` out for all of these.
 
 ## The bytes
@@ -103,7 +102,7 @@ The ESP8266 checks only the first two. Modulo 255 a level of 0 is the same as 25
 shows a frame in which one became the other. The ESP32 and the Pico miss that only in
 places 0 and 255 of every 256 bytes.
 
-Sources: HyperHDR's [header](https://github.com/awawa-dev/HyperHDR/blob/56912d746cebd3c7fa78186991574758554cce7c/sources/led-drivers/serial/DriverSerialAdalight.cpp#L87-L125),
+In the code: HyperHDR's [header](https://github.com/awawa-dev/HyperHDR/blob/56912d746cebd3c7fa78186991574758554cce7c/sources/led-drivers/serial/DriverSerialAdalight.cpp#L87-L125),
 [frame](https://github.com/awawa-dev/HyperHDR/blob/56912d746cebd3c7fa78186991574758554cce7c/sources/led-drivers/serial/DriverSerialAdalight.cpp#L170-L228) and
 [four channels](https://github.com/awawa-dev/HyperHDR/blob/56912d746cebd3c7fa78186991574758554cce7c/sources/led-drivers/serial/DriverSerialAdalight.cpp#L127-L168), and the
 firmware's [reader](https://github.com/awawa-dev/HyperSerialESP32/blob/4e851a8e07e0c3639ade12d8c2b0ad3020e1fe47/include/main.h#L83-L336).
@@ -169,3 +168,15 @@ frames it got and showed in the last second. HyperHDR waits up to 600 ms for the
 
 If a write takes longer than a second, HyperHDR counts it, and after more than five it closes
 the port ([source](https://github.com/awawa-dev/HyperHDR/blob/56912d746cebd3c7fa78186991574758554cce7c/sources/led-drivers/serial/ProviderSerial.cpp#L269-L324)).
+
+## Sources
+
+We know AWA from the code of its makers:
+
+- HyperHDR, at [56912d7](https://github.com/awawa-dev/HyperHDR/tree/56912d746cebd3c7fa78186991574758554cce7c):
+  the packet, and how to open the port.
+- HyperSerial for the [ESP32](https://github.com/awawa-dev/HyperSerialESP32/tree/4e851a8e07e0c3639ade12d8c2b0ad3020e1fe47),
+  the [ESP8266](https://github.com/awawa-dev/HyperSerialEsp8266/tree/9a3cec79856a396f1900a941349f249a00db238f) and the
+  [Pico](https://github.com/awawa-dev/HyperSerialPico/tree/d71669a58c77cd2efa21fe110ff9491667e7d28c): what a
+  board takes, white, its speed, and the order of the colors. The tests run
+  [the firmware](../../tests/reference/hyperserial/SOURCE.md).

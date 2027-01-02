@@ -6,11 +6,12 @@ connected socket, and a new sequence number where the protocol asks for one.
 
 import socket
 import struct
+import time
 from typing import override
 
 import numpy as np
 
-from benchmark.cases import LEDS_PER_UNIVERSE, PROTOCOLS, Case
+from benchmark.cases import LEDS_PER_UNIVERSE, PROTOCOLS, SLOWER, Case
 from benchmark.pictures import Given
 from benchmark.sender import Nowhere, Sender
 
@@ -61,6 +62,18 @@ class PlainDdp(Plain):
         for header, part in self._parts:
             self._sequence = header[1] = self._sequence % 15 + 1
             self._socket.send(header + data[part])
+
+
+class Slowed(PlainDdp):
+    """It wastes SLOWER seconds in each call. If the results don't show just that, they are
+    worth nothing."""
+
+    @override
+    def send(self, frame: Given) -> None:
+        end = time.perf_counter() + SLOWER
+        while time.perf_counter() < end:
+            pass
+        super().send(frame)
 
 
 class PlainArtNet(Plain):

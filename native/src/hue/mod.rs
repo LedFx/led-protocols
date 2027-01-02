@@ -1,50 +1,64 @@
-//! Owned Python binding around the private authenticated DTLS adapter.
+//! The Hue sender: HueStream messages over a DTLS session of its own. By the maker's
+//! https://developers.meethue.com/hue-entertainment/hue-entertainment-api/
 #![allow(dead_code)]
 mod config;
 mod io;
 mod session;
 
-use crate::{buffer::NumericPolicy, destination::IpDestination, encoders, test_gate};
+use crate::{
+    clock::{Clock, due_after, python_clock},
+    deadline::Deadline,
+    destination::IpDestination,
+    encoders,
+    input::Input,
+    test_gate,
+    transport::os_error,
+};
 use config::{Cancellation, HueConfig, HueError};
 use io::Client;
 use pyo3::{
-    exceptions::{PyConnectionError, PyOSError, PyRuntimeError, PyTimeoutError, PyValueError},
+    exceptions::{PyConnectionError, PyRuntimeError, PyTimeoutError, PyValueError},
     prelude::*,
-    types::PyMemoryView,
 };
+use session::CLOSE_NOTIFY;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{
-    Arc, Mutex, MutexGuard, TryLockError,
-    atomic::{AtomicU8, Ordering},
+    Mutex, MutexGuard, TryLockError,
+    atomic::{AtomicBool, AtomicU8, Ordering},
 };
 use std::time::{Duration, Instant};
 
+/// `connect` was not called yet.
 const NEW: u8 = 0;
-const CONNECTING: u8 = 1;
-const CONNECTED: u8 = 2;
-const FAILED: u8 = 3;
-const CLOSED: u8 = 4;
+const CONNECTED: u8 = 1;
+/// The last session has ended, or could not be opened. `connect` opens a new one.
+const LOST: u8 = 2;
+/// By `close`, for good.
+const CLOSED: u8 = 3;
 const POLL: Duration = Duration::from_millis(20);
+/// How often `service` is to be called. A bridge passes on 25 a second.
+const SERVICE_INTERVAL: Duration = Duration::from_millis(40);
+/// How many channels a message may have.
+pub const MOST_CHANNELS: usize = 20;
 
 pub fn error(error: HueError) -> PyErr {
     match error {
         HueError::Configuration(_) => PyValueError::new_err("invalid Hue configuration"),
         HueError::Protocol(_) => PyConnectionError::new_err("Hue DTLS operation failed"),
-        HueError::Io(_) => PyOSError::new_err("Hue socket operation failed"),
+        HueError::Alert(code) => PyConnectionError::new_err(match code {
+            CLOSE_NOTIFY => "the bridge has ended the session: was the area stopped?".into(),
+            // Bad record, decryption failed and decrypt error.
+            20 | 21 | 51 => "the bridge could not decrypt: is the client_key wrong?".into(),
+            90 => "the bridge has as many sessions as it can".into(),
+            115 => "the bridge doesn't know this psk_identity".into(),
+            _ => format!("the bridge refused the session (TLS alert {code})"),
+        }),
+        HueError::Io(error) => os_error(error),
         HueError::Timeout => PyTimeoutError::new_err("Hue operation timed out"),
-        HueError::Closed => PyConnectionError::new_err("Hue session is unavailable"),
-    }
-}
-
-/// Moves `state` to FAILED unless it is already CLOSED. A compare-exchange
-/// loop, as `fetch_update` was: that method is deprecated from Rust 1.100 and
-/// its replacement, `try_update`, is not stable at the crate's 1.94 MSRV.
-fn mark_failed(state: &AtomicU8) {
-    let mut current = state.load(Ordering::Acquire);
-    while current != CLOSED {
-        match state.compare_exchange_weak(current, FAILED, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => break,
-            Err(actual) => current = actual,
+        HueError::Closed => PyRuntimeError::new_err("sender closed"),
+        HueError::Unconnected => PyRuntimeError::new_err("call connect() first"),
+        HueError::Lost => {
+            PyConnectionError::new_err("the Hue session has ended: call connect() again")
         }
     }
 }
@@ -52,7 +66,7 @@ fn mark_failed(state: &AtomicU8) {
 fn duration(seconds: f64) -> Result<Duration, HueError> {
     let value = Duration::try_from_secs_f64(seconds)
         .map_err(|_| HueError::Configuration("invalid Hue timeout"))?;
-    if value.is_zero() || Instant::now().checked_add(value).is_none() {
+    if Instant::now().checked_add(value).is_none() {
         return Err(HueError::Configuration("invalid Hue timeout"));
     }
     Ok(value)
@@ -68,7 +82,7 @@ pub struct HueLayout {
 impl HueLayout {
     pub fn new(identifier: &[u8], ids: &[u8], sequence: u8) -> Result<Self, HueError> {
         if identifier.len() != 36
-            || !(1..=256).contains(&ids.len())
+            || !(1..=MOST_CHANNELS).contains(&ids.len())
             || ids.iter().enumerate().any(|(i, id)| ids[..i].contains(id))
             || identifier.iter().enumerate().any(|(i, b)| {
                 if [8, 13, 18, 23].contains(&i) {
@@ -111,14 +125,52 @@ impl HueLayout {
     }
 }
 
+struct Inner {
+    /// For every session until `close`, which drops it.
+    config: Option<HueConfig>,
+    client: Option<Client>,
+    /// The messages of the newest frame, also if it did not go out, or nothing.
+    newest: Vec<Vec<u8>>,
+    /// When it or one before last went out in this session.
+    sent_at: Option<Instant>,
+    clock: Clock,
+}
+impl Inner {
+    /// Dropping the client closes its socket, and dropping the settings overwrites the key.
+    fn dispose(&mut self) {
+        self.client = None;
+        self.config = None;
+    }
+
+    fn transmit(&mut self, limit: &mut Deadline, cancel: &Cancellation) -> Result<(), HueError> {
+        let client = self.client.as_mut().ok_or(HueError::Lost)?;
+        for message in &self.newest {
+            client.send(message, limit, cancel)?;
+        }
+        self.sent_at = Some(self.clock.at(Instant::now()));
+        Ok(())
+    }
+
+    fn is_due(&self) -> bool {
+        let now = self.clock.at(Instant::now());
+        !self.newest.is_empty()
+            && self
+                .sent_at
+                .is_none_or(|sent_at| now.duration_since(sent_at) >= due_after(SERVICE_INTERVAL))
+    }
+}
+
 #[pyclass]
 pub struct HueEngine {
-    layout: HueLayout,
-    config: Mutex<Option<HueConfig>>,
-    inner: Mutex<Option<Client>>,
-    cancel: Arc<Cancellation>,
+    /// One for each message of a frame.
+    layouts: Vec<HueLayout>,
+    channels: usize,
+    inner: Mutex<Inner>,
+    /// Interrupts every call that waits. Only for `close`.
+    cancel: Cancellation,
+    /// Whether `close` gave up while another call had `inner`. That call then disposes.
+    abandoned: AtomicBool,
     state: AtomicU8,
-    connect_timeout: Duration,
     send_timeout: Duration,
     close_timeout: Duration,
 }
@@ -129,10 +181,10 @@ struct CleanupOnExit<'a>(&'a HueEngine);
 impl Drop for CleanupOnExit<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            mark_failed(&self.0.state);
-            self.0.cancel.cancel();
+            self.0.end();
+            self.0.abandoned.store(true, Ordering::SeqCst);
         }
-        self.0.dispose_if_cancelled();
+        self.0.dispose_if_abandoned();
     }
 }
 
@@ -146,31 +198,36 @@ impl HueEngine {
         identifier: &[u8],
         ids: &[u8],
         sequence: u8,
-        connect_timeout: f64,
         send_timeout: f64,
         close_timeout: f64,
+        clock: Clock,
     ) -> Result<Self, HueError> {
-        let connect_timeout = duration(connect_timeout)?;
-        let send_timeout = duration(send_timeout)?;
-        let close_timeout = duration(close_timeout)?;
         let config = HueConfig::new(
             SocketAddr::new(address, port),
             identity.to_vec(),
             key.to_vec(),
-            connect_timeout,
-            send_timeout,
-            close_timeout,
         )?;
-        let layout = HueLayout::new(identifier, ids, sequence)?;
+        if (1..ids.len()).any(|i| ids[..i].contains(&ids[i])) || ids.is_empty() {
+            return Err(HueError::Configuration("invalid Hue layout"));
+        }
+        let layouts = ids
+            .chunks(MOST_CHANNELS)
+            .map(|ids| HueLayout::new(identifier, ids, sequence));
         Ok(Self {
-            layout,
-            config: Mutex::new(Some(config)),
-            inner: Mutex::new(None),
-            cancel: Arc::new(Cancellation::new()),
+            layouts: layouts.collect::<Result<_, _>>()?,
+            channels: ids.len() * 3,
+            inner: Mutex::new(Inner {
+                config: Some(config),
+                client: None,
+                newest: Vec::new(),
+                sent_at: None,
+                clock,
+            }),
+            cancel: Cancellation::new(),
+            abandoned: AtomicBool::new(false),
             state: AtomicU8::new(NEW),
-            connect_timeout,
-            send_timeout,
-            close_timeout,
+            send_timeout: duration(send_timeout)?,
+            close_timeout: duration(close_timeout)?,
         })
     }
 
@@ -179,62 +236,69 @@ impl HueEngine {
         operation()
     }
 
-    fn dispose_if_cancelled(&self) {
-        if !self.cancel.cancelled() {
+    fn dispose_if_abandoned(&self) {
+        if !self.abandoned.load(Ordering::SeqCst) {
             return;
         }
-        let mut client = match self.inner.try_lock() {
-            Ok(client) => client,
-            Err(TryLockError::Poisoned(error)) => error.into_inner(),
-            // This owner has its own post-unlock cleanup guard. It cannot
-            // miss cancellation even if finish already checked the flag.
-            Err(TryLockError::WouldBlock) => return,
-        };
-        client.take(); // Drop closes the socket directly; no peer/readiness I/O.
-        self.config
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .take();
+        match self.inner.try_lock() {
+            Ok(mut inner) => inner.dispose(),
+            Err(TryLockError::Poisoned(error)) => error.into_inner().dispose(),
+            // The call that has it disposes once it has let go.
+            Err(TryLockError::WouldBlock) => {}
+        }
     }
 
-    fn close_at(&self, deadline: Instant) -> Result<(), HueError> {
-        self.with_cleanup(|| {
-            self.state.store(CLOSED, Ordering::Release);
-            self.cancel.cancel();
-            let mut client = self.lock(deadline, true)?;
-            self.config.lock().map_err(|_| HueError::Closed)?.take();
-            let result = match client.as_mut() {
-                Some(client) => client.close(deadline),
-                None => Ok(()),
-            };
-            client.take();
-            result
-        })
+    fn state(&self) -> u8 {
+        self.state.load(Ordering::Acquire)
     }
 
-    fn deadline(&self, timeout: Duration) -> Result<Instant, HueError> {
+    /// A compare-exchange loop, as `fetch_update` was: that method is deprecated from
+    /// Rust 1.100 and its replacement, `try_update`, is not stable at the crate's 1.94 MSRV.
+    fn become_unless_closed(&self, new: u8) -> Result<(), HueError> {
+        let mut current = self.state();
+        while current != CLOSED {
+            match self.state.compare_exchange_weak(
+                current,
+                new,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(()),
+                Err(actual) => current = actual,
+            }
+        }
+        Err(HueError::Closed)
+    }
+
+    /// For good: every call that waits stops, and no other begins.
+    fn end(&self) {
+        self.state.store(CLOSED, Ordering::Release);
+        self.cancel.cancel();
+    }
+
+    fn deadline(timeout: Duration) -> Result<Instant, HueError> {
         Instant::now()
             .checked_add(timeout)
             .ok_or(HueError::Configuration("invalid deadline"))
     }
 
-    fn lock(
-        &self,
-        deadline: Instant,
-        closing: bool,
-    ) -> Result<MutexGuard<'_, Option<Client>>, HueError> {
+    /// Wait for a call of another thread. That it takes too long says nothing about the
+    /// session. Without another thread the limit isn't looked at.
+    fn lock(&self, limit: &mut Deadline, closing: bool) -> Result<MutexGuard<'_, Inner>, HueError> {
         loop {
             if !closing && self.cancel.cancelled() {
                 return Err(HueError::Closed);
-            }
-            if Instant::now() >= deadline {
-                return Err(HueError::Timeout);
             }
             match self.inner.try_lock() {
                 Ok(guard) => return Ok(guard),
                 Err(TryLockError::Poisoned(_)) => return Err(HueError::Closed),
                 Err(TryLockError::WouldBlock) => {
-                    let until = (Instant::now() + POLL).min(deadline);
+                    let deadline = limit.end(Instant::now);
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Err(HueError::Timeout);
+                    }
+                    let until = (now + POLL).min(deadline);
                     if closing {
                         std::thread::sleep(until.saturating_duration_since(Instant::now()));
                     } else {
@@ -245,78 +309,117 @@ impl HueEngine {
         }
     }
 
-    fn session_lock(&self, deadline: Instant) -> Result<MutexGuard<'_, Option<Client>>, HueError> {
-        self.lock(deadline, false).inspect_err(|error| {
-            if matches!(error, HueError::Timeout) {
-                mark_failed(&self.state);
-                self.cancel.cancel();
-                self.dispose_if_cancelled();
-            }
-        })
-    }
-
-    fn publish_connected(&self) -> Result<(), HueError> {
-        if self.cancel.cancelled() {
-            return Err(HueError::Closed);
-        }
-        self.state
-            .compare_exchange(CONNECTING, CONNECTED, Ordering::AcqRel, Ordering::Acquire)
-            .map(|_| ())
-            .map_err(|_| HueError::Closed)
-    }
-
-    // Called while the active owner holds the session mutex, on every exit.
-    fn finish(
-        &self,
-        client: &mut Option<Client>,
-        result: Result<(), HueError>,
-    ) -> Result<(), HueError> {
-        if self.cancel.cancelled() || result.is_err() {
-            client.take();
-            self.config.lock().unwrap_or_else(|e| e.into_inner()).take();
-            mark_failed(&self.state);
-            self.cancel.cancel();
-            return result.and(Err(HueError::Closed));
+    /// An error ends the session, but not the sender. `close` needs the session that it
+    /// interrupted.
+    fn finish<T>(&self, inner: &mut Inner, result: Result<T, HueError>) -> Result<T, HueError> {
+        if !matches!(result, Ok(_) | Err(HueError::Closed)) {
+            inner.client = None;
+            self.become_unless_closed(LOST)?;
         }
         result
     }
 
-    fn send_owned(&self, packet: Vec<u8>, deadline: Instant) -> Result<(), HueError> {
+    fn connect_before(&self, deadline: Instant) -> Result<(), HueError> {
         self.with_cleanup(|| {
-            let mut client = self.session_lock(deadline)?;
-            if self.state.load(Ordering::Acquire) == NEW && !self.cancel.cancelled() {
-                return Err(HueError::Closed);
+            let inner = &mut *self.lock(&mut Deadline::at(deadline), false)?;
+            if self.state() == CONNECTED {
+                return Ok(());
             }
-            let result = if self.state.load(Ordering::Acquire) != CONNECTED {
-                Err(HueError::Closed)
-            } else {
-                match client.as_mut() {
-                    Some(client) => client.send(&packet, deadline, &self.cancel),
-                    None => Err(HueError::Closed),
-                }
-            };
-            self.finish(&mut client, result)
+            let config = inner.config.as_ref().ok_or(HueError::Closed)?;
+            let result = Client::connect(config, &self.cancel, deadline).and_then(|client| {
+                inner.client = Some(client);
+                inner.sent_at = None;
+                self.become_unless_closed(CONNECTED)
+            });
+            self.finish(inner, result)
         })
     }
 
-    fn snapshot(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<Vec<u8>> {
-        let view = PyMemoryView::from(frame)?;
+    fn send_messages(&self, messages: Vec<Vec<u8>>) -> Result<(), HueError> {
+        self.with_cleanup(|| {
+            let limit = &mut Deadline::of_waiting(self.send_timeout);
+            let inner = &mut *self.lock(limit, false)?;
+            if self.state() == NEW {
+                return Err(HueError::Unconnected);
+            }
+            inner.newest = messages;
+            let result = inner.transmit(limit, &self.cancel);
+            self.finish(inner, result)
+        })
+    }
+
+    /// Read what the bridge has sent, and send the newest frame again if that is due.
+    /// While another thread uses the session there is nothing to do.
+    fn service_now(&self) -> Result<bool, HueError> {
+        self.with_cleanup(|| {
+            let inner = &mut *match self.inner.try_lock() {
+                Ok(inner) => inner,
+                Err(_) => return Ok(false),
+            };
+            if matches!(self.state(), NEW | CLOSED) {
+                return Ok(false);
+            }
+            let result = (|| {
+                let client = inner.client.as_mut().ok_or(HueError::Lost)?;
+                client.service(Instant::now(), &self.cancel)?;
+                if !inner.is_due() {
+                    return Ok(false);
+                }
+                let limit = &mut Deadline::of_waiting(self.send_timeout);
+                inner.transmit(limit, &self.cancel).and(Ok(true))
+            })();
+            match self.finish(inner, result) {
+                Err(HueError::Closed) => Ok(false),
+                result => result,
+            }
+        })
+    }
+
+    /// The bridge may be gone, or another thread may not let go. Then the sender ends
+    /// without the dark picture or the goodbye.
+    fn close_before(&self, deadline: Instant, blackout: bool) {
+        self.with_cleanup(|| {
+            self.end();
+            let limit = &mut Deadline::at(deadline);
+            let Ok(mut inner) = self.lock(limit, true) else {
+                self.abandoned.store(true, Ordering::SeqCst);
+                return;
+            };
+            if let Some(client) = &mut inner.client {
+                if blackout {
+                    for dark in &self.layouts {
+                        let _ = client.send(&dark.template, limit, &Cancellation::new());
+                    }
+                }
+                let _ = client.close(deadline);
+            }
+            inner.dispose();
+        });
+    }
+
+    fn messages(&self, py: Python<'_>, input: Input, kind: u8) -> PyResult<Vec<Vec<u8>>> {
         let mut channels = encoders::Channels::default();
-        channels.snapshot(py, &view, kind, self.layout.count * 3)?;
-        let packet = py.detach(|| {
-            channels
-                .convert(NumericPolicy::Strict)
-                .map(|rgb| self.layout.pack(rgb))
+        channels.snapshot(py, &input, kind, self.channels)?;
+        let messages = py.detach(|| -> Result<_, &'static str> {
+            let parts = channels.convert()?.chunks(MOST_CHANNELS * 3);
+            let messages = self.layouts.iter().zip(parts);
+            Ok(messages.map(|(layout, rgb)| layout.pack(rgb)).collect())
         });
         // Release exporter while attached, before any engine/session mutex.
-        drop(view);
-        packet.map_err(encoders::error)
+        input.release(py);
+        messages.map_err(PyValueError::new_err)
+    }
+
+    fn send_input(&self, py: Python<'_>, input: Input, kind: u8) -> PyResult<()> {
+        let messages = self.messages(py, input, kind)?;
+        py.detach(|| self.send_messages(messages)).map_err(error)
     }
 }
 
 #[pymethods]
 impl HueEngine {
     #[new]
+    #[pyo3(signature=(destination, port, identity, key, identifier, ids, sequence, send_timeout, close_timeout, clock=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         destination: IpDestination,
@@ -326,9 +429,9 @@ impl HueEngine {
         identifier: &[u8],
         ids: &[u8],
         sequence: u8,
-        connect_timeout: f64,
         send_timeout: f64,
         close_timeout: f64,
+        clock: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
         let address = destination
             .ip()
@@ -342,155 +445,127 @@ impl HueEngine {
             identifier,
             ids,
             sequence,
-            connect_timeout,
             send_timeout,
             close_timeout,
+            Clock::new(clock.map(python_clock)),
         )
         .map_err(error)
     }
 
-    fn connect(&self, py: Python<'_>) -> PyResult<()> {
+    #[pyo3(signature=(timeout=5.0))]
+    fn connect(&self, py: Python<'_>, timeout: f64) -> PyResult<()> {
         if self.connected() {
             return Ok(());
         }
-        let deadline = self.deadline(self.connect_timeout).map_err(error)?;
-        py.detach(|| {
-            self.with_cleanup(|| {
-                let mut client = self.session_lock(deadline)?;
-                match self.state.load(Ordering::Acquire) {
-                    CONNECTED => return self.finish(&mut client, Ok(())),
-                    NEW => {}
-                    _ => return self.finish(&mut client, Err(HueError::Closed)),
-                }
-                if self
-                    .state
-                    .compare_exchange(NEW, CONNECTING, Ordering::AcqRel, Ordering::Acquire)
-                    .is_err()
-                {
-                    return self.finish(&mut client, Err(HueError::Closed));
-                }
-                let config = self
-                    .config
-                    .lock()
-                    .map_err(|_| HueError::Closed)?
-                    .take()
-                    .ok_or(HueError::Closed)?;
-                let result = match Client::connect(config, Arc::clone(&self.cancel), deadline) {
-                    Ok(connected) => {
-                        *client = Some(connected);
-                        // Close may publish cancellation while the handshake completes.
-                        self.publish_connected()
-                    }
-                    Err(error) => Err(error),
-                };
-                self.finish(&mut client, result)
+        let deadline = duration(timeout).and_then(Self::deadline).map_err(error)?;
+        py.detach(|| self.connect_before(deadline))
+            .map_err(|failed| match failed {
+                // A bridge may also leave out the alert for a wrong key.
+                HueError::Timeout => PyTimeoutError::new_err(
+                    "no answer from the bridge: is the area started, and the client_key right?",
+                ),
+                failed => error(failed),
             })
-        })
-        .map_err(error)
     }
 
-    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<()> {
-        let deadline = self.deadline(self.send_timeout).map_err(error)?;
-        let packet = self.snapshot(py, frame, kind)?;
-        py.detach(|| self.send_owned(packet, deadline))
-            .map_err(error)
+    /// Send a frame as `Input::common` takes it. False for another: nothing was done.
+    fn send_common(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let Some((input, kind)) = Input::common(frame, self.channels, Some(3)) else {
+            return Ok(false);
+        };
+        self.send_input(py, input, kind).and(Ok(true))
     }
 
-    fn service(&self, py: Python<'_>) -> PyResult<()> {
-        py.detach(|| {
-            self.with_cleanup(|| {
-                let mut client = match self.inner.try_lock() {
-                    Ok(client) => client,
-                    Err(TryLockError::WouldBlock) => return Ok(()),
-                    Err(TryLockError::Poisoned(_)) => return Err(HueError::Closed),
-                };
-                if self.state.load(Ordering::Acquire) == NEW {
-                    return Ok(());
-                }
-                let result = match client.as_mut() {
-                    Some(client) => client.service(Instant::now(), &self.cancel),
-                    None => Err(HueError::Closed),
-                };
-                self.finish(&mut client, result)
-            })
-        })
-        .map_err(error)
+    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<()> {
+        let input = Input::new(frame)?;
+        let kind = input.kind().unwrap_or(2);
+        self.send_input(py, input, kind)
     }
 
-    fn close(&self, py: Python<'_>) -> PyResult<()> {
-        let deadline = self.deadline(self.close_timeout).map_err(error)?;
-        py.detach(|| self.close_at(deadline)).map_err(error)
+    fn service(&self, py: Python<'_>) -> PyResult<bool> {
+        py.detach(|| self.service_now()).map_err(error)
+    }
+
+    fn close(&self, py: Python<'_>, blackout: bool) -> PyResult<()> {
+        let deadline = Self::deadline(self.close_timeout).map_err(error)?;
+        py.detach(|| self.close_before(deadline, blackout));
+        Ok(())
     }
 
     #[getter]
     fn connected(&self) -> bool {
-        self.state.load(Ordering::Acquire) == CONNECTED && !self.cancel.cancelled()
+        self.state() == CONNECTED
     }
     #[getter]
     fn closed(&self) -> bool {
-        self.state.load(Ordering::Acquire) == CLOSED
+        self.state() == CLOSED
     }
 
     fn _test_hold_lock(&self, py: Python<'_>, gate: &test_gate::TestLockGate) -> PyResult<()> {
         py.detach(|| {
             self.with_cleanup(|| {
-                let mut client = self.inner.lock().map_err(|_| "engine lock poisoned")?;
-                let result = gate.shared.hold();
-                if self.cancel.cancelled() {
-                    let _ = self.finish(&mut client, Err(HueError::Closed));
-                }
-                result
-            })
-        })
-        .map_err(PyRuntimeError::new_err)
-    }
-
-    fn _test_has_client(&self, py: Python<'_>) -> PyResult<bool> {
-        py.detach(|| {
-            self.with_cleanup(|| {
-                self.inner
-                    .try_lock()
-                    .map(|client| client.is_some())
-                    .map_err(|_| "engine is busy")
-            })
-        })
-        .map_err(PyRuntimeError::new_err)
-    }
-
-    fn _test_hold_after_finish(
-        &self,
-        py: Python<'_>,
-        gate: &test_gate::TestLockGate,
-    ) -> PyResult<()> {
-        py.detach(|| {
-            self.with_cleanup(|| {
-                let mut client = self.inner.lock().map_err(|_| "engine lock poisoned")?;
-                self.finish(&mut client, Ok(()))
-                    .map_err(|_| "engine is unavailable")?;
+                let _inner = self.inner.lock().map_err(|_| "engine lock poisoned")?;
                 gate.shared.hold()
             })
         })
         .map_err(PyRuntimeError::new_err)
     }
 
+    /// Whether there is a session, and whether the key is still here.
+    fn _test_holds(&self) -> PyResult<(bool, bool)> {
+        let inner = self
+            .inner
+            .try_lock()
+            .map_err(|_| PyRuntimeError::new_err("engine is busy"))?;
+        Ok((inner.client.is_some(), inner.config.is_some()))
+    }
+
     fn _test_send_after_snapshot(
         &self,
         py: Python<'_>,
         frame: &Bound<'_, PyAny>,
-        kind: u8,
         gate: &test_gate::TestLockGate,
     ) -> PyResult<()> {
-        let deadline = self.deadline(self.send_timeout).map_err(error)?;
-        let packet = self.snapshot(py, frame, kind)?;
+        let input = Input::new(frame)?;
+        let kind = input.kind().unwrap_or(2);
+        let messages = self.messages(py, input, kind)?;
         py.detach(|| gate.shared.hold())
             .map_err(PyRuntimeError::new_err)?;
-        py.detach(|| self.send_owned(packet, deadline))
-            .map_err(error)
+        py.detach(|| self.send_messages(messages)).map_err(error)
     }
 }
 #[cfg(test)]
 mod binding_tests {
     use super::*;
+    use std::sync::{Arc, mpsc};
+    use std::thread;
+
+    const AREA: &[u8] = b"12345678-1234-1234-1234-123456789abc";
+
+    fn engine(identity: &[u8]) -> HueEngine {
+        let address = "127.0.0.1".parse().unwrap();
+        let clock = Clock::new(None);
+        HueEngine::build(
+            address,
+            2100,
+            identity,
+            &[42; 16],
+            AREA,
+            &[7],
+            0,
+            0.2,
+            0.2,
+            clock,
+        )
+        .unwrap()
+    }
+
+    /// Whether the engine has its settings with the key, and what state it is in.
+    fn holds_key(engine: &HueEngine) -> (bool, u8) {
+        let inner = engine.inner.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(inner.client.is_none());
+        (inner.config.is_some(), engine.state())
+    }
 
     #[test]
     fn layout_matches_literal_and_preserves_uppercase() {
@@ -502,27 +577,17 @@ mod binding_tests {
         assert_eq!(layout.pack(&[1, 2, 255]), expected);
         assert!(HueLayout::new(&identifier, &[], 0).is_err());
         assert!(HueLayout::new(&identifier, &[7, 7], 0).is_err());
+        let ids: Vec<u8> = (0..21).collect();
+        assert!(HueLayout::new(&identifier, &ids[..20], 0).is_ok());
+        assert!(HueLayout::new(&identifier, &ids, 0).is_err());
     }
 
     #[test]
-    fn constructor_has_no_client_or_socket_and_rejects_overflowing_budget() {
-        let engine = HueEngine::build(
-            "::1".parse().unwrap(),
-            2100,
-            b"id\0opaque",
-            &[0; 16],
-            b"12345678-1234-1234-1234-123456789abc",
-            &[7],
-            0,
-            5.0,
-            0.2,
-            0.2,
-        )
-        .unwrap();
-        assert!(engine.inner.lock().unwrap().is_none());
-        assert_eq!(engine.state.load(Ordering::Acquire), NEW);
+    fn a_new_sender_has_no_session_and_times_have_a_limit() {
+        assert_eq!(holds_key(&engine(b"id")), (true, NEW));
         assert!(duration(1e308).is_err());
-        assert!(duration(0.0).is_err());
+        assert!(duration(-1.0).is_err());
+        assert!(duration(f64::NAN).is_err());
     }
     #[test]
     fn embedded_nul_identity_authenticates_with_rust_only_peer() {
@@ -533,20 +598,8 @@ mod binding_tests {
             endpoint::{Endpoint, EndpointEvent},
         };
         use rtc_shared::TransportProtocol;
-        let engine = HueEngine::build(
-            "127.0.0.1".parse().unwrap(),
-            2100,
-            b"id\0opaque",
-            &[42; 16],
-            b"12345678-1234-1234-1234-123456789abc",
-            &[7],
-            0,
-            5.0,
-            0.2,
-            0.2,
-        )
-        .unwrap();
-        let config = engine.config.lock().unwrap().take().unwrap();
+        let engine = engine(b"id\0opaque");
+        let config = engine.inner.lock().unwrap().config.take().unwrap();
         let observed = Arc::new(Mutex::new(Vec::new()));
         let peer_observed = Arc::clone(&observed);
         let server_config = ConfigBuilder::default()
@@ -611,16 +664,15 @@ mod binding_tests {
             .unwrap();
         assert!(events.into_iter().any(|event| matches!(event,
             EndpointEvent::ApplicationData(data) if data.as_ref() == b"owned opaque identity")));
-        // Larger UDP datagrams can be filtered by local test sandboxes. The
-        // Rust-only peer also proves the full encoder bound without a wire cap.
+        // The longest message fits in one datagram of any network.
         let layout = HueLayout::new(
             b"12345678-1234-1234-1234-123456789abc",
-            &(0..=255).collect::<Vec<u8>>(),
+            &(236..=255).collect::<Vec<u8>>(),
             0,
         )
         .unwrap();
-        let payload = layout.pack(&[1, 2, 3].repeat(256));
-        assert_eq!(payload.len(), 1844);
+        let payload = layout.pack(&[1, 2, 3].repeat(20));
+        assert_eq!(payload.len(), 192);
         assert_eq!(
             &payload[..52],
             b"HueStream\x02\0\0\0\0\0\0"
@@ -629,11 +681,11 @@ mod binding_tests {
                 .copied()
                 .collect::<Vec<_>>()
         );
-        assert_eq!(&payload[52..59], &[0, 1, 1, 2, 2, 3, 3]);
-        assert_eq!(&payload[1837..], &[255, 1, 1, 2, 2, 3, 3]);
+        assert_eq!(&payload[52..59], &[236, 1, 1, 2, 2, 3, 3]);
+        assert_eq!(&payload[185..], &[255, 1, 1, 2, 2, 3, 3]);
         client.write(Instant::now(), &payload).unwrap();
         let packet = client.poll_transmit().unwrap();
-        assert_eq!(packet.len(), 1881);
+        assert_eq!(packet.len(), 229);
         let events = peer
             .read(
                 Instant::now(),
@@ -657,56 +709,31 @@ mod binding_tests {
     }
 
     #[test]
-    fn close_publication_cannot_be_overwritten_by_handshake_completion() {
-        let engine = HueEngine::build(
-            "127.0.0.1".parse().unwrap(),
-            2100,
-            b"id",
-            &[0; 16],
-            b"12345678-1234-1234-1234-123456789abc",
-            &[7],
-            0,
-            5.0,
-            0.2,
-            0.2,
-        )
-        .unwrap();
-        engine.state.store(CONNECTING, Ordering::Release);
-        engine.state.store(CLOSED, Ordering::Release);
-        engine.cancel.cancel();
-        assert!(engine.publish_connected().is_err());
-        assert_eq!(engine.state.load(Ordering::Acquire), CLOSED);
-        let mut client = None;
-        assert!(engine.finish(&mut client, Ok(())).is_err());
-        assert_eq!(engine.state.load(Ordering::Acquire), CLOSED);
-        assert!(engine.config.lock().unwrap().is_none());
+    fn nothing_opens_a_closed_sender_again() {
+        let engine = engine(b"id");
+        engine.end();
+        for state in [CONNECTED, LOST] {
+            assert!(engine.become_unless_closed(state).is_err());
+        }
+        let deadline = Instant::now() + Duration::from_secs(1);
+        assert!(matches!(
+            engine.connect_before(deadline),
+            Err(HueError::Closed)
+        ));
+        assert_eq!(engine.state(), CLOSED);
     }
 
     #[test]
-    fn native_lock_wait_is_cancelled_and_close_lock_ignores_own_cancellation() {
-        use std::{sync::mpsc, thread};
-        let engine = Arc::new(
-            HueEngine::build(
-                "127.0.0.1".parse().unwrap(),
-                2100,
-                b"id",
-                &[0; 16],
-                b"12345678-1234-1234-1234-123456789abc",
-                &[7],
-                0,
-                5.0,
-                0.2,
-                0.2,
-            )
-            .unwrap(),
-        );
+    fn a_call_that_waits_ends_with_close_and_close_goes_on_waiting() {
+        let engine = Arc::new(engine(b"id"));
         let held = engine.inner.lock().unwrap();
         let worker_engine = Arc::clone(&engine);
         let (started_tx, started_rx) = mpsc::channel();
         let (result_tx, result_rx) = mpsc::channel();
         let worker = thread::spawn(move || {
             started_tx.send(()).unwrap();
-            let result = worker_engine.lock(Instant::now() + Duration::from_secs(5), false);
+            let limit = &mut Deadline::of_waiting(Duration::from_secs(5));
+            let result = worker_engine.lock(limit, false);
             result_tx
                 .send(matches!(result, Err(HueError::Closed)))
                 .unwrap();
@@ -719,128 +746,76 @@ mod binding_tests {
         assert!(outcome.unwrap(), "lock waiter ignored cancellation");
         assert!(
             engine
-                .lock(Instant::now() + Duration::from_millis(200), true)
+                .lock(&mut Deadline::of_waiting(Duration::ZERO), true)
                 .is_ok()
         );
     }
+
     #[test]
-    fn expired_send_budget_fails_and_releases_unconnected_credentials() {
-        let engine = HueEngine::build(
-            "127.0.0.1".parse().unwrap(),
-            2100,
-            b"id",
-            &[0; 16],
-            b"12345678-1234-1234-1234-123456789abc",
-            &[7],
-            0,
-            5.0,
-            0.2,
-            0.2,
-        )
-        .unwrap();
-        assert!(matches!(
-            engine.send_owned(vec![0; 59], Instant::now()),
-            Err(HueError::Timeout)
-        ));
-        assert_eq!(engine.state.load(Ordering::Acquire), FAILED);
-        assert!(engine.cancel.cancelled());
-        assert!(engine.config.lock().unwrap().is_none());
+    fn a_wait_that_was_too_long_ends_nothing() {
+        let engine = engine(b"id");
+        let held = engine.inner.lock().unwrap();
+        let started = Instant::now();
+        let result = engine.send_messages(vec![vec![0; 59]]);
+        assert!(matches!(result, Err(HueError::Timeout)));
+        assert!(started.elapsed() >= engine.send_timeout);
+        drop(held);
+        assert_eq!(holds_key(&engine), (true, NEW));
+        assert!(!engine.cancel.cancelled());
     }
+
     #[test]
-    fn cancellation_after_successful_finish_is_cleaned_after_unlock() {
-        use std::{sync::mpsc, thread};
-        let engine = Arc::new(
-            HueEngine::build(
-                "127.0.0.1".parse().unwrap(),
-                2100,
-                b"id",
-                &[0; 16],
-                b"12345678-1234-1234-1234-123456789abc",
-                &[7],
-                0,
-                5.0,
-                0.2,
-                0.2,
-            )
-            .unwrap(),
-        );
+    fn a_lost_session_leaves_the_key_and_the_newest_frame_for_the_next_one() {
+        let engine = engine(b"id");
+        engine.state.store(CONNECTED, Ordering::Release);
+        for message in [vec![1; 59], vec![2; 59]] {
+            let result = engine.send_messages(vec![message]);
+            assert!(matches!(result, Err(HueError::Lost)));
+            assert_eq!(holds_key(&engine), (true, LOST));
+        }
+        assert!(matches!(engine.service_now(), Err(HueError::Lost)));
+        assert_eq!(engine.inner.lock().unwrap().newest, [[2; 59]]);
+    }
+
+    #[test]
+    fn a_call_that_outlasts_close_disposes_when_it_ends() {
+        let engine = Arc::new(engine(b"id"));
         let owner = Arc::clone(&engine);
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
         let worker = thread::spawn(move || {
             owner.with_cleanup(|| {
-                let mut client = owner.inner.lock().unwrap();
-                owner.finish(&mut client, Ok(())).unwrap();
+                let _inner = owner.inner.lock().unwrap();
                 entered_tx.send(()).unwrap();
                 release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-            })
+            });
         });
         entered_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-        engine.state.store(CLOSED, Ordering::Release);
-        engine.cancel.cancel();
-        engine.dispose_if_cancelled(); // Busy owner has already passed finish.
+        engine.close_before(Instant::now() + Duration::from_millis(30), true);
+        assert!(engine.closed());
         release_tx.send(()).unwrap();
         worker.join().unwrap();
-        assert!(engine.inner.lock().unwrap().is_none());
-        assert!(
-            engine.config.lock().unwrap().is_none(),
-            "owner failed post-unlock cleanup"
-        );
+        assert_eq!(holds_key(&engine), (false, CLOSED));
     }
 
     #[test]
-    fn expired_idle_close_retains_timeout_and_disposes_configuration() {
-        let engine = HueEngine::build(
-            "127.0.0.1".parse().unwrap(),
-            2100,
-            b"id",
-            &[0; 16],
-            b"12345678-1234-1234-1234-123456789abc",
-            &[7],
-            0,
-            5.0,
-            0.2,
-            0.2,
-        )
-        .unwrap();
-        assert!(matches!(
-            engine.close_at(Instant::now()),
-            Err(HueError::Timeout)
-        ));
-        assert!(engine.closed());
-        assert!(engine.config.lock().unwrap().is_none());
+    fn a_close_without_time_still_drops_the_key() {
+        let engine = engine(b"id");
+        engine.close_before(Instant::now(), false);
+        assert_eq!(holds_key(&engine), (false, CLOSED));
     }
+
     #[test]
-    fn owner_unwinding_publishes_terminal_cancellation_and_disposes() {
-        let engine = HueEngine::build(
-            "127.0.0.1".parse().unwrap(),
-            2100,
-            b"id",
-            &[0; 16],
-            b"12345678-1234-1234-1234-123456789abc",
-            &[7],
-            0,
-            5.0,
-            0.2,
-            0.2,
-        )
-        .unwrap();
+    fn a_panic_ends_the_sender_and_drops_the_key() {
+        let engine = engine(b"id");
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             engine.with_cleanup(|| {
-                let _client = engine.inner.lock().unwrap();
-                panic!("diagnostic owner unwinding");
+                let _inner = engine.inner.lock().unwrap();
+                panic!("a panic on purpose");
             });
         }));
         assert!(result.is_err());
         assert!(engine.cancel.cancelled());
-        assert_eq!(engine.state.load(Ordering::Acquire), FAILED);
-        assert!(engine.config.lock().unwrap().is_none());
-        assert!(
-            engine
-                .inner
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .is_none()
-        );
+        assert_eq!(holds_key(&engine), (false, CLOSED));
     }
 }

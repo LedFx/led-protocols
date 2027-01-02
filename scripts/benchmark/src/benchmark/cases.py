@@ -22,6 +22,10 @@ PLAIN_FLOATS = "plain Python, float32"
 ALL_OURS = (OURS, OURS_SYNC, OURS_FLOATS)
 ALL_PLAIN = (PLAIN, PLAIN_FLOATS)
 FLOATS = (OURS_FLOATS, PLAIN_FLOATS)
+# Not in any table: plain Python that wastes so many seconds in each call, to see that the
+# measuring shows it.
+SLOWED = "plain Python, slowed"
+SLOWER = 20e-6
 # 170 LEDs fill one universe of sACN and Art-Net.
 LEDS_PER_UNIVERSE = 170
 
@@ -37,9 +41,9 @@ class Protocol:
     light: int = 1_000
     # Larger frames that are also sent at a steady 60 a second.
     large: tuple[int, ...] = (10_000,)
-    # How many times the last picture is sent again. led-protocols repeats one of OSC
-    # after a second, so that takes longer than a second.
-    still: int = 60
+    # How many times the last picture is sent again. led-protocols leaves most of them out
+    # and repeats the picture after a second, so this takes longer than a second.
+    still: int = 90
 
 
 PROTOCOLS = {
@@ -80,7 +84,6 @@ PROTOCOLS = {
         (170, 1_000),
         (OURS, "python-osc", "pyliblo3", "oscpy", PLAIN, *FLOATS),
         light=170,
-        still=90,
     ),
     "osc-all": Protocol(
         "OSC, one message for all LEDs",
@@ -88,7 +91,6 @@ PROTOCOLS = {
         (170, 1_000),
         (OURS, "python-osc", PLAIN, *FLOATS),
         light=170,
-        still=90,
     ),
 }
 
@@ -105,11 +107,15 @@ class About:
 
 
 SENDERS = {
-    OURS: About("Rust", "GPL-3.0", "https://github.com/LedFx/led-protocols"),
-    OURS_SYNC: About("Rust", "GPL-3.0", "https://github.com/LedFx/led-protocols"),
-    OURS_FLOATS: About("Rust", "GPL-3.0", "https://github.com/LedFx/led-protocols"),
-    PLAIN: About("Python", "GPL-3.0", "src/benchmark/plain.py"),
-    PLAIN_FLOATS: About("Python", "GPL-3.0", "src/benchmark/plain.py"),
+    OURS: About("Rust", "MIT OR Apache-2.0", "https://github.com/LedFx/led-protocols"),
+    OURS_SYNC: About(
+        "Rust", "MIT OR Apache-2.0", "https://github.com/LedFx/led-protocols"
+    ),
+    OURS_FLOATS: About(
+        "Rust", "MIT OR Apache-2.0", "https://github.com/LedFx/led-protocols"
+    ),
+    PLAIN: About("Python", "MIT OR Apache-2.0", "src/benchmark/plain.py"),
+    PLAIN_FLOATS: About("Python", "MIT OR Apache-2.0", "src/benchmark/plain.py"),
     "sacn": About("Python", "MIT", "https://github.com/Hundemeier/sacn", "sacn"),
     "stupidArtnet": About(
         "Python", "MIT", "https://github.com/cpvalente/stupidArtnet", "stupidartnet"

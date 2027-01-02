@@ -1,7 +1,7 @@
 # LIFX strips and tiles
 
 - Source: https://github.com/Djelibeybi/lifx-emulator/tree/4c2dc2ccfbfef17232568ecc37b27d009d5febbe (`packages/lifx-emulator-core/src/lifx_emulator`), and the maker's list of messages at https://github.com/LIFX/public-protocol/blob/9289015784bd338a546ce4fe67daa1df0b2abfcd/protocol.yml
-- License: UPL-1.0, Copyright (c) 2025 Avi Miller (lifx-emulator and lifx-async), which goes into a GPL-3.0 project
+- License: UPL-1.0, Copyright (c) 2025 Avi Miller (lifx-emulator and lifx-async)
 - Covers: the header, the serial, acknowledgements, colors for the zones of a strip, and for tiles of up to 64 pixels and larger ones with their second buffer
 - Checked by: the frames that lifx-async 7.11.2 makes, in the `.bin` files, in `test_the_simulator_shows_what_lifx_async_sends`
 - Leaves out: fades, effects, power, the answers to questions, and how often a light takes a frame

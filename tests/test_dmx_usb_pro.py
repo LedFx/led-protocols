@@ -32,12 +32,12 @@ def test_nothing_goes_out_before_the_first_frame() -> None:
 
 def test_lights_cannot_take_each_others_channels() -> None:
     encoder = DmxUsbProEncoder(ports=2)
-    bar = DmxUsbProLayout(pixel_count=8, port=2, dmx_start_address=10)
+    bar = DmxUsbProLayout(pixel_count=8, port=2, start_channel=10)
     encoder.add(bar)
-    encoder.add(DmxUsbProLayout(pixel_count=8, port=1, dmx_start_address=10))
+    encoder.add(DmxUsbProLayout(pixel_count=8, port=1, start_channel=10))
     encoder.add(DmxUsbProLayout(pixel_count=3, port=2))
     with pytest.raises(ChannelsTaken) as taken:
-        encoder.add(DmxUsbProLayout(pixel_count=1, port=2, dmx_start_address=33))
+        encoder.add(DmxUsbProLayout(pixel_count=1, port=2, start_channel=33))
     assert taken.value.layout == bar and taken.value.universe == 2
     assert (taken.value.first, taken.value.last) == (10, 33)
 
@@ -47,10 +47,9 @@ def test_a_frame_that_is_refused_changes_nothing() -> None:
     part = encoder.add(DmxUsbProLayout(pixel_count=1))
     part.fill(b"\1\2\3")
     picture = encoder.encode()
-    for level in (np.nan, np.inf, -np.inf):
-        for dtype in ("float32", "float64", "float16"):
-            with pytest.raises(ValueError):
-                part.fill(np.array([[1, 2, level]], dtype=dtype))
+    for dtype in ("float32", "float64", "float16"):
+        with pytest.raises(ValueError):
+            part.fill(np.array([[1, 2, np.nan]], dtype=dtype))
     for frame in (b"\1\2", b"", bytes(6), np.zeros((2, 3)), np.zeros(3)):
         with pytest.raises(ValueError):
             part.fill(frame)
@@ -63,12 +62,12 @@ def test_a_frame_that_is_refused_changes_nothing() -> None:
         lambda: DmxUsbProLayout(pixel_count=0),
         lambda: DmxUsbProLayout(pixel_count=1, port=0),
         lambda: DmxUsbProLayout(pixel_count=1, port=3),
-        lambda: DmxUsbProLayout(pixel_count=1, dmx_start_address=0),
-        lambda: DmxUsbProLayout(pixel_count=1, dmx_start_address=511),
+        lambda: DmxUsbProLayout(pixel_count=1, start_channel=0),
+        lambda: DmxUsbProLayout(pixel_count=1, start_channel=511),
         lambda: DmxUsbProLayout(pixel_count=1, pixels_per_device=-1),
         lambda: DmxUsbProLayout(pixel_count=1, post_amble=bytes(510)),
-        lambda: DmxUsbProLayout(pixel_count=1, rgb_order="RGBW"),
-        lambda: DmxUsbProLayout(pixel_count=1, white_mode="none"),
+        lambda: DmxUsbProLayout(pixel_count=1, color_order="RGBW"),  # type: ignore[arg-type]
+        lambda: DmxUsbProLayout(pixel_count=1, white_mode="None"),  # type: ignore[arg-type]
         lambda: DmxUsbProEncoder(ports=0),
         lambda: DmxUsbProEncoder(ports=3),
         lambda: DmxUsbProEncoder().add(DmxUsbProLayout(pixel_count=1, port=2)),

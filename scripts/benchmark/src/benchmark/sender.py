@@ -28,6 +28,16 @@ class Nowhere:
         pass
 
 
+def timed(
+    send: Callable[[Given], object], frames: tuple[Given, Given], loops: int
+) -> float:
+    """Seconds for so many frames."""
+    begin = time.perf_counter()
+    for loop in range(loops):
+        send(frames[loop % 2])
+    return time.perf_counter() - begin
+
+
 class Sender(ABC):
     # Frames that the library says it could not send, where it doesn't raise an error.
     failed = 0
@@ -42,11 +52,7 @@ class Sender(ABC):
 
     def time(self, frames: tuple[Given, Given], loops: int) -> float:
         """Seconds for so many frames."""
-        send = self.send
-        begin = time.perf_counter()
-        for loop in range(loops):
-            send(frames[loop % 2])
-        return time.perf_counter() - begin
+        return timed(self.send, frames, loops)
 
     @abstractmethod
     def close(self) -> None: ...

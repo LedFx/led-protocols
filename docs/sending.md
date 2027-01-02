@@ -1,0 +1,44 @@
+# How packets go out
+
+A frame of many LEDs is many packets. The senders make all of them first and then give them to
+the system at once. `send` waits until it has taken them, for 200 ms at most. That time begins
+when the system takes no more.
+
+## One send for many packets
+
+Most of the time of a large frame is the system's, which handles each packet by itself. So on
+Linux and Windows a sender gives it the packets of one size together, up to 64 in one piece
+(`UDP_SEGMENT`, in Linux since 4.18, and `UDP_SEND_MSG_SIZE`, in Windows since 10 version 2004).
+The network card cuts the piece into the packets, or the system does if the card can't. The light gets the same packets in the same order.
+
+This is done for a sender to one address. It isn't
+
+- for multicast, the usual way of sACN: each universe goes to a group of its own, and a piece
+  has only one address. With many universes an `E131Sender` for one receiver is much faster.
+- for a broadcast.
+- for a receiver on the same computer. It would get the packets faster than it can read them.
+
+If the system refuses, for example because the packets are larger than the network's MTU, the
+sender gives it each packet by itself, for that frame and all later ones. macOS has nothing
+like it for programs.
+
+`ethtool -k eth0 | grep tx-udp-segmentation` says whether a card cuts the pieces itself. If it
+does, a capture made on the sending computer (Wireshark, tcpdump) shows the piece as one large
+packet. Capture at the light or at a switch to see the real ones.
+
+[Ideas for speed that we tried](speed-ideas.md) has what is not in the library, and why.
+
+## Lights that are off
+
+Linux keeps some packets for a light that it looks for in the network, and drops the oldest for
+each new one. `send` doesn't wait meanwhile, and [says so](errors.md) once Linux gives up. For
+that the senders ask for a send buffer of 208 KiB where the system's default is smaller.
+
+## Lights with little memory
+
+A light can't get packets faster than its own link carries them. At 100 Mbit/s the 59 packets of
+10,000 LEDs in sACN take 3.2 ms, together or one by one.
+
+A program in a container or a virtual machine on the sending computer has no such link, and its
+address is not one of the computer's own. If it loses packets of frames with more than 80 or so,
+give it a larger receive buffer (`SO_RCVBUF`, and `net.core.rmem_max` on Linux).

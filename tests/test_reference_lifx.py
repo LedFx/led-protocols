@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 
 import pytest
-from colors import DTYPES, frame_of, sent, shown
+from colors import DTYPES, captured, frame_of, sent, shown
 from reference.lifx.simulator import DARK, LifxLight
 
 from led_protocols import LifxSender
@@ -27,12 +27,10 @@ SHAPES = [
 
 
 def lifx(leds: int, tile_size: tuple[int, int] | None) -> LifxSender:
-    return LifxSender._test_sender(
-        serial=SERIAL,
-        source=0x12345678,
-        tile_size=tile_size,
-        pixel_count=leds,
-        source_pixels=tuple(range(leds)),
+    return captured(
+        lambda: LifxSender(
+            "127.0.0.1", leds, serial=SERIAL, source=0x12345678, tile_size=tile_size
+        )
     )
 
 
@@ -108,15 +106,8 @@ def test_a_light_that_answers_paces_the_sender() -> None:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
         receiver.bind(("127.0.0.1", 0))
         receiver.settimeout(5)
-        sender = LifxSender(
-            destination="127.0.0.1",
-            port=receiver.getsockname()[1],
-            serial=SERIAL,
-            source=77,
-            tile_size=None,
-            pixel_count=100,
-            source_pixels=tuple(range(100)),
-        )
+        port = receiver.getsockname()[1]
+        sender = LifxSender("127.0.0.1", 100, serial=SERIAL, port=port)
         try:
             frame = frame_of(100, "uint8")
             # Two frames may wait for their answer. The next one is dropped.

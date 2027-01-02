@@ -13,12 +13,14 @@ SECONDS = 30
 
 
 def assert_waits_without_the_gil(
-    hold_lock: Callable[[_native._TestLockGate], None], call: Callable[[], object]
+    hold_lock: Callable[[_native._TestLockGate], None],
+    call: Callable[[], object],
+    meanwhile: Callable[[], object] = lambda: None,
 ) -> None:
     """Run `call` while the lock is held, and fail if it keeps the GIL meanwhile.
 
     It then stops this thread as well, so nothing opens the gate until the gate
-    gives up.
+    gives up. `meanwhile` runs here during the wait.
     """
     gate = _native._TestLockGate()
     attempted, completed = threading.Event(), threading.Event()
@@ -41,6 +43,7 @@ def assert_waits_without_the_gil(
                 assert attempted.wait(SECONDS), "the call never began"
                 assert not gate.timed_out, "the call kept the GIL"
                 assert not completed.is_set(), "the call did not wait for the lock"
+                meanwhile()
             finally:
                 gate.release()
             holder.result(timeout=SECONDS)

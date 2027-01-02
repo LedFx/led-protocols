@@ -2,10 +2,11 @@
 
 import numpy as np
 import pytest
-from colors import DTYPES, frame_of, sent, shown
+from colors import DTYPES, captured, frame_of, sent, shown
 from reference.twinkly.simulator import TwinklyLight
 
 from led_protocols import TwinklySender
+from led_protocols.twinkly import LedProfile
 
 TOKEN = bytes(range(1, 9))
 
@@ -13,15 +14,18 @@ TOKEN = bytes(range(1, 9))
 def twinkly(
     version: int,
     pixels: int,
-    channel_order: tuple[int, ...] = (0, 1, 2),
+    led_profile: LedProfile = "RGB",
     source_pixels: tuple[int, ...] | None = None,
 ) -> TwinklySender:
-    return TwinklySender._test_sender(
-        version=version,
-        token=TOKEN,
-        pixel_count=pixels,
-        source_pixels=source_pixels or tuple(range(pixels)),
-        channel_order=channel_order,
+    return captured(
+        lambda: TwinklySender(
+            "127.0.0.1",
+            pixels,
+            token=TOKEN,
+            version=version,
+            led_profile=led_profile,
+            source_pixels=source_pixels,
+        )
     )
 
 
@@ -56,7 +60,7 @@ def test_a_light_shows_every_led(version: int, pixels: int, dtype: str) -> None:
 @pytest.mark.parametrize("version,pixels", [(1, 210), (2, 210), (3, 225), (3, 226)])
 def test_a_light_with_white_leds(version: int, pixels: int) -> None:
     light = TwinklyLight(pixels, 4, version, TOKEN)
-    sender = twinkly(version, pixels, (3, 0, 1, 2))
+    sender = twinkly(version, pixels, "RGBW")
     frame = np.arange(pixels * 4).reshape(pixels, 4) * 71 % 256
     sender.send(frame.astype(np.uint8))
     for packet in sent(sender):
@@ -74,18 +78,18 @@ def test_leds_in_another_order_than_the_pixels() -> None:
 
 
 @pytest.mark.parametrize(
-    "version,pixels,order,sizes",
+    "version,pixels,led_profile,sizes",
     [
-        (1, 105, (0, 1, 2), [10 + 315]),
-        (2, 210, (3, 0, 1, 2), [10 + 840]),
-        (3, 750, (0, 1, 2), [12 + 900, 12 + 900, 12 + 450]),
+        (1, 105, "RGB", [10 + 315]),
+        (2, 210, "RGBW", [10 + 840]),
+        (3, 750, "RGB", [12 + 900, 12 + 900, 12 + 450]),
     ],
 )
 def test_the_sizes_of_the_document(
-    version: int, pixels: int, order: tuple[int, ...], sizes: list[int]
+    version: int, pixels: int, led_profile: LedProfile, sizes: list[int]
 ) -> None:
-    sender = twinkly(version, pixels, order)
-    sender.send(bytes(pixels * len(order)))
+    sender = twinkly(version, pixels, led_profile)
+    sender.send(bytes(pixels * len(led_profile)))
     assert [len(packet) for packet in sent(sender)] == sizes
 
 

@@ -1,18 +1,18 @@
 //! Vendor byte encoding only. The caller retains its serial/SDK/DTLS transport.
+//! Adalight is by Adafruit's LEDstream sketch, AWA by HyperHDR and HyperSerial, OpenRGB by its
+//! SDK document, and Govee's segments by OpenRGB, as Govee describes none. The pages in
+//! docs/protocols have the links.
 use crate::{
-    buffer::NumericPolicy,
-    color::Color,
+    color::{Color, White},
     convert::to_bytes,
     hue::{self, HueLayout},
+    input::Input,
     original::Original,
+    pace,
     transport::os_error,
+    yeelight,
 };
-use pyo3::{
-    exceptions::{PyOverflowError, PyValueError},
-    prelude::*,
-    sync::MutexExt,
-    types::{PyBytes, PyMemoryView},
-};
+use pyo3::{exceptions::PyValueError, prelude::*, types::PyBytes};
 use std::{io, sync::Mutex};
 
 #[derive(Default)]
@@ -24,44 +24,34 @@ impl Channels {
     pub(crate) fn snapshot(
         &mut self,
         py: Python<'_>,
-        view: &Bound<'_, PyMemoryView>,
+        input: &Input,
         kind: u8,
         count: usize,
     ) -> PyResult<()> {
         if kind > 2 {
             return Err(PyValueError::new_err("unsupported normalized format"));
         }
-        self.original.snapshot(py, view, kind, count)
+        self.original.snapshot(py, input, kind, count)
     }
     #[cfg(test)]
     pub(crate) fn test_bytes(&mut self, bytes: Vec<u8>) {
         self.original.bytes = bytes;
         self.original.kind = 0;
     }
-    pub(crate) fn convert(&mut self, policy: NumericPolicy) -> Result<&[u8], &'static str> {
+    pub(crate) fn convert(&mut self) -> Result<&[u8], &'static str> {
         let input = &self.original;
         if input.kind == 0 {
             return Ok(&input.bytes);
         }
-        // For Hue. The others raise a ValueError for every invalid level.
-        let names_infinity = matches!(policy, NumericPolicy::Strict);
         let bytes = &mut self.converted;
         if input.kind == 1 {
             bytes.resize(input.floats.len(), 0);
-            to_bytes(policy, &input.floats, bytes, names_infinity)?;
+            to_bytes(&input.floats, bytes)?;
         } else {
             bytes.resize(input.doubles.len(), 0);
-            to_bytes(policy, &input.doubles, bytes, names_infinity)?;
+            to_bytes(&input.doubles, bytes)?;
         }
         Ok(&self.converted)
-    }
-}
-
-pub(crate) fn error(message: &'static str) -> PyErr {
-    if message == "infinite channel level" {
-        PyOverflowError::new_err(message)
-    } else {
-        PyValueError::new_err(message)
     }
 }
 
@@ -74,7 +64,7 @@ pub(crate) enum SendError {
 impl From<SendError> for PyErr {
     fn from(failure: SendError) -> Self {
         match failure {
-            SendError::Frame(message) => error(message),
+            SendError::Frame(message) => PyValueError::new_err(message),
             SendError::Transport(failure) => os_error(failure),
         }
     }
@@ -83,12 +73,13 @@ impl From<SendError> for PyErr {
 #[pyclass]
 pub struct RGBGather {
     indices: Vec<usize>,
+    order: [usize; 3],
     inner: Mutex<Channels>,
 }
 #[pymethods]
 impl RGBGather {
     #[new]
-    fn new(indices: Vec<usize>) -> PyResult<Self> {
+    fn new(indices: Vec<usize>, color_order: &str) -> PyResult<Self> {
         if indices.is_empty() || indices.len() > 1_000_000 {
             return Err(PyValueError::new_err("invalid RGB count"));
         }
@@ -101,31 +92,36 @@ impl RGBGather {
             }
             seen[index] = true;
         }
+        let color = Color::new(color_order, None).map_err(PyValueError::new_err)?;
         Ok(Self {
             indices,
+            order: color.order,
             inner: Mutex::new(Channels::default()),
         })
     }
     fn encode(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<Py<PyBytes>> {
-        let view = PyMemoryView::from(frame)?;
+        let mut input = Input::new(frame)?;
         let result = {
-            let mut state = self
-                .inner
-                .lock_py_attached(py)
-                .map_err(|_| PyValueError::new_err("encoder lock poisoned"))?;
-            state.snapshot(py, &view, kind, self.indices.len() * 3)?;
+            let mut state = input.lock(py, &self.inner)?;
+            state.snapshot(py, &input, kind, self.indices.len() * 3)?;
             let state = &mut *state;
-            py.detach(|| {
-                let rgb = state.convert(NumericPolicy::Wrap)?;
-                let mut output = Vec::with_capacity(rgb.len());
-                for &index in &self.indices {
-                    output.extend_from_slice(&rgb[index * 3..index * 3 + 3]);
-                }
-                Ok::<_, &'static str>(output)
+            pace::encoding(py, self.indices.len() * 3, || {
+                let rgb = state.convert()?;
+                let leds = rgb.as_chunks::<3>().0;
+                let ordered: Vec<[u8; 3]> = if self.order == Color::RGB.order {
+                    self.indices.iter().map(|&index| leds[index]).collect()
+                } else {
+                    let order = |led: [u8; 3]| self.order.map(|channel| led[channel]);
+                    self.indices
+                        .iter()
+                        .map(|&index| order(leds[index]))
+                        .collect()
+                };
+                Ok::<_, &'static str>(ordered.into_flattened())
             })
         };
-        drop(view);
-        Ok(PyBytes::new(py, &result.map_err(error)?).unbind())
+        input.release(py);
+        Ok(PyBytes::new(py, &result.map_err(PyValueError::new_err)?).unbind())
     }
 }
 
@@ -133,36 +129,34 @@ pub(crate) fn encode<F>(
     py: Python<'_>,
     frame: &Bound<'_, PyAny>,
     kind: u8,
-    count: usize,
-    policy: NumericPolicy,
+    values: usize,
     pack: F,
 ) -> PyResult<Py<PyBytes>>
 where
     F: FnOnce(&[u8]) -> Vec<u8> + Send,
 {
-    let packet = convert(py, frame, kind, count, policy, pack)?;
+    let packet = convert(py, frame, kind, values, pack)?;
     Ok(PyBytes::new(py, &packet).unbind())
 }
 
-/// Snapshot and convert the frame, then pack its RGB bytes detached.
+/// Snapshot and convert the frame, then pack its RGB bytes.
 fn convert<F, T>(
     py: Python<'_>,
     frame: &Bound<'_, PyAny>,
     kind: u8,
-    count: usize,
-    policy: NumericPolicy,
+    values: usize,
     pack: F,
 ) -> PyResult<T>
 where
     F: FnOnce(&[u8]) -> T + Send,
     T: Send,
 {
-    let view = PyMemoryView::from(frame)?;
+    let input = Input::new(frame)?;
     let mut channels = Channels::default();
-    channels.snapshot(py, &view, kind, count * 3)?;
-    let result = py.detach(|| channels.convert(policy).map(pack));
-    drop(view);
-    result.map_err(error)
+    channels.snapshot(py, &input, kind, values)?;
+    let result = pace::encoding(py, values, || channels.convert().map(pack));
+    input.release(py);
+    result.map_err(PyValueError::new_err)
 }
 
 #[pyfunction]
@@ -176,8 +170,8 @@ pub fn encode_adalight(
     if !(1..=65536).contains(&count) {
         return Err(PyValueError::new_err("invalid Adalight count"));
     }
-    let color = Color::new(order, "None").map_err(PyValueError::new_err)?;
-    encode(py, frame, kind, count, NumericPolicy::Wrap, |rgb| {
+    let color = Color::new(order, None).map_err(PyValueError::new_err)?;
+    encode(py, frame, kind, count * 3, |rgb| {
         pack_serial(b"Ada", rgb, color, 0)
     })
 }
@@ -193,7 +187,7 @@ pub fn encode_openrgb(
     if !(1..=65535).contains(&count) {
         return Err(PyValueError::new_err("invalid OpenRGB count"));
     }
-    encode(py, frame, kind, count, NumericPolicy::Wrap, |rgb| {
+    encode(py, frame, kind, count * 3, |rgb| {
         pack_openrgb(rgb, count, device_id)
     })
 }
@@ -213,9 +207,7 @@ pub fn encode_hue(
     if ids.len() != count {
         return Err(PyValueError::new_err("invalid Hue metadata"));
     }
-    encode(py, frame, kind, count, NumericPolicy::Strict, |rgb| {
-        layout.into_packet(rgb)
-    })
+    encode(py, frame, kind, count * 3, |rgb| layout.into_packet(rgb))
 }
 
 #[pyfunction]
@@ -229,7 +221,7 @@ pub fn encode_govee(
     if !(1..=255).contains(&count) {
         return Err(PyValueError::new_err("invalid Govee count"));
     }
-    encode(py, frame, kind, count, NumericPolicy::Wrap, |rgb| {
+    encode(py, frame, kind, count * 3, |rgb| {
         pack_govee(rgb, count, stretch)
     })
 }
@@ -247,8 +239,23 @@ pub fn encode_nanoleaf_anim_data(
     if ids.len() != count {
         return Err(PyValueError::new_err("invalid Nanoleaf panel layout"));
     }
-    convert(py, frame, kind, count, NumericPolicy::Clip, |rgb| {
+    convert(py, frame, kind, count * 3, |rgb| {
         pack_nanoleaf_anim_data(rgb, &ids)
+    })
+}
+
+#[pyfunction]
+pub fn encode_yeelight(
+    py: Python<'_>,
+    frame: &Bound<'_, PyAny>,
+    kind: u8,
+    method: &str,
+    message_id: u32,
+    off_for_black: bool,
+) -> PyResult<Py<PyBytes>> {
+    let method = yeelight::Method::new(method).map_err(PyValueError::new_err)?;
+    encode(py, frame, kind, 3, |rgb| {
+        yeelight::music_lines(method, [rgb[0], rgb[1], rgb[2]], message_id, off_for_black)
     })
 }
 
@@ -277,18 +284,18 @@ fn pack_openrgb(rgb: &[u8], count: usize, device_id: u32) -> Vec<u8> {
 
 /// A frame of the Adalight family: three letters, the LED count less one with its
 /// check, and every LED's channels. There is room for `more` bytes after them.
-pub(crate) fn pack_serial(letters: &[u8; 3], rgb: &[u8], color: Color, more: usize) -> Vec<u8> {
-    let count = rgb.len() / 3;
+pub(crate) fn pack_serial(letters: &[u8; 3], levels: &[u8], color: Color, more: usize) -> Vec<u8> {
+    let count = levels.len() / color.given_channels();
     let [high, low] = ((count - 1) as u16).to_be_bytes();
     let size = 6 + count * color.channels();
     let mut out = Vec::with_capacity(size + more);
     out.extend_from_slice(letters);
     out.extend_from_slice(&[high, low, high ^ low ^ 0x55]);
-    if color == Color::RGB {
-        out.extend_from_slice(rgb); // no need to fill it with zeros first
+    if color.keeps_frame() {
+        out.extend_from_slice(levels); // no need to fill it with zeros first
     } else {
         out.resize(size, 0);
-        color.apply(rgb, &mut out[6..]);
+        color.apply(levels, &mut out[6..]);
     }
     out
 }
@@ -318,8 +325,15 @@ fn pack_govee(rgb: &[u8], count: usize, stretch: bool) -> Vec<u8> {
     raw.push(raw.iter().fold(0, |sum, b| sum ^ b));
     let mut out = Vec::with_capacity(64 + raw.len().div_ceil(3) * 4);
     out.extend_from_slice(b"{\"msg\": {\"cmd\": \"razer\", \"data\": {\"pt\": \"");
+    push_base64(&mut out, &raw);
+    out.extend_from_slice(b"\"}}}");
+    out
+}
+
+/// Append the bytes as Base64 text, filled up with `=`.
+pub(crate) fn push_base64(out: &mut Vec<u8>, bytes: &[u8]) {
     const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    for chunk in raw.chunks(3) {
+    for chunk in bytes.chunks(3) {
         let a = chunk[0];
         let b = chunk.get(1).copied().unwrap_or(0);
         let c = chunk.get(2).copied().unwrap_or(0);
@@ -338,8 +352,6 @@ fn pack_govee(rgb: &[u8], count: usize, stretch: bool) -> Vec<u8> {
             },
         ]);
     }
-    out.extend_from_slice(b"\"}}}");
-    out
 }
 
 /// Text animData: panel count, then per panel its ID, one frame, RGB, white 0
@@ -362,16 +374,11 @@ fn pack_openrgb_bulk(rgb: &[u8], count: usize, device_id: u32) -> Vec<u8> {
     output[12..16].copy_from_slice(&((count * 4 + 6) as u32).to_le_bytes());
     output[16..20].copy_from_slice(&((count * 4 + 6) as u32).to_le_bytes());
     output[20..22].copy_from_slice(&(count as u16).to_le_bytes());
-    for (out, pixel) in output[22..]
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(rgb.as_chunks::<3>().0)
-    {
-        out[0] = pixel[0];
-        out[1] = pixel[1];
-        out[2] = pixel[2];
-    }
+    let color = Color {
+        white: White::Zero,
+        ..Color::RGB
+    };
+    color.apply(rgb, &mut output[22..]);
     output
 }
 
@@ -411,6 +418,23 @@ mod tests {
     }
 
     #[test]
+    fn base64_is_that_of_rfc_4648() {
+        for (bytes, text) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            let mut out = Vec::new();
+            push_base64(&mut out, bytes.as_bytes());
+            assert_eq!(out, text.as_bytes());
+        }
+    }
+
+    #[test]
     fn nanoleaf_anim_data_lists_each_panel_in_layout_order() {
         assert_eq!(
             pack_nanoleaf_anim_data(&[17, 34, 51, 0, 255, 9], &[65535, 7]),
@@ -431,7 +455,7 @@ mod tests {
             assert_eq!(&frame[..6], &header);
             assert_eq!(&frame[6..], rgb);
 
-            let color = Color::new("BRG", "Brighter").unwrap();
+            let color = Color::new("BRG", Some("brighter")).unwrap();
             let frame = pack_serial(b"Ada", &rgb, color, 7);
             assert_eq!(&frame[..6], &header);
             assert!(frame.capacity() >= frame.len() + 7);
@@ -469,7 +493,7 @@ mod tests {
             let input: Vec<u8> = (0..pixels * 3).map(|i| i as u8).collect();
             let floats: Vec<f64> = input.iter().map(|&x| x as f64 + 0.25).collect();
             let mut converted = vec![0; input.len()];
-            let color = Color::new("BRG", "None").unwrap();
+            let color = Color::new("BRG", None).unwrap();
             let repeats = if pixels < 1024 { 10000 } else { 1000 };
             for trial in 0..7 {
                 for operation in if trial % 2 == 0 {
@@ -477,20 +501,25 @@ mod tests {
                 } else {
                     [4, 3, 2, 1, 0]
                 } {
-                    if (operation == 3 && pixels > 255) || (operation == 4 && pixels > 256) {
+                    if (operation == 3 && pixels > 255)
+                        || (operation == 4 && pixels > hue::MOST_CHANNELS)
+                    {
                         continue;
                     }
-                    let ids: Vec<u8> = (0..pixels.min(256)).map(|i| i as u8).collect();
+                    let ids: Vec<u8> = (0..pixels.min(hue::MOST_CHANNELS))
+                        .map(|i| i as u8)
+                        .collect();
                     let id = b"12345678-1234-1234-1234-123456789abc";
                     let layout = HueLayout::new(id, &ids, 0).unwrap();
                     let started = Instant::now();
                     for _ in 0..repeats {
                         match operation {
                             0 => {
-                                black_box(crate::convert::wrap_f64(
+                                crate::convert::to_bytes(
                                     black_box(&floats),
                                     black_box(&mut converted),
-                                ));
+                                )
+                                .unwrap();
                             }
                             1 => {
                                 black_box(pack_serial(b"Ada", black_box(&input), color, 0));

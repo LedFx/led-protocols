@@ -1,24 +1,14 @@
 //! Owned channel snapshots and two reusable packet banks. No transport policy.
 use crate::color::Color;
 use crate::convert::to_bytes;
-use pyo3::buffer::PyBuffer;
-use pyo3::exceptions::PyValueError;
+use crate::input::Input;
 use pyo3::prelude::*;
-use pyo3::types::PyMemoryView;
 
 pub type Span = (usize, usize, usize, usize);
-
-#[derive(Clone, Copy)]
-pub enum NumericPolicy {
-    Strict,
-    Wrap,
-    Clip,
-}
 
 /// The channels of one frame: an owned copy of the caller's, and the bytes to send. Each
 /// buffer is as long as a frame, and as a boxed slice it never grows or moves.
 pub struct Levels {
-    policy: NumericPolicy,
     color: Color,
     bytes: Box<[u8]>,
     floats: Box<[f32]>,
@@ -30,14 +20,13 @@ pub struct Levels {
 }
 
 impl Levels {
-    pub fn new(count: usize, policy: NumericPolicy, color: Color) -> Result<Self, &'static str> {
-        let colored = if color == Color::RGB {
+    pub fn new(count: usize, color: Color) -> Result<Self, &'static str> {
+        let colored = if color.keeps_frame() {
             0
         } else {
             color.sent_count(count)?
         };
         Ok(Self {
-            policy,
             color,
             bytes: vec![0; count].into(),
             floats: vec![0.0; count].into(),
@@ -49,7 +38,7 @@ impl Levels {
 
     /// How many bytes `convert` gives.
     fn sent_count(&self) -> usize {
-        if self.color == Color::RGB {
+        if self.color.keeps_frame() {
             self.bytes.len()
         } else {
             self.colored.len()
@@ -59,54 +48,33 @@ impl Levels {
     /// Validate and convert a snapshot of `kind` into the bytes to send. Scratch may
     /// change on failure, so nothing may read it then.
     pub fn convert(&mut self, kind: u8) -> Result<&[u8], &'static str> {
-        // For OPC. E1.31 and DDP raise a ValueError for every invalid level.
-        let names_infinity = matches!(self.policy, NumericPolicy::Clip);
         let bytes = &mut self.channels;
         let channels = match kind {
             0 => &self.bytes,
             1 => {
-                to_bytes(self.policy, &self.floats, bytes, names_infinity)?;
+                to_bytes(&self.floats, bytes)?;
                 &self.channels
             }
             2 => {
-                to_bytes(self.policy, &self.doubles, bytes, names_infinity)?;
+                to_bytes(&self.doubles, bytes)?;
                 &self.channels
             }
             _ => return Err("unsupported snapshot kind"),
         };
-        if self.color == Color::RGB {
+        if self.color.keeps_frame() {
             return Ok(channels);
         }
         self.color.apply(channels, &mut self.colored);
         Ok(&self.colored)
     }
 
-    /// Copy once, attached, from an owning built-in memoryview acquired before
-    /// locking. Typed exports of this view cannot call the original exporter:
-    /// the owning view outlives all temporary PyBuffers, so their release cannot
-    /// release its underlying export. No typed PyBuffer survives this method.
-    pub fn snapshot(&mut self, py: Python<'_>, view: &Bound<'_, PyMemoryView>) -> PyResult<u8> {
-        let frame = view.as_any();
-        let kind;
-        if let Ok(buffer) = PyBuffer::<u8>::get(frame) {
-            if !buffer.is_c_contiguous() {
-                return Err(PyValueError::new_err("noncontiguous frame"));
-            }
-            buffer.copy_to_slice(py, &mut self.bytes)?;
-            kind = 0;
-        } else if let Ok(buffer) = PyBuffer::<f32>::get(frame) {
-            if !buffer.is_c_contiguous() {
-                return Err(PyValueError::new_err("noncontiguous frame"));
-            }
-            buffer.copy_to_slice(py, &mut self.floats)?;
-            kind = 1;
-        } else {
-            let buffer = PyBuffer::<f64>::get(frame)?;
-            if !buffer.is_c_contiguous() {
-                return Err(PyValueError::new_err("noncontiguous frame"));
-            }
-            buffer.copy_to_slice(py, &mut self.doubles)?;
-            kind = 2;
+    /// Copy a frame and say which kind it is, as `convert` takes it.
+    pub fn snapshot(&mut self, py: Python<'_>, input: &Input) -> PyResult<u8> {
+        let kind = input.kind().unwrap_or(2);
+        match kind {
+            0 => input.copy(py, &mut self.bytes)?,
+            1 => input.copy(py, &mut self.floats)?,
+            _ => input.copy(py, &mut self.doubles)?,
         }
         Ok(kind)
     }
@@ -121,14 +89,14 @@ pub struct Banks {
 }
 
 impl Banks {
-    pub fn with_policy(
+    /// For a light that takes red, green and blue as they come.
+    pub fn new(
         templates: Vec<Vec<u8>>,
         spans: Vec<Span>,
         count: usize,
         payload_offset: usize,
-        policy: NumericPolicy,
     ) -> Result<Self, &'static str> {
-        let levels = Levels::new(count, policy, Color::RGB)?;
+        let levels = Levels::new(count, Color::RGB)?;
         Self::with_levels(templates, spans, levels, payload_offset)
     }
 
@@ -180,13 +148,17 @@ impl Banks {
         Ok(())
     }
 
+    /// Every channel of the next picture at 0.
+    pub fn darken(&mut self) {
+        for &(packet, _, slot, len) in &self.spans {
+            let start = self.payload_offset + slot;
+            self.staging[packet][start..start + len].fill(0);
+        }
+    }
+
     /// See Levels::snapshot.
-    pub fn snapshot_input(
-        &mut self,
-        py: Python<'_>,
-        view: &Bound<'_, PyMemoryView>,
-    ) -> PyResult<u8> {
-        self.levels.snapshot(py, view)
+    pub fn snapshot_input(&mut self, py: Python<'_>, input: &Input) -> PyResult<u8> {
+        self.levels.snapshot(py, input)
     }
 
     #[cfg(test)]
