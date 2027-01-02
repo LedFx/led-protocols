@@ -1,0 +1,45 @@
+[package]
+name = "led-protocols-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Only cargo-fuzz sets this. Any other build needs no C++ compiler, and makes programs that
+# run a target over made-up or saved inputs: for Miri, emulators and other processors.
+[target.'cfg(fuzzing)'.dependencies]
+libfuzzer-sys = "0.4"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+
+[profile.release]
+debug = 1
+
+# Not a part of the library.
+[workspace]
+
+[[bin]]
+name = "kernels_change_mask"
+path = "fuzz_targets/kernels_change_mask.rs"
+doc = false
+
+[[bin]]
+name = "kernels_check_bytes"
+path = "fuzz_targets/kernels_check_bytes.rs"
+doc = false
+
+[[bin]]
+name = "kernels_color"
+path = "fuzz_targets/kernels_color.rs"
+doc = false
+
+[[bin]]
+name = "kernels_convert"
+path = "fuzz_targets/kernels_convert.rs"
+doc = false

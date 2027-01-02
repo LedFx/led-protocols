@@ -3,6 +3,7 @@ pub mod artnet;
 mod awa;
 pub mod buffer;
 mod change_mask;
+mod check_bytes;
 pub mod color;
 mod convert;
 pub mod ddp;
