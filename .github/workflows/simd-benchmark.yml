@@ -84,6 +84,10 @@ jobs:
       - name: Optimized paths and matched scalar control
         shell: bash
         working-directory: native
+        env:
+          # On ARM LLVM puts many constants into one. In a release, which is one unit, a
+          # test program then can't leave out the functions for Python, and doesn't link.
+          RUSTFLAGS: -C llvm-args=-enable-global-merge=false
         run: |
           PYO3_PYTHON="$(uv python find 3.12)"
           export PYO3_PYTHON
