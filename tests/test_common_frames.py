@@ -288,8 +288,8 @@ def test_both_ways_give_the_same(
 
 
 def yeelight() -> YeelightSender:
-    sender = YeelightSender._test_sender(method="set_scene", clock=lambda: 0.0)
-    sender.open_session()
+    sender = captured(lambda: YeelightSender("127.0.0.1", method="set_scene"))
+    sender.connect(0)
     token = b"0123456789abcdef" * 2
     sender._engine._test_answer(
         b'{"method":"udp_sess_token","params":{"token":"%b"}}' % token
@@ -314,8 +314,8 @@ def test_a_pixel_is_the_same_both_ways() -> None:
             for sender in (yeelight(), through_python(yeelight()))
         ]
         assert outcomes[0] == outcomes[1], frame
-    assert yeelight()._engine.send_common(levels()[:1], 0.0) is True
-    assert yeelight()._engine.send_common(levels("i8")[:1], 0.0) is None
+    assert yeelight()._engine.send_common(levels()[:1]) is True
+    assert yeelight()._engine.send_common(levels("i8")[:1]) is None
 
 
 def is_common(sender: Sender, frame: object) -> bool:

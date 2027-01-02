@@ -121,12 +121,12 @@ def _wiz(port: int) -> Opened:
 
 
 def _yeelight(port: int) -> Opened:
-    sender = YeelightSender(destination="127.0.0.1", port=port, method="set_scene")
+    sender = YeelightSender("127.0.0.1", method="set_scene", port=port)
     answer = {"id": 1, "method": "udp_sess_token", "params": {"token": "0" * 32}}
 
     def send(value: int) -> None:
-        if not sender.has_session():
-            sender.open_session()
+        if not sender.connected:
+            sender.connect(0)
             sender._engine._test_answer(json.dumps(answer).encode())
         sender.send(_frame(value))
 

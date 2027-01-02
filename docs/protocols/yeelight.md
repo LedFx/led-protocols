@@ -17,28 +17,25 @@ network can't control the lamp without it
 ([Home Assistant](https://www.home-assistant.io/integrations/yeelight/) asks for the same).
 
 ```python
-import time
-
 from led_protocols import YeelightSender
 
-sender = YeelightSender(
-    destination="192.0.2.10",
-    method="set_scene",  # or "bg_set_scene" or "bg_set_rgb"
-)
-sender.open_session()
-time.sleep(0.5)  # the answer takes a moment
-if sender.has_session():
-    sender.send(bytes([255, 128, 0]))  # one pixel
-else:
-    print("No answer yet: ask again, or look whether LAN Control is on.")
-sender.close()
+lamp = YeelightSender("192.0.2.10", method="set_scene")  # or bg_set_scene or bg_set_rgb
+try:
+    lamp.connect(timeout=0.5)
+    lamp.send(bytes([255, 128, 0]))  # one pixel
+except TimeoutError:
+    print("No answer. Is LAN Control on?")
+lamp.close()
 ```
+
+It is used [like every sender](../senders.md), but has one LED, and
+[it has a session](../senders.md#lights-with-a-session).
 
 | Argument | Default | |
 | --- | --- | --- |
-| `destination` | | The lamp: a host name, an IPv4 address or an `IPv4Address`. |
-| `port` | 55444 | |
+| `host` | | The lamp: a host name, an IPv4 address or an `IPv4Address`. |
 | `method` | | The lamp's command for a color. |
+| `port` | 55444 | |
 
 A lamp has one color, or one at its back. Take the first `method` that it lists as supported:
 
@@ -62,14 +59,18 @@ switches it on. The maker's own client has the same command for it. One model sa
 "off" but ignores it for a second after a color, so a light that is on goes to 1 percent
 first, and "off" is sent again 1.25 seconds later.
 
+`close(blackout=True)` does the same, but can't send "off" again. Such a model may stay at 1
+percent if it got a color less than a second before.
+
 ## Pace
 
 `send` keeps to 20 messages a second on average. It returns `False` when no color goes out: there
 is no session, the lamp had a message less than 50 ms before, or it has this color already. Send the next frame as
 usual. The lamp answers no frame, so a color that stays is sent again every 1.25 seconds.
 
-Keep calling `send`, also while nothing changes: it sends the keep-alive every 10 seconds and
-reads the answers.
+If your program has no new frame, call `service()` every second, which is `service_interval`. It
+sends the newest frame, also one that came too soon, and again if that is due. Both `send` and
+`service()` send the keep-alive every 10 seconds and read the answers.
 
 ## Finding a lamp
 
@@ -95,15 +96,34 @@ Lamps also announce themselves to the same address and port, with `NOTIFY` inste
 
 ## The session
 
-`open_session` asks the lamp for a session and doesn't wait. `has_session` reads the answers and
-tells when it is there. The question or the answer can get lost, so ask again, but not
-more often than once a second: each question can open another session. Give up at some point,
-since a lamp whose "LAN Control" is off opens none.
+`connect(timeout=5.0)` asks the lamp for a session and waits for the answer. `connect(0)` only asks,
+and `connected` then tells when the answer is here. The question or the answer can get lost, so the
+lamp is asked again after a second, by `connect` itself while it waits and by your next call. It is
+never asked more often, as each question can open another session. So a program with a loop of its
+own needs no more than this:
+
+```python
+import time
+
+from led_protocols import YeelightSender
+
+lamp = YeelightSender("192.0.2.10", method="set_scene")
+for frame in (bytes([255, 128, 0]), bytes([0, 128, 255])):
+    if not lamp.connected:
+        lamp.connect(0)
+    lamp.send(frame)  # False as long as there is no session
+    time.sleep(0.05)
+lamp.close()
+```
 
 A lamp has four sessions. A fifth replaces the oldest, and a lamp that lost power has none. It
-then ignores the frames without a word, and `has_session` can't know. `unanswered_keep_alives`
-tells: the specification opens a new session after more than 4, the maker's client after 3. Call
-`open_session` again then. The next frame after the answer goes out whole.
+then ignores the frames without a word. `connected` is `False` when two keep-alives in a row had no
+answer, so about 20 seconds later. The specification opens a new session after more than 4, the
+maker's client after 3. Until the new session is here, frames go on in the old one. `service()` then
+sends the newest frame again, whole.
+
+`connected` never raises. If the system reports that the lamp can't be reached, it is `False`, and the
+next call raises [the error](../errors.md).
 
 These are the messages, to UDP port 55444 and back:
 

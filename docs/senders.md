@@ -7,9 +7,11 @@ with DDPSender("192.0.2.10", 100) as light:
     light.send(bytes(300))  # red, green and blue for each of the 100 LEDs
 ```
 
-So far this holds for [`DDPSender`](protocols/ddp.md), [`LifxSender`](protocols/lifx.md),
-[`NanoleafSender`](protocols/nanoleaf.md), [`OPCSender`](protocols/opc.md),
-[`TwinklySender`](protocols/twinkly.md) and [`WizSender`](protocols/wiz.md).
+So far this holds for [`DDPSender`](protocols/ddp.md), [`HueSender`](protocols/hue.md),
+[`LifxSender`](protocols/lifx.md), [`NanoleafSender`](protocols/nanoleaf.md),
+[`OPCSender`](protocols/opc.md),
+[`TwinklySender`](protocols/twinkly.md), [`WizSender`](protocols/wiz.md) and
+[`YeelightSender`](protocols/yeelight.md).
 The pages of the other protocols say how those work.
 
 The light's address comes first, a host name, an IPv4 address or an `IPv4Address`, and then the
@@ -20,15 +22,17 @@ Some lights need more, or something else:
 
 | | |
 | --- | --- |
+| `HueSender(host, channel_ids, psk_identity=..., client_key=..., entertainment_id=...)` | The numbers of the channels, one for each LED in a frame. `host` is numeric. |
 | `LifxSender(host, pixel_count, serial=...)` | Its `serial` has no default. |
 | `NanoleafSender(host, panel_ids)` | The numbers of the panels, one for each LED in a frame. |
 | `TwinklySender(host, pixel_count, token=...)` | Its `token` has no default. |
 | `WizSender(host)` | One LED, or the number of `run_widths`. |
+| `YeelightSender(host, method=...)` | One LED. |
 
 | | |
 | --- | --- |
 | `send(frame)` | Sends a [frame](frames.md). Gives `True` if something went out. |
-| `connect(timeout=5.0)` | Opens the way to the light. `with` does it, and so does the first `send`. Only a protocol with a session waits for the light, for `timeout` seconds at most. |
+| `connect(timeout=5.0)` | Opens the way to the light. `with` does it, and so does the first `send`, but [not for Hue and Yeelight](#lights-with-a-session). |
 | `service()` | Sends the last frame again if that is due, or the newest one that had to be dropped. See below. |
 | `service_interval` | How often to call `service()` at least, in seconds, or `None` if never. |
 | `close(blackout=False)` | Ends the sender for good. `with` does it. The light keeps what it shows. |
@@ -58,6 +62,15 @@ your last frame, `service()` sends it as soon as the light can take it.
 
 Before the first frame and after `close()` it does nothing. It raises
 [the errors of `send`](errors.md).
+
+## Lights with a session
+
+Hue and Yeelight first have to open a session. There `connect()` waits for the light's answer, for
+`timeout` seconds at most, and then raises `TimeoutError`. `send` doesn't connect by itself: before
+`connect()` it raises `RuntimeError`.
+
+A session can end, for example when the light loses power. `connected` is `False` then. Call
+`connect()` again on the same sender, and `service()` brings the last picture back.
 
 ## Dark at the end
 

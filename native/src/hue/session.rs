@@ -65,7 +65,7 @@ impl Session {
 
     pub fn write(&mut self, now: Instant, bytes: &[u8]) -> Result<(), HueError> {
         if !self.connected {
-            return Err(HueError::Closed);
+            return Err(HueError::Lost);
         }
         self.endpoint
             .write(now, self.peer, bytes)

@@ -15,6 +15,11 @@ impl Clock {
         Self { start, test }
     }
 
+    /// The same in seconds since this clock was made.
+    pub fn seconds(&self, now: Instant) -> f64 {
+        self.at(now).duration_since(self.start).as_secs_f64()
+    }
+
     /// `now`, or the time of the test. Only good to compare with others of this clock.
     pub fn at(&self, now: Instant) -> Instant {
         match &self.test {

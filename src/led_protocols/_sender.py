@@ -1,5 +1,6 @@
 """What senders have in common: their class, and how the stateful ones work."""
 
+import sys
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
@@ -14,6 +15,15 @@ from led_protocols import _native
 from led_protocols._destination import SocketDestination, socket_destination
 from led_protocols._validation import _choice, _color, _integer, _levels
 from led_protocols.frames import Frame
+
+if sys.version_info >= (3, 12):
+    from typing import override
+else:
+
+    def override(method: Callable[..., None]) -> Callable[..., None]:
+        """Python 3.11 has none."""
+        return method
+
 
 Host: TypeAlias = str | IPv4Address
 ColorOrder = Literal["RGB", "RBG", "GRB", "GBR", "BRG", "BGR"]
@@ -50,7 +60,7 @@ def _on_wire(wire: Wire) -> Generator[None]:
 
 
 class _Engine(Protocol):
-    def connect(self) -> None: ...
+    def connect(self) -> object: ...
     def service(self) -> bool: ...
     def close(self, blackout: bool) -> None: ...
     @property
@@ -58,7 +68,6 @@ class _Engine(Protocol):
     @property
     def closed(self) -> bool: ...
     def _test_hold_lock(self, gate: _native._TestLockGate) -> None: ...
-    def captures(self) -> list[tuple[bytes, str]]: ...
 
 
 class Sender(ABC):
@@ -75,14 +84,14 @@ class Sender(ABC):
 
     pixel_count: int
     service_interval: float | None = None
-    _host: Host
+    _host: Host | IPv6Address
 
     if TYPE_CHECKING:
         # Read-only, so that each sender can name its own engine.
         @property
         def _engine(self) -> _Engine: ...
 
-    def __new__(cls, host: Host, *_: object, **__: object) -> Self:
+    def __new__(cls, host: Host | IPv6Address, *_: object, **__: object) -> Self:
         # Before the other arguments: calls from before 0.13 began with the count.
         if not isinstance(host, (str, IPv4Address, IPv6Address)):
             raise TypeError(
@@ -105,7 +114,9 @@ class Sender(ABC):
     def connect(self, timeout: float = 5.0) -> None:
         """Open the way to the light, as the first send does too.
 
-        Only a protocol with a session waits for the light, for timeout seconds at most.
+        Only Hue and Yeelight have a session. There connect() waits for the light, for
+        timeout seconds at most, and then raises TimeoutError. send() doesn't do this by
+        itself. When the session has ended, connect() opens a new one.
         """
         self._engine.connect()
 

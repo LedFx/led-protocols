@@ -77,7 +77,7 @@ UDP_SENDERS: dict[str, Constructor] = {
     ),
     "wiz": lambda destination: WizSender(destination),  # type: ignore[arg-type]
     "yeelight": lambda destination: YeelightSender(
-        destination=destination,  # type: ignore[arg-type]
+        destination,  # type: ignore[arg-type]
         method="set_scene",
     ),
 }
@@ -154,15 +154,14 @@ NATIVE_ENGINES: dict[str, Constructor] = {
 }
 
 
-def hue(destination: object, port: int = 2100, timeout: float = 5.0) -> HueSender:
+def hue(destination: object, port: int = 2100) -> HueSender:
     return HueSender(
-        destination=destination,  # type: ignore[arg-type]
+        destination,  # type: ignore[arg-type]
+        (7,),
         port=port,
         psk_identity=b"hue-fixture",
         client_key=bytes(range(16)),
         entertainment_id=UUID,
-        channel_ids=(7,),
-        connect_timeout=timeout,
     )
 
 
@@ -324,10 +323,10 @@ def test_hue_connect_sends_its_handshake_to_the_destination(
     with socket.socket(family, socket.SOCK_DGRAM) as peer:
         peer.bind((str(destination), 0))
         peer.settimeout(2)
-        sender = hue(destination, port=int(peer.getsockname()[1]), timeout=0.2)
+        sender = hue(destination, port=int(peer.getsockname()[1]))
         try:
             with pytest.raises(TimeoutError):
-                sender.connect()
+                sender.connect(0.2)
             record = peer.recv(65535)
             # A DTLS 1.2 handshake record carrying the ClientHello.
             assert record[0] == 22 and record[1:3] == b"\xfe\xfd"
@@ -337,7 +336,7 @@ def test_hue_connect_sends_its_handshake_to_the_destination(
 
 @pytest.mark.parametrize("destination", [2130706433, b"127.0.0.1", None])
 def test_hue_rejects_a_destination_of_the_wrong_type(destination: object) -> None:
-    with pytest.raises(TypeError, match="destination"):
+    with pytest.raises(TypeError, match="host"):
         hue(destination)
 
 
@@ -354,7 +353,6 @@ def test_native_hue_engine_rejects_a_destination_of_the_wrong_type(
             UUID.encode(),
             bytes([7]),
             0,
-            1.0,
             1.0,
             1.0,
         )

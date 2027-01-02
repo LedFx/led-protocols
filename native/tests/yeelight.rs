@@ -34,8 +34,9 @@ fn token_answer(token: &str) -> Vec<u8> {
 fn state(method: Method) -> State<Lamp> {
     let destination = "127.0.0.1:55444".parse().unwrap();
     let mut state = State::new(method, Output::new(Lamp::default(), destination));
-    state.open_session().unwrap();
+    assert!(!state.connect(0.0).unwrap());
     state.take_answer(&token_answer(std::str::from_utf8(&TOKEN).unwrap()));
+    assert!(state.connect(0.0).unwrap());
     state.output.transport.sent.clear();
     state
 }
@@ -62,7 +63,8 @@ fn a_token_is_32_digits_and_taken_once_when_asked_for() {
     let other = "0123456789abcdefABCDEF0123456789";
     state.take_answer(&token_answer(other));
     assert_eq!(state.token, Some(TOKEN));
-    state.open_session().unwrap();
+    state.is_gone = true;
+    assert!(!state.connect(1.0).unwrap());
     for wrong in [
         "",
         &other[1..],

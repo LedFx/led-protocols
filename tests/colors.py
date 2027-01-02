@@ -1,7 +1,7 @@
 """Frames to send, and the levels that have to go out for them."""
 
 from collections.abc import Callable
-from typing import Protocol, TypeVar, get_args
+from typing import Protocol, TypeVar, cast, get_args
 
 import numpy as np
 from numpy.typing import NDArray
@@ -70,6 +70,7 @@ def captured(make: Callable[[], S], wire: Wire | None = None) -> S:
         return make()
 
 
-def sent(sender: Captures) -> list[bytes]:
+def sent(sender: Captures | Sender) -> list[bytes]:
     """All datagrams of a test sender so far."""
-    return [packet for packet, _ in sender._engine.captures()]
+    engine = cast(Captures, sender)._engine
+    return [packet for packet, _ in engine.captures()]

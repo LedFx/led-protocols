@@ -3,7 +3,6 @@ use super::session::Session;
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(20);
@@ -55,11 +54,11 @@ fn check(deadline: Instant, cancel: &Cancellation) -> Result<(), HueError> {
 
 impl Client {
     pub fn connect(
-        config: HueConfig,
-        cancel: Arc<Cancellation>,
+        config: &HueConfig,
+        cancel: &Cancellation,
         deadline: Instant,
     ) -> Result<Self, HueError> {
-        check(deadline, &cancel)?;
+        check(deadline, cancel)?;
         let ip = if config.peer.is_ipv4() {
             IpAddr::V4(Ipv4Addr::UNSPECIFIED)
         } else {
@@ -76,10 +75,10 @@ impl Client {
 #[allow(private_bounds)]
 impl<I: DatagramIo> Client<I> {
     fn connect_with(
-        config: HueConfig,
+        config: &HueConfig,
         io: I,
         local: SocketAddr,
-        cancel: Arc<Cancellation>,
+        cancel: &Cancellation,
         deadline: Instant,
     ) -> Result<Self, HueError> {
         let mut client = Self {
@@ -90,20 +89,20 @@ impl<I: DatagramIo> Client<I> {
             handshake_inputs: 0,
         };
         let result = (|| {
-            check(deadline, &cancel)?;
-            let mut session = Session::new(&config, local)?;
+            check(deadline, cancel)?;
+            let mut session = Session::new(config, local)?;
             session.start(Instant::now())?;
             client.session = Some(session);
             while !client.connected() {
-                check(deadline, &cancel)?;
-                client.service_ready(Instant::now(), &cancel, Some(deadline))?;
-                client.flush(deadline, &cancel)?;
+                check(deadline, cancel)?;
+                client.service_ready(Instant::now(), cancel, Some(deadline))?;
+                client.flush(deadline, cancel)?;
                 if !client.connected() {
-                    client.wait(deadline, &cancel)?;
+                    client.wait(deadline, cancel)?;
                 }
             }
-            check(deadline, &cancel)?;
-            client.flush(deadline, &cancel)
+            check(deadline, cancel)?;
+            client.flush(deadline, cancel)
         })();
         if let Err(error) = result {
             client.dispose();
@@ -142,12 +141,7 @@ impl<I: DatagramIo> Client<I> {
     }
 
     fn collect_output(&mut self) -> Result<(), HueError> {
-        while let Some(data) = self
-            .session
-            .as_mut()
-            .ok_or(HueError::Closed)?
-            .poll_transmit()
-        {
+        while let Some(data) = self.session.as_mut().ok_or(HueError::Lost)?.poll_transmit() {
             self.enqueue(data)?;
         }
         Ok(())
@@ -165,7 +159,7 @@ impl<I: DatagramIo> Client<I> {
             if let Some(deadline) = deadline {
                 check(deadline, cancel)?;
             }
-            match self.io.as_mut().ok_or(HueError::Closed)?.send(data) {
+            match self.io.as_mut().ok_or(HueError::Lost)?.send(data) {
                 Ok(size) if size == data.len() => {
                     self.queued_bytes -= self.pending.pop_front().unwrap().len();
                 }
@@ -196,7 +190,7 @@ impl<I: DatagramIo> Client<I> {
         while !self.pending.is_empty() {
             check(deadline, cancel)?;
             let now = Instant::now();
-            let session = self.session.as_mut().ok_or(HueError::Closed)?;
+            let session = self.session.as_mut().ok_or(HueError::Lost)?;
             if session.next_timeout().is_some_and(|timeout| now >= timeout) {
                 session.timeout(now)?;
                 self.collect_output()?;
@@ -211,7 +205,13 @@ impl<I: DatagramIo> Client<I> {
 
     pub fn service(&mut self, now: Instant, cancel: &Cancellation) -> Result<(), HueError> {
         let result = self.service_ready(now, cancel, None);
-        if result.is_err() {
+        self.end_after(result)
+    }
+
+    /// An error ends the session. But a call that `close` interrupts leaves it, for the
+    /// dark picture and the goodbye.
+    fn end_after(&mut self, result: Result<(), HueError>) -> Result<(), HueError> {
+        if !matches!(result, Ok(()) | Err(HueError::Closed)) {
             self.dispose();
         }
         result
@@ -229,7 +229,7 @@ impl<I: DatagramIo> Client<I> {
         if let Some(deadline) = deadline {
             check(deadline, cancel)?;
         }
-        let session = self.session.as_mut().ok_or(HueError::Closed)?;
+        let session = self.session.as_mut().ok_or(HueError::Lost)?;
         if session.next_timeout().is_some_and(|timeout| now >= timeout) {
             session.timeout(now)?;
         }
@@ -242,12 +242,7 @@ impl<I: DatagramIo> Client<I> {
             if let Some(deadline) = deadline {
                 check(deadline, cancel)?;
             }
-            match self
-                .io
-                .as_mut()
-                .ok_or(HueError::Closed)?
-                .receive(&mut buffer)
-            {
+            match self.io.as_mut().ok_or(HueError::Lost)?.receive(&mut buffer) {
                 Ok(size) => {
                     // Bound inputs to upstream fragment/cache/future-epoch queues
                     // throughout the candidate handshake, including duplicate traffic.
@@ -259,7 +254,7 @@ impl<I: DatagramIo> Client<I> {
                     }
                     self.session
                         .as_mut()
-                        .ok_or(HueError::Closed)?
+                        .ok_or(HueError::Lost)?
                         .read(Instant::now(), buffer[..size].to_vec())?;
                     self.collect_output()?;
                 }
@@ -283,14 +278,11 @@ impl<I: DatagramIo> Client<I> {
             check(deadline, cancel)?;
             self.session
                 .as_mut()
-                .ok_or(HueError::Closed)?
+                .ok_or(HueError::Lost)?
                 .write(Instant::now(), payload)?;
             self.flush(deadline, cancel)
         })();
-        if result.is_err() {
-            self.dispose();
-        }
-        result
+        self.end_after(result)
     }
 
     pub fn close(&mut self, deadline: Instant) -> Result<(), HueError> {
@@ -300,7 +292,7 @@ impl<I: DatagramIo> Client<I> {
         let result = (|| {
             self.session
                 .as_mut()
-                .ok_or(HueError::Closed)?
+                .ok_or(HueError::Lost)?
                 .close(Instant::now())?;
             self.flush(deadline, &Cancellation::new())
         })();

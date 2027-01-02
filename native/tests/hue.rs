@@ -1,6 +1,6 @@
 use super::*;
 use std::collections::VecDeque;
-use std::sync::{Mutex, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
 #[derive(Default)]
@@ -84,9 +84,6 @@ fn config() -> HueConfig {
         "127.0.0.1:2100".parse().unwrap(),
         b"hue-fixture".to_vec(),
         (0..16).collect(),
-        Duration::from_secs(5),
-        Duration::from_millis(200),
-        Duration::from_millis(200),
     )
     .unwrap()
 }
@@ -263,10 +260,10 @@ fn expired_send_disposes_before_io() {
 fn expired_connect_has_no_io() {
     let (io, observed) = fake();
     let result = Client::connect_with(
-        config(),
+        &config(),
         io,
         "127.0.0.1:3100".parse().unwrap(),
-        Arc::new(Cancellation::new()),
+        &Cancellation::new(),
         Instant::now(),
     );
     assert!(matches!(result, Err(HueError::Timeout)));
@@ -286,10 +283,10 @@ fn deadline_is_not_renewed_by_noise() {
     thread::spawn(move || {
         done_tx
             .send(Client::connect_with(
-                config(),
+                &config(),
                 io,
                 "127.0.0.1:3100".parse().unwrap(),
-                Arc::new(Cancellation::new()),
+                &Cancellation::new(),
                 start + Duration::from_millis(30),
             ))
             .unwrap();
@@ -313,10 +310,10 @@ fn close_wakes_injected_handshake_wait() {
     thread::spawn(move || {
         done_tx
             .send(Client::connect_with(
-                config(),
+                &config(),
                 io,
                 "127.0.0.1:3100".parse().unwrap(),
-                worker_cancel,
+                &worker_cancel,
                 Instant::now() + Duration::from_secs(5),
             ))
             .unwrap();
@@ -365,7 +362,7 @@ fn service_bounds_interrupted_sends() {
 }
 
 #[test]
-fn cancelled_service_disposes_without_io() {
+fn a_service_that_close_interrupts_leaves_the_session_to_it() {
     let (io, observed) = fake();
     let mut client = candidate(io);
     let cancel = Cancellation::new();
@@ -375,6 +372,8 @@ fn cancelled_service_disposes_without_io() {
         Err(HueError::Closed)
     ));
     assert_eq!(observed.lock().unwrap().receives, 0);
+    assert!(client.session.is_some());
+    let _ = client.close(Instant::now() + Duration::from_secs(1));
     assert_disposed(&client, &observed);
 }
 
@@ -425,8 +424,8 @@ fn close_wakes_handshake_wait() {
     let worker = thread::spawn(move || {
         done_tx
             .send(Client::connect(
-                config,
-                worker_cancel,
+                &config,
+                &worker_cancel,
                 Instant::now() + Duration::from_secs(5),
             ))
             .unwrap();
@@ -479,7 +478,7 @@ fn retained_output_is_sent_once_after_would_block() {
 }
 
 #[test]
-fn cancelled_flush_disposes_retained_output() {
+fn a_send_that_close_interrupts_leaves_the_session_to_it() {
     let (mut io, observed) = fake();
     io.blocked = true;
     let mut client = candidate(io);
@@ -490,8 +489,10 @@ fn cancelled_flush_disposes_retained_output() {
         client.send(b"frame", Instant::now() + Duration::from_secs(1), &cancel),
         Err(HueError::Closed)
     ));
-    assert_disposed(&client, &observed);
     assert_eq!(observed.lock().unwrap().sends, 0);
+    assert!(client.session.is_some());
+    let _ = client.close(Instant::now() + Duration::from_millis(30));
+    assert_disposed(&client, &observed);
 }
 
 #[test]
@@ -507,10 +508,10 @@ fn continuous_noise_does_not_hide_cancellation() {
     let worker = thread::spawn(move || {
         done_tx
             .send(Client::connect_with(
-                config(),
+                &config(),
                 io,
                 "127.0.0.1:3100".parse().unwrap(),
-                worker_cancel,
+                &worker_cancel,
                 Instant::now() + Duration::from_secs(5),
             ))
             .unwrap();

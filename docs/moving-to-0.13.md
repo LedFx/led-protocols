@@ -86,3 +86,34 @@ for light, channels in ((panels, 3), (string, 4), (strip, 3)):
 New defaults: Nanoleaf's `port` 60222 and `version` 2, Twinkly's `version` 3. They are
 [not right for older Light Panels](protocols/nanoleaf.md) and
 [for older Twinklys](protocols/twinkly.md#versions).
+
+## Hue
+
+```python
+from led_protocols import HueSender
+
+# 0.12: HueSender(destination="192.0.2.10", channel_ids=(7, 12), connect_timeout=5.0, ...)
+area = HueSender(
+    "192.0.2.10",
+    (7, 12),
+    psk_identity=b"application-identity",
+    client_key=bytes.fromhex("00112233445566778899aabbccddeeff"),
+    entertainment_id="12345678-1234-1234-1234-123456789abc",
+)
+area.connect(timeout=5.0)
+area.send(bytes([255, 0, 0, 0, 128, 255]))
+area.close()
+```
+
+| 0.12 | 0.13 |
+| --- | --- |
+| `destination=` | `host`, the first argument |
+| `channel_ids=` | also the second argument |
+| `connect_timeout=5.0` | `connect(timeout=5.0)` |
+| after an error the sender was of no use | call `connect()` again |
+| `send` before `connect()` raised `ConnectionError` | `RuntimeError` |
+| any call but `close` after `close()` raised `ConnectionError` | `RuntimeError`, and `service()` does nothing |
+| `service()` only read | it also sends the last frame again, after a second |
+| `close()` raised `TimeoutError` if it took too long | it gives up without an error |
+| `send` gave nothing | it gives `True` |
+| errors had no `errno` | they have the system's |

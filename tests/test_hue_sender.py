@@ -1,14 +1,23 @@
 """Public owned Hue sender; strict independent oracle uses dummy credentials."""
 
+import errno
+import os
+import socket
 import subprocess
-from collections.abc import Iterator
+import sys
+import time
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from ipaddress import IPv6Address
+from pathlib import Path
 from threading import Thread
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
+from colors import captured
 from hue_support import (
+    BridgeRelay,
     StrictOracle,
     lifecycle_watchdog,
     openssl_executable,
@@ -17,6 +26,7 @@ from hue_support import (
 )
 
 from led_protocols import _native
+from led_protocols._sender import Wire
 from led_protocols.frames import Frame
 
 UUID = "12345678-1234-1234-1234-123456789abc"
@@ -28,14 +38,20 @@ def make_sender(port: int = 2100, send_timeout: float = 0.2) -> "HueSender":
     from led_protocols.hue import HueSender
 
     return HueSender(
-        destination="127.0.0.1",
+        "127.0.0.1",
+        (7,),
         port=port,
         psk_identity=IDENTITY,
         client_key=KEY,
         entertainment_id=UUID,
-        channel_ids=(7,),
         send_timeout=send_timeout,
     )
+
+
+def messages(plaintext: bytes) -> list[bytes]:
+    """Those of an area with one channel."""
+    assert len(plaintext) % 59 == 0
+    return [plaintext[i : i + 59] for i in range(0, len(plaintext), 59)]
 
 
 # Missing root export or eager socket/session construction breaks this lifecycle.
@@ -46,20 +62,24 @@ def test_constructor_is_inert_and_root_export_is_canonical() -> None:
     assert HueSender is Canonical
     sender = make_sender()
     assert not sender.connected and not sender.closed
+    assert repr(sender) == "HueSender('127.0.0.1', 1 LED)"
+    sender.service()
     sender.close()
-    sender.close()
+    sender.close(blackout=True)
     assert sender.closed and not sender.connected
-    with pytest.raises(ConnectionError):
-        sender.connect()
+    sender.service()
+    for call in (sender.connect, lambda: sender.send(bytes(3))):
+        with pytest.raises(RuntimeError, match="^sender closed$"):
+            call()
 
 
 @pytest.mark.parametrize("timeout", [0, -1, float("nan"), float("inf"), True, 1e308])
-@pytest.mark.parametrize("field", ["connect_timeout", "send_timeout", "close_timeout"])
+@pytest.mark.parametrize("field", ["send_timeout", "close_timeout"])
 def test_invalid_timeout_is_rejected(timeout: float, field: str) -> None:
     from led_protocols.hue import HueSender
 
     arguments: dict[str, object] = {
-        "destination": "127.0.0.1",
+        "host": "127.0.0.1",
         "psk_identity": IDENTITY,
         "client_key": KEY,
         "entertainment_id": UUID,
@@ -70,11 +90,19 @@ def test_invalid_timeout_is_rejected(timeout: float, field: str) -> None:
         HueSender(**arguments)  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize("timeout", [-1, float("nan"), float("inf"), True, 1e308, "1"])
+def test_connect_refuses_a_time_that_cannot_be(timeout: float) -> None:
+    sender = make_sender()
+    with pytest.raises((TypeError, ValueError)):
+        sender.connect(timeout)
+    sender.close()
+
+
 @pytest.mark.parametrize(
     "field,value",
     [
-        ("destination", "localhost"),
-        ("destination", "[::1]"),
+        ("host", "localhost"),
+        ("host", "[::1]"),
         ("port", 0),
         ("port", 65536),
         ("port", True),
@@ -102,7 +130,7 @@ def test_constructor_rejects_invalid_metadata(field: str, value: object) -> None
     from led_protocols.hue import HueSender
 
     arguments: dict[str, object] = {
-        "destination": "127.0.0.1",
+        "host": "127.0.0.1",
         "psk_identity": IDENTITY,
         "client_key": KEY,
         "entertainment_id": UUID,
@@ -118,11 +146,11 @@ def test_numeric_addresses_do_not_connect_in_constructor(destination: str) -> No
     from led_protocols.hue import HueSender
 
     sender = HueSender(
-        destination=destination,
+        destination,
+        tuple(range(256)),
         psk_identity=b"id\0opaque",
         client_key=KEY,
         entertainment_id=UUID,
-        channel_ids=tuple(range(256)),
     )
     assert not sender.connected
     sender.close()
@@ -132,9 +160,52 @@ def test_send_requires_connection_and_matching_count() -> None:
     sender = make_sender()
     with pytest.raises(ValueError):
         sender.send(bytes(6))
-    with pytest.raises(ConnectionError):
-        sender.send(bytes(3))
+    for frame in (bytes(3), np.zeros((1, 3), ">f4")):
+        with pytest.raises(RuntimeError, match=r"^call connect\(\) first$"):
+            sender.send(frame)
     sender.close()
+
+
+def test_a_call_from_before_0_13_says_that_the_host_comes_first() -> None:
+    from led_protocols.hue import HueSender
+
+    make: Callable[..., HueSender] = HueSender
+    with pytest.raises(TypeError, match="host"):
+        make(
+            destination="127.0.0.1",
+            channel_ids=(7,),
+            psk_identity=IDENTITY,
+            client_key=KEY,
+            entertainment_id=UUID,
+        )
+
+
+def test_connect_without_time_gives_up_at_once_and_may_be_tried_again() -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as silent:
+        silent.bind(("127.0.0.1", 0))
+        sender = make_sender(silent.getsockname()[1])
+        for timeout in (0, 0.05, 0.05):
+            with pytest.raises(TimeoutError):
+                sender.connect(timeout)
+            assert not sender.connected and not sender.closed
+            assert sender._engine._test_holds() == (False, True)
+        with pytest.raises(ConnectionError, match="call connect\\(\\) again"):
+            sender.send(bytes(3))
+        sender.close()
+    assert sender._engine._test_holds() == (False, False)
+
+
+def test_a_bridge_that_is_off_is_refused_with_the_number_of_the_error() -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as closed:
+        closed.bind(("127.0.0.1", 0))
+        port = closed.getsockname()[1]
+    with pytest.raises(ConnectionRefusedError) as error, make_sender(port) as sender:
+        raise AssertionError("the block ran")
+    assert error.value.errno == errno.ECONNREFUSED
+    sender = make_sender(port)
+    with pytest.raises(ConnectionRefusedError):
+        sender.connect()
+    sender.close(blackout=True)
 
 
 @pytest.fixture
@@ -200,12 +271,12 @@ def test_literal_vectors_and_sequence_is_constant(
 
     identifier = "12345678-1234-5678-1234-567812345678"
     sender = HueSender(
-        destination="127.0.0.1",
+        "127.0.0.1",
+        ids,
         port=oracle.port,
         psk_identity=IDENTITY,
         client_key=KEY,
         entertainment_id=identifier,
-        channel_ids=ids,
         sequence=sequence,
     )
     expected = prefix + identifier.encode() + bytes.fromhex(suffix)
@@ -282,12 +353,12 @@ def test_uppercase_uuid_is_preserved(oracle: StrictOracle) -> None:
     from led_protocols.hue import HueSender
 
     sender = HueSender(
-        destination="127.0.0.1",
+        "127.0.0.1",
+        (7,),
         port=oracle.port,
         psk_identity=IDENTITY,
         client_key=KEY,
         entertainment_id=UUID.upper(),
-        channel_ids=(7,),
     )
     try:
         sender.connect()
@@ -311,7 +382,7 @@ def test_snapshot_owns_mutable_frame_before_session_lock(oracle: StrictOracle) -
 
     def send() -> None:
         try:
-            sender._engine._test_send_after_snapshot(frame, 0, gate)
+            sender._engine._test_send_after_snapshot(frame, gate)
         except BaseException as exc:  # noqa: BLE001 - propagate worker failures
             failures.append(exc)
 
@@ -349,7 +420,7 @@ def test_buffer_callbacks_can_reenter_service(oracle: StrictOracle) -> None:
             calls.append("release")
 
     try:
-        sender._engine.send(Exporter(), 0)
+        sender._engine.send(Exporter())
         assert oracle.receive(59, 2)[52:] == b"\7\1\1\2\2\3\3"
         assert calls == ["acquire", "release"]
     finally:
@@ -377,7 +448,7 @@ def test_silent_connect_has_bounded_timeout_and_releases_resources() -> None:
 
 
 @pytest.mark.hue_oracle
-def test_failed_connect_cannot_reconnect(oracle: StrictOracle) -> None:
+def test_a_failed_connect_may_be_tried_again(oracle: StrictOracle) -> None:
     lifecycle_watchdog("failed", oracle.port)
     oracle.expect_no_plaintext(0.03)
 
@@ -392,8 +463,6 @@ def test_simultaneous_send_service_close_releases_connected_owner(
 
 @pytest.mark.hue_oracle
 def test_all_256_unique_channels_are_representable(oracle: StrictOracle) -> None:
-    import socket
-
     from led_protocols.encoders import encode_hue
     from led_protocols.hue import HueSender
 
@@ -420,12 +489,12 @@ def test_all_256_unique_channels_are_representable(oracle: StrictOracle) -> None
     ids = tuple(range(256))
     frame = bytes([1, 2, 3]) * 256
     sender = HueSender(
-        destination="127.0.0.1",
+        "127.0.0.1",
+        ids,
         port=oracle.port,
         psk_identity=IDENTITY,
         client_key=KEY,
         entertainment_id=UUID,
-        channel_ids=ids,
     )
     try:
         sender.connect()
@@ -448,13 +517,12 @@ def test_connected_connect_is_a_noop_even_when_engine_is_busy(
     from led_protocols.hue import HueSender
 
     sender = HueSender(
-        destination="127.0.0.1",
+        "127.0.0.1",
+        (7,),
         port=oracle.port,
         psk_identity=IDENTITY,
         client_key=KEY,
         entertainment_id=UUID,
-        channel_ids=(7,),
-        connect_timeout=1.0,
     )
     sender.connect()
     gate = _native._TestLockGate()
@@ -481,147 +549,205 @@ def test_connected_connect_is_a_noop_even_when_engine_is_busy(
 
 
 @pytest.mark.hue_oracle
-@pytest.mark.parametrize("operation", ["send", "close"])
-def test_expired_idle_operation_disposes_client_and_socket(
-    oracle: StrictOracle, operation: str
+def test_a_send_that_waited_too_long_leaves_the_session(oracle: StrictOracle) -> None:
+    sender = make_sender(oracle.port, send_timeout=0.01)
+    sender.connect()
+    gate = _native._TestLockGate()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        late = pool.submit(
+            sender._engine._test_send_after_snapshot, bytes([1, 2, 3]), gate
+        )
+        try:
+            # The time runs from before the gate.
+            gate.wait_entered()
+            time.sleep(0.02)
+        finally:
+            gate.release()
+        with pytest.raises(TimeoutError):
+            late.result(timeout=30)
+    oracle.expect_no_plaintext(0.03)
+    assert sender.connected
+    sender.close(blackout=True)
+    assert oracle.receive(59, 2)[52:] == bytes([7, 0, 0, 0, 0, 0, 0])
+
+
+@pytest.mark.hue_oracle
+@pytest.mark.parametrize("is_busy", [False, True])
+def test_a_close_without_time_ends_the_session_and_drops_the_key(
+    oracle: StrictOracle, is_busy: bool
 ) -> None:
     from led_protocols.hue import HueSender
 
     before = socket_handles()
     sender = HueSender(
-        destination="127.0.0.1",
+        "127.0.0.1",
+        (7,),
         port=oracle.port,
         psk_identity=IDENTITY,
         client_key=KEY,
         entertainment_id=UUID,
-        channel_ids=(7,),
-        send_timeout=1e-9,
         close_timeout=1e-9,
     )
     sender.connect()
     connected = socket_handles()
-    owned = None if before is None or connected is None else connected - before
-    if owned is not None:
-        assert len(owned) == 1
-    try:
-        with pytest.raises(TimeoutError):
-            if operation == "send":
-                sender.send(bytes(3))
-            else:
-                sender.close()
-        assert not sender.connected
-        remaining = socket_handles()
-        if owned is not None and remaining is not None:
-            assert owned.isdisjoint(remaining), (
-                "terminal idle operation retained UDP socket"
-            )
-        assert not sender._engine._test_has_client()
-        oracle.expect_no_plaintext(0.03)
-    finally:
-        try:
-            sender.close()
-        except TimeoutError:
-            pass  # This tiny cleanup budget may expire; resources must already be gone.
+    assert sender._engine._test_holds() == (True, True)
+    gate = _native._TestLockGate()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        holders = [pool.submit(sender._engine._test_hold_lock, gate)] * is_busy
+        if is_busy:
+            gate.wait_entered()
+        sender.close(blackout=True)
+        assert sender.closed and not sender.connected
+        gate.release()
+        for holder in holders:
+            # The call that outlasted close cleans up.
+            holder.result(timeout=30)
+    assert sender._engine._test_holds() == (False, False)
+    if before is not None and connected is not None:
+        assert len(connected - before) == 1
+        assert socket_handles() == before
+    oracle.expect_no_plaintext(0.03)
 
 
 @pytest.mark.hue_oracle
-def test_snapshot_expiry_disposes_idle_client_before_return(
+def test_service_sends_the_newest_frame_again_after_a_second(
     oracle: StrictOracle,
 ) -> None:
-    from threading import Event
-
-    from led_protocols.hue import HueSender
-
-    before = socket_handles()
-    sender = HueSender(
-        destination="127.0.0.1",
-        port=oracle.port,
-        psk_identity=IDENTITY,
-        client_key=KEY,
-        entertainment_id=UUID,
-        channel_ids=(7,),
-        send_timeout=0.01,
-    )
+    now = 0.0
+    wire = Wire(clock=lambda: now)
+    sender = captured(lambda: make_sender(oracle.port), wire)
     sender.connect()
-    connected = socket_handles()
-    owned = None if before is None or connected is None else connected - before
-    gate = _native._TestLockGate()
-    failures: list[BaseException] = []
+    sender.service()
+    oracle.expect_no_plaintext(0.03)
+    sender.send(bytes([1, 2, 3]))
+    sender.send(bytes([4, 5, 6]))
+    now = 0.99
+    sender.service()
+    assert sender.service_interval == 1.0
+    now = 1.0
+    sender.service()
+    sender.service()
+    now = 2.1
+    sender.service()
+    sender.close()
+    colors = [message[53::2] for message in messages(oracle.receive(59 * 4, 2))]
+    assert colors == [bytes([1, 2, 3]), *[bytes([4, 5, 6])] * 3]
 
-    def send() -> None:
-        try:
-            sender._engine._test_send_after_snapshot(bytes(3), 0, gate)
-        except BaseException as exc:  # noqa: BLE001 - propagate worker failures
-            failures.append(exc)
 
-    thread = Thread(target=send)
-    thread.start()
-    try:
-        gate.wait_entered()
-        # The gate is after snapshot and after the absolute budget starts.
-        # Waiting longer than that budget deterministically expires it.
-        Event().wait(0.02)
-        gate.release()
-        thread.join(3)
-        assert not thread.is_alive() and not gate.timed_out
-        assert len(failures) == 1 and isinstance(failures[0], TimeoutError), failures
-        remaining = socket_handles()
-        if owned is not None and remaining is not None:
-            assert len(owned) == 1 and owned.isdisjoint(remaining)
-        assert not sender._engine._test_has_client()
-        assert not sender.connected
-        oracle.expect_no_plaintext(0.03)
-    finally:
-        gate.release()
-        thread.join(3)
+@pytest.mark.hue_oracle
+def test_after_a_lost_session_the_same_sender_connects_again() -> None:
+    with BridgeRelay() as relay:
+        sender = make_sender(relay.port)
+        for number in range(1, 4):
+            with StrictOracle(oracle_executable(), IDENTITY, KEY) as bridge:
+                relay.lead_to(bridge.port)
+                sender.connect()
+                assert sender.connected
+                if number > 1:
+                    # The picture from before, which the new session has not shown.
+                    sender.service()
+                    assert bridge.receive(59, 2)[53::2] == bytes([number - 1] * 3)
+                sender.send(bytes([number] * 3))
+                size = 59 if number == 1 else 118
+                assert bridge.receive(size, 2)[-6::2] == bytes([number] * 3)
+                bridge.command("close")
+                give_up_at = time.monotonic() + 30
+                with pytest.raises(ConnectionError):
+                    while time.monotonic() < give_up_at:
+                        sender.service()
+                        time.sleep(0.005)
+                assert not sender.connected and not sender.closed
+                with pytest.raises(ConnectionError, match="call connect\\(\\) again"):
+                    sender.send(bytes([number] * 3))
         sender.close()
 
 
 @pytest.mark.hue_oracle
-def test_close_cancellation_after_successful_finish_disposes_owner_resources(
+def test_nothing_follows_the_dark_picture_of_another_thread(
     oracle: StrictOracle,
 ) -> None:
-    from led_protocols.hue import HueSender
-
-    before = socket_handles()
-    sender = HueSender(
-        destination="127.0.0.1",
-        port=oracle.port,
-        psk_identity=IDENTITY,
-        client_key=KEY,
-        entertainment_id=UUID,
-        channel_ids=(7,),
-        close_timeout=1e-9,
-    )
+    sender = make_sender(oracle.port, send_timeout=30.0)
     sender.connect()
-    connected = socket_handles()
-    owned = None if before is None or connected is None else connected - before
-    gate = _native._TestLockGate()
-    failures: list[BaseException] = []
 
-    def hold_finished_owner() -> None:
-        try:
-            sender._engine._test_hold_after_finish(gate)
-        except BaseException as exc:  # noqa: BLE001 - propagate worker failures
-            failures.append(exc)
+    def program() -> int:
+        sent = 0
+        while True:
+            try:
+                sender.send(bytes([1, 2, 3]))
+            except RuntimeError as error:
+                assert str(error) == "sender closed"
+                return sent
+            sent += 1
+            sender.service()
 
-    thread = Thread(target=hold_finished_owner)
-    thread.start()
-    try:
-        gate.wait_entered()  # Native owner passed finish successfully and still holds the mutex.
-        with pytest.raises(TimeoutError):
-            sender.close()
-        assert sender.closed and not sender.connected
-    finally:
-        gate.release()
-        thread.join(3)
-    assert not thread.is_alive() and not gate.timed_out
-    assert not failures, failures
-    remaining = socket_handles()
-    if owned is not None and remaining is not None:
-        assert len(owned) == 1 and owned.isdisjoint(remaining)
-    assert not sender._engine._test_has_client()
-    oracle.expect_no_plaintext(0.03)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        running = pool.submit(program)
+        oracle.receive(59 * 10, 30)
+        sender.close(blackout=True)
+        frames = running.result(timeout=30)
+    # UDP may lose some, and the one that close interrupted may have gone out.
+    time.sleep(0.1)
+    *others, last = messages(oracle.receive(59, 2))
+    assert 10 <= len(others) <= frames + 1
+    assert {message[53::2] for message in others} == {bytes([1, 2, 3])}
+    assert last[53:] == bytes(6)
+
+
+@pytest.mark.hue_oracle
+def test_the_key_is_in_no_repr_and_no_error(
+    oracle: StrictOracle, capfd: pytest.CaptureFixture[str]
+) -> None:
+    sender = make_sender(oracle.port)
+    sender.connect()
+    texts = [repr(sender), repr(vars(sender)), repr(sender._engine)]
+    oracle.command("close")
+    calls: tuple[Callable[[], object], ...] = (
+        lambda: sender.send(bytes(4)),
+        lambda: [(sender.service(), time.sleep(0.005)) for _ in range(2000)],
+        lambda: sender.send(bytes(3)),
+        lambda: sender.connect(0),
+        lambda: (sender.close(), sender.connect()),
+        lambda: make_sender(0),
+    )
+    for call in calls:
+        with pytest.raises((ValueError, OSError, RuntimeError)) as error:
+            call()
+        texts += [repr(error.value), str(error.value), repr(error.value.__context__)]
+    texts += capfd.readouterr()
+    for text in texts:
+        for secret in (KEY.hex(), repr(KEY)[2:-1], str(list(KEY))[1:-1]):
+            assert secret not in text
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads its memory from /proc")
+@pytest.mark.parametrize(
+    "connects",
+    [False, pytest.param(True, marks=pytest.mark.hue_oracle)],
+    ids=["unconnected", "connected"],
+)
+def test_close_overwrites_the_key_in_memory(connects: bool) -> None:
+    script = Path(__file__).with_name("hue_key_in_memory.py")
+    key = os.urandom(16)
+    command = [sys.executable, str(script), key.hex()]
+
+    def run(port: int) -> list[int]:
+        result = subprocess.run(
+            [*command, str(port)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        return [int(count) for count in result.stdout.split()]
+
+    if connects:
+        with StrictOracle(oracle_executable(), IDENTITY, key) as bridge:
+            open_, closed = run(bridge.port)
+    else:
+        open_, closed = run(0)
+    assert open_ > 0
+    assert closed == 0
 
 
 @pytest.mark.hue_oracle
@@ -630,8 +756,6 @@ def test_close_cancellation_after_successful_finish_disposes_owner_resources(
 def test_ipv6_authenticated_literal_frames(
     sequence: int, destination: str | IPv6Address
 ) -> None:
-    import socket
-
     from led_protocols.hue import HueSender
 
     try:
@@ -641,12 +765,12 @@ def test_ipv6_authenticated_literal_frames(
         pytest.skip(f"IPv6 loopback unavailable: {exc}")
     with StrictOracle(oracle_executable(), IDENTITY, KEY, ipv6=True) as peer:
         sender = HueSender(
-            destination=destination,
+            destination,
+            (7,),
             port=peer.port,
             psk_identity=IDENTITY,
             client_key=KEY,
             entertainment_id=UUID,
-            channel_ids=(7,),
             sequence=sequence,
         )
         expected = (
@@ -668,8 +792,6 @@ def test_ipv6_authenticated_literal_frames(
 
 @pytest.mark.hue_oracle
 def test_idle_peer_close_notify_service_disposes_and_send_fails() -> None:
-    import time
-
     with StrictOracle(oracle_executable(), IDENTITY, KEY) as peer:
         sender = make_sender(peer.port)
         sender.connect()
@@ -684,11 +806,11 @@ def test_idle_peer_close_notify_service_disposes_and_send_fails() -> None:
                 assert time.monotonic() < deadline, "idle peer alert was not detected"
                 time.sleep(0.005)
             assert not sender.connected
-            assert not sender._engine._test_has_client()
+            assert not sender._engine._test_holds()[0]
             with pytest.raises(ConnectionError):
                 sender.send(bytes(3))
-            with pytest.raises(ConnectionError):
-                sender.connect()
+            with pytest.raises((ConnectionError, TimeoutError)):
+                sender.connect(0.1)  # this peer takes one session only
             peer.expect_no_plaintext(0.03)
         finally:
             sender.close()
@@ -772,17 +894,16 @@ def test_public_sender_rejects_independent_peer(rejection: str) -> None:
         "PSK-AES128-CCM" if rejection == "suite" else "PSK-AES128-GCM-SHA256",
     ) as peer:
         sender = HueSender(
-            destination="127.0.0.1",
+            "127.0.0.1",
+            (7,),
             port=peer.port,
             psk_identity=b"wrong" if rejection == "identity" else IDENTITY,
             client_key=b"\xff" * 16 if rejection == "key" else KEY,
             entertainment_id=UUID,
-            channel_ids=(7,),
-            connect_timeout=0.3,
         )
         try:
             with pytest.raises((ConnectionError, TimeoutError)):
-                sender.connect()
+                sender.connect(0.3)
             assert not sender.connected
             peer.expect_no_plaintext(0.03)
             assert not peer.authenticated

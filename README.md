@@ -92,11 +92,12 @@ and floats are cut off, not rounded. NaN raises `ValueError`. OSC sends the leve
 - `OSError`: the system could not send, or not in time. It is a `ConnectionRefusedError` if
   nothing listens on the light's port, and has the `errno` `EHOSTUNREACH` or `ENETUNREACH` if
   there is no way to the light.
-- `RuntimeError`: the sender is closed.
+- `RuntimeError`: the sender is closed, or it is for Hue or Yeelight, which have a session, and
+  `connect()` was not called yet.
 
 A `send` that succeeds doesn't prove that the light is there, because UDP has no answer. The
 error often comes with a later `send`. Multicast and broadcast never report a light that is
-gone. `HueSender` has a session and raises `ConnectionError` and `TimeoutError` too.
+gone. Hue and Yeelight do answer: their `connect()` raises `TimeoutError` if none came in time.
 [More about errors](https://github.com/LedFx/led-protocols/blob/main/docs/errors.md).
 
 An address is a `str` or an `ipaddress.IPv4Address`. Strings can be host names, which are
@@ -111,10 +112,10 @@ Threads can share a sender. Its calls wait for each other, so frames never mix.
 that waits for a call of another thread. It copies the frame with the GIL and then lets it
 go: other Python threads run while it converts, packs and sends. In an `asyncio` program
 call it in a worker thread if 200 ms are too long for your event loop, and
-`HueSender.connect()` always.
+`connect()` of Hue and Yeelight always.
 
-The library starts no threads. DDP, E1.31, Hue, LIFX, Twinkly and WiZ need a call of `service()`
-from time to time if your program sends no frames.
+The library starts no threads. DDP, E1.31, Hue, LIFX, Twinkly, WiZ and Yeelight need a call of
+`service()` from time to time if your program sends no frames.
 On free-threaded Python the GIL stays off.
 
 `close()` can be called twice.

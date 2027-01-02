@@ -54,6 +54,15 @@ def _integer(value: int, name: str, low: int, high: int) -> None:
 _UUID = re.compile("[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
 
 
+def _seconds(value: float, name: str) -> float:
+    """A time to wait, which can be 0."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{name} must be a number of seconds")
+    if not 0 <= value < float("inf"):
+        raise ValueError(f"{name} must be 0 or more, and finite")
+    return value
+
+
 def _hue_layout(
     entertainment_id: str, channel_ids: tuple[int, ...], sequence: int
 ) -> bytes:
