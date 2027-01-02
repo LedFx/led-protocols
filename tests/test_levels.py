@@ -158,17 +158,19 @@ def dmx_usb_pro(frame: NDArray[np.generic]) -> list[bytes]:
 
 
 ENCODERS: dict[str, Packets] = {
-    "adalight": lambda frame: [encode_adalight(frame, "GRB")],
-    "awa": lambda frame: [encode_awa(frame, "GRB", white_mode="Accurate")],
+    "adalight": lambda frame: [encode_adalight(frame, color_order="GRB")],
+    "awa": lambda frame: [encode_awa(frame, color_order="GRB", white_mode="accurate")],
     "dmx_usb_pro": dmx_usb_pro,
     # It has one LED. The sender takes its frames in the same way.
     "yeelight": lambda frame: [
-        encode_yeelight(led, "set_scene") for led in (frame[:1], frame[1:])
+        encode_yeelight(led, method="set_scene") for led in (frame[:1], frame[1:])
     ],
     "openrgb": lambda frame: [encode_openrgb(frame, 0)],
-    "hue": lambda frame: [encode_hue(frame, AREA, (0, 1), 0)],
-    "govee": lambda frame: [encode_govee(frame, True)],
-    "nanoleaf": lambda frame: [encode_nanoleaf_anim_data(frame, 2, (1, 2)).encode()],
+    "hue": lambda frame: [encode_hue(frame, (0, 1), entertainment_id=AREA, sequence=0)],
+    "govee": lambda frame: [encode_govee(frame, stretch=True)],
+    "nanoleaf": lambda frame: [
+        encode_nanoleaf_anim_data(frame, (1, 2), version=2).encode()
+    ],
     "gather": lambda frame: [RGBGather((1, 0)).encode(frame)],
 }
 ALL = {

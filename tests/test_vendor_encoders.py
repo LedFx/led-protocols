@@ -1,17 +1,21 @@
 """Independent wire fixtures for session-owned vendor transports."""
 
 import base64
+import functools
+import itertools
 import json
 import struct
+from collections.abc import Callable
 from typing import cast
 
 import numpy as np
 import pytest
-from colors import captured
+from colors import ORDERS, captured, expected, frame_of
 from numpy.typing import DTypeLike, NDArray
 
 from led_protocols import Frame, NanoleafSender
 from led_protocols import encoders as vendor
+from led_protocols._sender import ColorOrder
 
 
 @pytest.mark.parametrize(
@@ -25,9 +29,11 @@ from led_protocols import encoders as vendor
         ("BGR", b"\x33\x22\x11"),
     ],
 )
-def test_adalight_one_pixel_receiver_count(order: str, payload: bytes) -> None:
+def test_adalight_one_pixel_receiver_count(order: ColorOrder, payload: bytes) -> None:
     assert (
-        vendor.encode_adalight(np.array([[17, 34, 51]], dtype=np.uint8), order)
+        vendor.encode_adalight(
+            np.array([[17, 34, 51]], dtype=np.uint8), color_order=order
+        )
         == b"Ada\0\0\x55" + payload
     )
 
@@ -38,7 +44,7 @@ def test_adalight_back_to_back_stream_receiver() -> None:
         np.array([[1, 2, 3]], dtype=np.uint8),
         np.array([[4, 5, 6], [7, 8, 9]], dtype=np.uint8),
     ]
-    stream = b"".join(vendor.encode_adalight(f, "RGB") for f in frames)
+    stream = b"".join(vendor.encode_adalight(f, color_order="RGB") for f in frames)
     pending = bytearray()
     delivered = []
     for byte in stream:
@@ -56,12 +62,12 @@ def test_adalight_back_to_back_stream_receiver() -> None:
 
 
 @pytest.mark.parametrize("order", ["RGB", "GBR"])
-def test_awa_is_adalight_with_check_bytes(order: str) -> None:
+def test_awa_is_adalight_with_check_bytes(order: ColorOrder) -> None:
     for dtype in (np.uint8, np.int16, np.float32, np.float64, np.longdouble, ">f4"):
         frame = np.arange(-300, 300).astype(dtype).reshape(-1, 3)[::-2]
-        packet = vendor.encode_awa(frame, order)
+        packet = vendor.encode_awa(frame, color_order=order)
         assert packet[:3] == b"Awa"
-        assert packet[3:-3] == vendor.encode_adalight(frame, order)[3:]
+        assert packet[3:-3] == vendor.encode_adalight(frame, color_order=order)[3:]
 
 
 @pytest.mark.parametrize(
@@ -84,24 +90,65 @@ def test_awa_refuses_the_frames_that_adalight_refuses(bad: object) -> None:
     errors = []
     for encode in (vendor.encode_adalight, vendor.encode_awa):
         with pytest.raises((TypeError, ValueError)) as caught:
-            encode(cast(Frame, bad), "RGB")
+            encode(cast(Frame, bad))
         errors.append((caught.type, str(caught.value)))
     assert errors[0] == errors[1]
 
 
 def test_awa_refuses_settings_that_no_board_takes() -> None:
     led, calibration = bytes(3), vendor.AwaCalibration(255, 160, 160, 160)
-    for order in ("", "rgb", "RGBW"):
-        with pytest.raises(ValueError, match="invalid RGB order"):
-            vendor.encode_awa(led, order)
-    with pytest.raises(ValueError, match="invalid white mode"):
-        vendor.encode_awa(led, "RGB", white_mode="White")
+    makers: tuple[Callable[..., object], ...] = (
+        functools.partial(vendor.encode_adalight, led),
+        functools.partial(vendor.encode_awa, led),
+        functools.partial(vendor.RGBGather, (0,)),
+    )
+    for make, order in itertools.product(makers, ("", "rgb", "RGBW")):
+        with pytest.raises(ValueError, match="color_order must be one of 'RGB', "):
+            make(color_order=order)
+    for white in ("None", "White", "Zero"):
+        with pytest.raises(ValueError, match="white_mode must be one of 'zero', "):
+            vendor.encode_awa(led, white_mode=white)  # type: ignore[arg-type]
+    for frame in (led, bytes(5), np.zeros((1, 3)), np.zeros((4097, 4))):
+        with pytest.raises(ValueError):
+            vendor.encode_awa(frame, white_mode="given")
     with pytest.raises(ValueError, match="white that the receiver makes"):
-        vendor.encode_awa(led, "RGB", white_mode="Zero", calibration=calibration)
+        vendor.encode_awa(led, white_mode="zero", calibration=calibration)
     with pytest.raises(ValueError, match="gain must be between 0 and 255"):
         vendor.AwaCalibration(256, 0, 0, 0)
     with pytest.raises(TypeError, match="blue must be an integer"):
         vendor.AwaCalibration(0, 0, 0, cast(int, 1.5))
+
+
+def test_the_defaults_are_those_of_the_senders() -> None:
+    led = bytes([1, 2, 3])
+    area = "12345678-1234-1234-1234-123456789abc"
+    assert vendor.encode_adalight(led) == vendor.encode_adalight(led, color_order="RGB")
+    assert vendor.encode_awa(led) == vendor.encode_awa(
+        led, color_order="RGB", white_mode=None, calibration=None
+    )
+    assert vendor.encode_govee(led) == vendor.encode_govee(led, stretch=True)
+    assert vendor.encode_hue(led, (7,), entertainment_id=area) == vendor.encode_hue(
+        led, (7,), entertainment_id=area, sequence=0
+    )
+    nanoleaf = vendor.encode_nanoleaf_anim_data
+    assert nanoleaf(led, (7,)) == nanoleaf(led, (7,), version=2)
+
+
+def test_a_call_from_before_0_13_is_refused() -> None:
+    led = bytes(3)
+    area = "12345678-1234-1234-1234-123456789abc"
+    adalight: Callable[..., bytes] = vendor.encode_adalight
+    govee: Callable[..., bytes] = vendor.encode_govee
+    hue: Callable[..., bytes] = vendor.encode_hue
+    nanoleaf: Callable[..., str] = vendor.encode_nanoleaf_anim_data
+    for call in (
+        lambda: adalight(led, "RGB"),
+        lambda: govee(led, True),
+        lambda: hue(led, area, (7,), 0),
+        lambda: nanoleaf(led, 2, (7,)),
+    ):
+        with pytest.raises(TypeError, match="positional argument"):
+            call()
 
 
 def test_openrgb_literal_v3_packet() -> None:
@@ -116,9 +163,9 @@ def test_openrgb_literal_v3_packet() -> None:
 def test_hue_literal_ascii_uuid_and_duplicate_components() -> None:
     got = vendor.encode_hue(
         np.array([[-0.9, 34.9, 255.9]]),
-        "12345678-1234-1234-1234-123456789abc",
         (7,),
-        254,
+        entertainment_id="12345678-1234-1234-1234-123456789abc",
+        sequence=254,
     )
     assert (
         got
@@ -130,7 +177,9 @@ def test_hue_literal_ascii_uuid_and_duplicate_components() -> None:
 
 @pytest.mark.parametrize("stretch", [False, True])
 def test_govee_independent_envelope_checksum(stretch: bool) -> None:
-    packet = vendor.encode_govee(np.array([[17, 34, 51]], dtype=np.uint8), stretch)
+    packet = vendor.encode_govee(
+        np.array([[17, 34, 51]], dtype=np.uint8), stretch=stretch
+    )
     body = json.loads(packet)
     raw = base64.b64decode(body["msg"]["data"]["pt"])
     assert raw[:6] == bytes([187, 0, 5, 176, int(stretch), 1])
@@ -141,7 +190,7 @@ def test_govee_independent_envelope_checksum(stretch: bool) -> None:
 
 @pytest.mark.parametrize("segments", [1, 4, 10, 84, 85, 255])
 def test_govee_writes_the_length_of_what_follows_the_command(segments: int) -> None:
-    packet = vendor.encode_govee(np.zeros((segments, 3), dtype=np.uint8), False)
+    packet = vendor.encode_govee(np.zeros((segments, 3), dtype=np.uint8), stretch=False)
     raw = base64.b64decode(json.loads(packet)["msg"]["data"]["pt"])
     after_the_command = raw[4:-1]
     assert int.from_bytes(raw[1:3], "big") == len(after_the_command)
@@ -167,7 +216,7 @@ def test_strided_rgb_is_ordered_and_owned(dtype: DTypeLike) -> None:
     original = np.array([[1, 2, 3], [4, 5, 6], [7, 8, 9]], dtype=dtype)
     frame = original[::-2, ::-1]
     expected = frame.astype(np.uint8).tobytes()
-    packet = vendor.encode_adalight(frame, "RGB")
+    packet = vendor.encode_adalight(frame, color_order="RGB")
     original[:] = 0
     assert packet[6:] == expected
     assert isinstance(packet, bytes)
@@ -179,12 +228,12 @@ def test_strided_rgb_is_ordered_and_owned(dtype: DTypeLike) -> None:
 )
 def test_vendor_count_limits(name: str, limit: int) -> None:
     encode = getattr(vendor, "encode_" + name)
-    arg = {"adalight": "RGB", "awa": "RGB", "openrgb": 0, "govee": False}[name]
-    packet = encode(np.zeros((limit, 3), dtype=np.uint8), arg)
+    device = [0] if name == "openrgb" else []
+    packet = encode(np.zeros((limit, 3), dtype=np.uint8), *device)
     assert isinstance(packet, bytes)
     for count in (0, limit + 1):
         with pytest.raises(ValueError):
-            encode(np.zeros((count, 3), dtype=np.uint8), arg)
+            encode(np.zeros((count, 3), dtype=np.uint8), *device)
 
 
 @pytest.mark.parametrize(
@@ -199,7 +248,7 @@ def test_vendor_count_limits(name: str, limit: int) -> None:
 )
 def test_rejects_non_rgb_and_unsupported_formats(frame: Frame) -> None:
     with pytest.raises((ValueError, TypeError)):
-        vendor.encode_adalight(frame, "RGB")
+        vendor.encode_adalight(frame, color_order="RGB")
 
 
 def test_openrgb_count_and_lengths_decode_independently() -> None:
@@ -219,6 +268,15 @@ def test_cached_rgb_gather_preserves_order(dtype: str) -> None:
     assert output == b"\7\10\11\1\2\3\4\5\6"
     with pytest.raises(ValueError):
         gather.encode(np.zeros((2, 3)))
+
+
+@pytest.mark.parametrize("order", ORDERS)
+def test_rgb_gather_orders_the_colors_too(order: ColorOrder) -> None:
+    indices = tuple(reversed(range(200)))
+    gather = vendor.RGBGather(indices, color_order=order)
+    for dtype in ("uint8", "float32", "float64", "int16"):
+        frame = frame_of(200, dtype)
+        assert gather.encode(frame) == expected(frame[::-1], order, "None")
 
 
 @pytest.mark.parametrize("permutation", [(), (0, 0), (0, 2), (-1, 0), (True,)])
@@ -247,8 +305,10 @@ def ledfx_tcp_anim_data(panel_ids: tuple[int, ...], frame: NDArray[np.number]) -
 def test_nanoleaf_anim_data_literal() -> None:
     frame = np.array([[17, 34, 51], [68, 85, 102]], dtype=np.uint8)
     expected = "2 7 1 17 34 51 0 0 9 1 68 85 102 0 0"
-    assert vendor.encode_nanoleaf_anim_data(frame, 1, (7, 9)) == expected
-    assert vendor.encode_nanoleaf_anim_data(frame.tobytes(), 2, (7, 9)) == expected
+    assert vendor.encode_nanoleaf_anim_data(frame, (7, 9), version=1) == expected
+    assert (
+        vendor.encode_nanoleaf_anim_data(frame.tobytes(), (7, 9), version=2) == expected
+    )
 
 
 _rng = np.random.default_rng(20261218)
@@ -280,7 +340,7 @@ _rng = np.random.default_rng(20261218)
 def test_nanoleaf_anim_data_matches_current_ledfx_tcp_frame(
     version: int, panel_ids: tuple[int, ...], frame: NDArray[np.number]
 ) -> None:
-    got = vendor.encode_nanoleaf_anim_data(frame, version, panel_ids)
+    got = vendor.encode_nanoleaf_anim_data(frame, panel_ids, version=version)
     assert isinstance(got, str)
     assert got == ledfx_tcp_anim_data(panel_ids, frame)
 
@@ -320,17 +380,20 @@ def test_nanoleaf_anim_data_clamps_then_truncates_like_the_udp_sender(
     rgb = nanoleaf_udp_rgb(frame, panel_ids)
     (r1, g1, b1), (r2, g2, b2) = rgb[:3], rgb[3:]
     expected = f"2 11 1 {r1} {g1} {b1} 0 0 12 1 {r2} {g2} {b2} 0 0"
-    assert vendor.encode_nanoleaf_anim_data(frame, 2, panel_ids) == expected
+    assert vendor.encode_nanoleaf_anim_data(frame, panel_ids, version=2) == expected
 
 
 def test_nanoleaf_anim_data_huge_levels_clamp_rather_than_zero() -> None:
     frame = np.array([[1e300, -1e300, 255.9], [2.0**63, 1e19, 0.99]])
     assert (
-        vendor.encode_nanoleaf_anim_data(frame, 2, (1, 2))
+        vendor.encode_nanoleaf_anim_data(frame, (1, 2), version=2)
         == "2 1 1 255 0 255 0 0 2 1 255 255 0 0 0"
     )
     unsigned = np.array([[2**64 - 1, 0, 256]], dtype=np.uint64)
-    assert vendor.encode_nanoleaf_anim_data(unsigned, 1, (5,)) == "1 5 1 255 0 255 0 0"
+    assert (
+        vendor.encode_nanoleaf_anim_data(unsigned, (5,), version=1)
+        == "1 5 1 255 0 255 0 0"
+    )
 
 
 @pytest.mark.parametrize(
@@ -354,7 +417,7 @@ def test_nanoleaf_anim_data_rejects_bad_layouts(
 ) -> None:
     frame = np.zeros((len(panel_ids), 3), dtype=np.uint8)
     with pytest.raises((ValueError, TypeError)):
-        vendor.encode_nanoleaf_anim_data(frame, version, panel_ids)
+        vendor.encode_nanoleaf_anim_data(frame, panel_ids, version=version)
 
 
 @pytest.mark.parametrize(
@@ -372,11 +435,11 @@ def test_nanoleaf_anim_data_rejects_frames_not_matching_the_layout(
     frame: Frame,
 ) -> None:
     with pytest.raises(ValueError):
-        vendor.encode_nanoleaf_anim_data(frame, 2, (1, 2))
+        vendor.encode_nanoleaf_anim_data(frame, (1, 2), version=2)
 
 
 @pytest.mark.parametrize("frame", [np.zeros((0, 3)), b""])
 def test_nanoleaf_anim_data_rejects_an_empty_layout(frame: Frame) -> None:
     # NanoleafSender refuses an empty layout too; LedFx never flushes one.
     with pytest.raises(ValueError):
-        vendor.encode_nanoleaf_anim_data(frame, 2, ())
+        vendor.encode_nanoleaf_anim_data(frame, (), version=2)

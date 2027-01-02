@@ -287,7 +287,10 @@ def test_literal_vectors_and_sequence_is_constant(
         sender.send(rgb)
         sender.send(rgb)
         assert oracle.receive(len(expected) * 2, 2) == expected * 2
-        assert encode_hue(rgb, identifier, ids, sequence) == expected
+        assert (
+            encode_hue(rgb, ids, entertainment_id=identifier, sequence=sequence)
+            == expected
+        )
     finally:
         sender.close()
     assert sender.closed and not sender.connected
@@ -502,7 +505,7 @@ def test_all_256_unique_channels_are_representable(oracle: StrictOracle) -> None
         packet = oracle.receive(1844, 2)
         # Every channel record must stay in configured order; a permutation or
         # offset would still satisfy the length and suffix checks below.
-        assert packet == encode_hue(frame, UUID, ids, 0)
+        assert packet == encode_hue(frame, ids, entertainment_id=UUID, sequence=0)
         assert packet[16:52] == UUID.encode()
         assert packet[52] == 0 and packet[52 + 7 * 255] == 255
         assert packet[-7:] == b"\xff\1\1\2\2\3\3"

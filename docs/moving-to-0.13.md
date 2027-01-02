@@ -117,3 +117,32 @@ area.close()
 | `close()` raised `TimeoutError` if it took too long | it gives up without an error |
 | `send` gave nothing | it gives `True` |
 | errors had no `errno` | they have the system's |
+
+## Encoders
+
+All settings of the `encode_` functions are named now, and have the defaults of the senders. A call
+in the old way raises `TypeError`.
+
+```python
+from led_protocols.encoders import encode_adalight, encode_govee, encode_hue
+
+frame = bytes([255, 0, 0])
+
+# 0.12: encode_adalight(frame, "GRB")
+encode_adalight(frame, color_order="GRB")
+
+# 0.12: encode_govee(frame, False)
+encode_govee(frame, stretch=False)
+
+# 0.12: encode_hue(frame, "12345678-1234-1234-1234-123456789abc", (7,), 0)
+encode_hue(frame, (7,), entertainment_id="12345678-1234-1234-1234-123456789abc")
+```
+
+| 0.12 | 0.13 |
+| --- | --- |
+| `encode_adalight(frame, "RGB")` | `encode_adalight(frame)`, or `color_order=` |
+| `encode_govee(frame, stretch)` | `encode_govee(frame)`, or `stretch=False`. The default is `True`. |
+| `encode_hue(frame, entertainment_id, channel_ids, sequence)` | `encode_hue(frame, channel_ids, entertainment_id=...)`. `sequence` is 0 by default. |
+| `encode_nanoleaf_anim_data(frame, version, panel_ids)` | `encode_nanoleaf_anim_data(frame, panel_ids)`, or `version=1`. The default is 2. |
+
+`RGBGather` can also put the colors of each LED in another order, with `color_order`.

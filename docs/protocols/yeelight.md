@@ -154,7 +154,7 @@ connects back to your program, and there is no limit:
 ```python
 from led_protocols.encoders import encode_yeelight
 
-lines = encode_yeelight(bytes([255, 128, 0]), "set_scene")
+lines = encode_yeelight(bytes([255, 128, 0]), method="set_scene")
 # b'{"id":1,"method":"set_scene","params":["color",16744448,100]}\r\n'
 ```
 

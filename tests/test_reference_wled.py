@@ -641,7 +641,7 @@ def test_the_simulator_reads_adalight_as_wled_does(original: Path, seed: int) ->
         # Behind a broken header WLED reads the rest as commands. None of these is one.
         frame = frame_of(chance.choice((1, 2, 39, 90, 100, 101)), "uint8", number)
         levels = bytes(level % 64 for level in frame.tobytes())
-        data = bytearray(encode_adalight(levels, "RGB"))
+        data = bytearray(encode_adalight(levels, color_order="RGB"))
         if chance.random() < 0.2:
             size = len(data) - 6
             data[:6] = bytes([0xC9, 0xDA, size >> 8, size % 256])  # TPM2

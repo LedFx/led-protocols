@@ -49,14 +49,14 @@ interface.
 
 ## Over HTTP
 
-`encode_nanoleaf_anim_data(frame, version, panel_ids)` returns the `animData` text of a
+`encode_nanoleaf_anim_data(frame, panel_ids, version=2)` returns the `animData` text of a
 custom effect, for controllers that get their frames as `PUT` requests to `/effects`. Your
 program sends the request.
 
 ```python
 from led_protocols.encoders import encode_nanoleaf_anim_data
 
-text = encode_nanoleaf_anim_data(bytes([17, 34, 51]), version=1, panel_ids=(7,))
+text = encode_nanoleaf_anim_data(bytes([17, 34, 51]), (7,))
 assert text == "1 7 1 17 34 51 0 0"
 ```
 

@@ -84,15 +84,15 @@ at `connected` first: if `send` only waited for another thread, the session stil
 
 ## Only the bytes
 
-`led_protocols.encoders.encode_hue(frame, entertainment_id, channel_ids, sequence)` returns
-the HueStream message as `bytes` for a DTLS session of your own. It takes any `sequence` from
-0 to 255.
+`led_protocols.encoders.encode_hue(frame, channel_ids, entertainment_id=..., sequence=0)` returns
+the HueStream message as `bytes` for a DTLS session of your own. The arguments are those of
+`HueSender`.
 
 ```python
 from led_protocols.encoders import encode_hue
 
 message = encode_hue(
-    bytes([255, 0, 0]), "12345678-1234-1234-1234-123456789abc", (7,), sequence=0
+    bytes([255, 0, 0]), (7,), entertainment_id="12345678-1234-1234-1234-123456789abc"
 )
 ```
 

@@ -16,11 +16,11 @@ doesn't take plain Adalight.
 from led_protocols.encoders import encode_awa
 
 frame = bytes([255, 0, 0, 0, 128, 255])  # two LEDs
-packet = encode_awa(frame, "RGB")
+packet = encode_awa(frame)
 assert packet[:3] == b"Awa"
 ```
 
-`encode_awa(frame, color_order, white_mode="None", calibration=None)` returns the frame as
+`encode_awa(frame, color_order="RGB", white_mode=None, calibration=None)` returns the frame as
 `bytes`. Your program opens the port and writes them. [HyperHDR opens it like this](#opening-the-port).
 
 - A frame has 1 to 4,096 LEDs, and more raise `ValueError`. All three boards drop a longer
@@ -31,7 +31,7 @@ assert packet[:3] == b"Awa"
 
 ## Which color order
 
-Choose `"RGB"` first. The firmware already turns the colors to the usual order of the
+Begin with `"RGB"`, the default. The firmware already turns the colors to the usual order of the
 strip it is for. If the colors are wrong, the LEDs of your strip take them in another
 order. Look up that order on the left, and your firmware at the top:
 
@@ -59,7 +59,7 @@ from led_protocols.encoders import AwaCalibration, encode_awa
 
 frame = bytes([255, 255, 255, 0, 128, 255])  # two LEDs
 neutral = AwaCalibration(gain=255, red=176, green=176, blue=112)
-packet = encode_awa(frame, "RGB", calibration=neutral)
+packet = encode_awa(frame, calibration=neutral)
 assert packet[:3] == b"AwA"
 ```
 
@@ -69,12 +69,12 @@ with every frame, as HyperHDR does. The firmware starts with 255, 160, 160, 160 
 white and 255, 176, 176, 112 for neutral white. On the Pico the neutral one starts with the
 numbers for cold white too: send the calibration above.
 
-**You send it** with [`white_mode`](../colors.md) `"Zero"`, `"Brighter"` or `"Accurate"`. This
-needs firmware 11 (March 2026) or later: an older one drops the frame. The board doesn't
+**You send it** with [`white_mode`](../colors.md) `"zero"`, `"brighter"` or `"accurate"`, or with
+`"given"` and a fourth value for each LED in the frame. This needs firmware 11 (March 2026) or later: an older one drops the frame. The board doesn't
 calibrate then, so you can't give both.
 
 Firmware for WS281x and WS2801 refuses a frame with a white mode. Firmware for APA102 takes
-the fourth level as the brightness, so with `"Zero"` its strip stays dark. Leave
+the fourth level as the brightness, so with `"zero"` its strip stays dark. Leave
 `white_mode` out for all of these.
 
 ## The bytes

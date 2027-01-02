@@ -211,7 +211,7 @@ def test_an_invalid_frame_sends_nothing() -> None:
         with pytest.raises(ValueError):
             setup.sender.send(frame)
         with pytest.raises(ValueError):
-            encode_yeelight(frame, "set_scene")
+            encode_yeelight(frame, method="set_scene")
     assert setup.new_packets() == []
 
 
@@ -519,7 +519,7 @@ def test_the_music_mode_shows_the_color(
     lamp = YeelightLamp(LAMPS[method], is_on=False, dims_by_color=dims_by_color)
     music = YeelightMusic(lamp)
     lines = b"".join(
-        encode_yeelight(bytes(color), method, number)
+        encode_yeelight(bytes(color), method=method, message_id=number)
         for number, color in enumerate(colors, 1)
     )
     for start in range(0, len(lines), size):
@@ -535,17 +535,17 @@ def test_the_music_mode_shows_the_color(
 @pytest.mark.parametrize("method", LAMPS)
 def test_black_ends_the_music_mode_only_if_asked(method: YeelightMethod) -> None:
     music = YeelightMusic(YeelightLamp(LAMPS[method]))
-    music.receive(encode_yeelight(bytes(3), method, off_for_black=True))
+    music.receive(encode_yeelight(bytes(3), method=method, off_for_black=True))
     assert music.leds[-1] == BLACK
     assert not music.is_open
 
 
 def test_the_lines_of_the_music_mode() -> None:
     # As the specification has a scene, without the additions of the UDP session.
-    assert encode_yeelight(bytes([0, 179, 0]), "set_scene", 7) == (
+    assert encode_yeelight(bytes([0, 179, 0]), method="set_scene", message_id=7) == (
         b'{"id":7,"method":"set_scene","params":["color",65280,70]}\r\n'
     )
-    assert encode_yeelight(bytes([0, 179, 0]), "bg_set_rgb", 7) == (
+    assert encode_yeelight(bytes([0, 179, 0]), method="bg_set_rgb", message_id=7) == (
         b'{"id":7,"method":"bg_set_power","params":["on","sudden",0]}\r\n'
         b'{"id":7,"method":"bg_set_bright","params":[70,"sudden",0]}\r\n'
         b'{"id":7,"method":"bg_set_rgb","params":[65280,"sudden",0]}\r\n'

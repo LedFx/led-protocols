@@ -36,7 +36,7 @@ def test_an_effect_sets_every_panel(version: int, panels: int, dtype: str) -> No
     ids = tuple(range(panels))[::-1]
     light = NanoleafPanels(version, ids)
     frame = frame_of(panels, dtype)
-    light.receive_effect(encode_nanoleaf_anim_data(frame, version, ids))
+    light.receive_effect(encode_nanoleaf_anim_data(frame, ids, version=version))
     assert light.leds == [led[:3] for led in shown(frame)]
     assert set(light.transitions.values()) == {0}
     assert not light.refused
@@ -85,7 +85,7 @@ def test_our_packets_are_the_examples_but_for_the_time() -> None:
     assert sent(second) == [example]
 
     effect = encode_nanoleaf_anim_data(
-        bytes([255, 0, 255, 0, 255, 255, 0, 0, 0]), 1, (82, 60, 118)
+        bytes([255, 0, 255, 0, 255, 255, 0, 0, 0]), (82, 60, 118), version=1
     )
     assert effect == EFFECT.replace("0 20", "0 0")
 

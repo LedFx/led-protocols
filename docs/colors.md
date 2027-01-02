@@ -10,7 +10,8 @@ sender.
 | groups, `pre_amble`, `post_amble` | no | yes | yes | yes | no |
 
 The order is one of `RGB`, `RBG`, `GRB`, `GBR`, `BRG` and `BGR`. The encoders for Adalight and
-AWA call it `color_order`, and [AWA](protocols/awa.md#white-leds-sk6812) has a `white_mode` too.
+AWA and `RGBGather` have a `color_order`, and [AWA](protocols/awa.md#white-leds-sk6812) has a
+`white_mode` too.
 
 `white_mode` says what the white LED of an RGBW light shows. White is the fourth channel of
 an LED:
@@ -22,8 +23,8 @@ an LED:
 | `Brighter` | 4 | the least of the three | as they are |
 | `Accurate` | 4 | the least of the three | less by the white |
 
-`DDPSender` has them in small letters, `"zero"`, `"brighter"` and `"accurate"`, and `None` without
-quotes. It also has `"given"`: there a frame has four values for each LED, red, green, blue and
+`DDPSender` and `encode_awa` have them in small letters, `"zero"`, `"brighter"` and `"accurate"`, and `None` without
+quotes. They also have `"given"`: there a frame has four values for each LED, red, green, blue and
 white, and all four go out as they are.
 
 With DDP, E1.31, DMX USB Pro, UDP realtime and AWA the levels become bytes first, and the white

@@ -10,7 +10,10 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import NotRequired, TypedDict, cast
+from typing import TYPE_CHECKING, NotRequired, TypedDict, cast
+
+if TYPE_CHECKING:
+    from led_protocols._sender import ColorOrder
 
 
 class Case(TypedDict):
@@ -96,7 +99,8 @@ def worker(package: str) -> None:
         if case["protocol"] == "adalight":
             order = case["order"]
             call = lambda frame=frame, order=order: encoders.encode_adalight(
-                frame, order
+                frame,
+                color_order=cast("ColorOrder", order),
             )
         elif case["protocol"] == "openrgb":
             call = lambda frame=frame: encoders.encode_openrgb(frame, 0)

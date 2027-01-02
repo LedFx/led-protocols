@@ -1,13 +1,13 @@
 # Adalight
 
-`encode_adalight(frame, color_order)` returns a frame as `bytes` for an Arduino or another
+`encode_adalight(frame, color_order="RGB")` returns a frame as `bytes` for an Arduino or another
 controller that reads Adalight on a serial port. Your program opens the port and writes them.
 
 ```python
 from led_protocols.encoders import encode_adalight
 
 frame = bytes([255, 0, 0, 0, 128, 255])  # two LEDs
-packet = encode_adalight(frame, "GRB")
+packet = encode_adalight(frame, color_order="GRB")
 assert packet[:3] == b"Ada"
 ```
 
