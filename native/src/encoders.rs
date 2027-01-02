@@ -9,7 +9,7 @@ use crate::{
     transport::os_error,
     yeelight,
 };
-use pyo3::{exceptions::PyValueError, prelude::*, sync::MutexExt, types::PyBytes};
+use pyo3::{exceptions::PyValueError, prelude::*, types::PyBytes};
 use std::{io, sync::Mutex};
 
 #[derive(Default)]
@@ -94,12 +94,9 @@ impl RGBGather {
         })
     }
     fn encode(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<Py<PyBytes>> {
-        let input = Input::new(frame)?;
+        let mut input = Input::new(frame)?;
         let result = {
-            let mut state = self
-                .inner
-                .lock_py_attached(py)
-                .map_err(|_| PyValueError::new_err("encoder lock poisoned"))?;
+            let mut state = input.lock(py, &self.inner)?;
             state.snapshot(py, &input, kind, self.indices.len() * 3)?;
             let state = &mut *state;
             pace::encoding(py, self.indices.len() * 3, || {

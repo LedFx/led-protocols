@@ -1,4 +1,5 @@
 //! The caller's frame, while an engine copies it.
+use crate::output::{lock, poisoned};
 use pyo3::{
     buffer::{Element, PyUntypedBuffer},
     exceptions::PyValueError,
@@ -6,21 +7,67 @@ use pyo3::{
     sync::PyOnceLock,
     types::{PyByteArray, PyBytes, PyMemoryView, PyType},
 };
+use std::sync::{Mutex, MutexGuard, TryLockError};
 
 /// The buffer of a frame. Its exporter is called when this is made and when it is released,
 /// and may call the engine again: do both without the engine's lock. A copy calls nobody.
-pub struct Input {
+pub struct Input<'a, 'py> {
+    frame: &'a Bound<'py, PyAny>,
     buffer: PyUntypedBuffer,
     /// The kind of a plain frame, whose levels are then aligned and without gaps.
     plain: Option<u8>,
 }
-impl Input {
-    pub fn new(frame: &Bound<'_, PyAny>) -> PyResult<Self> {
+impl<'a, 'py> Input<'a, 'py> {
+    pub fn new(frame: &'a Bound<'py, PyAny>) -> PyResult<Self> {
         let buffer = PyUntypedBuffer::get(frame)?;
         Ok(Self {
+            frame,
             buffer,
             plain: None,
         })
+    }
+
+    /// Lock an engine's state for a copy of this frame. Python goes on during a wait, and
+    /// NumPy's `resize(refcheck=False)` then gives the levels another place although we have
+    /// the buffer. So after a wait look at the frame again. With a GIL no other thread comes
+    /// in between that and the copy.
+    #[inline]
+    pub fn lock<'s, S>(
+        &mut self,
+        py: Python<'_>,
+        state: &'s Mutex<S>,
+    ) -> PyResult<MutexGuard<'s, S>> {
+        match state.try_lock() {
+            Ok(guard) => Ok(guard),
+            Err(TryLockError::Poisoned(error)) => Err(poisoned(error)),
+            Err(TryLockError::WouldBlock) => {
+                let guard = lock(py, state)?;
+                self.look_again()?;
+                Ok(guard)
+            }
+        }
+    }
+
+    /// With the lock held, so only for the classes of `plain`: they export a buffer, and take
+    /// it back, without running Python. Another class may send with this engine in its
+    /// exporter. To look before the lock and then try to get it at once is no way out: with
+    /// several threads on one sender others were faster, and one send took seconds.
+    #[cold]
+    fn look_again(&mut self) -> PyResult<()> {
+        if is_array(self.frame).is_none() {
+            return Ok(());
+        }
+        let now = match Self::plain(self.frame) {
+            Some((input, ..)) => input,
+            None => Self::new(self.frame)?,
+        };
+        let same = now.kind() == self.kind() && now.buffer.len_bytes() == self.buffer.len_bytes();
+        *self = now;
+        if same {
+            Ok(())
+        } else {
+            Err(PyValueError::new_err("the frame changed during its send"))
+        }
     }
 
     /// Give the buffer back. To drop it does the same, but has to look for the GIL first.
@@ -31,15 +78,8 @@ impl Input {
     /// A frame that needs no conversion in Python: a contiguous array of NumPy's own class
     /// with uint8, float32 or float64, or a buffer of bytes. Also its kind, and whether it
     /// is an array. None for all others, valid or not: Python looks at them.
-    fn plain(frame: &Bound<'_, PyAny>) -> Option<(Self, u8, bool)> {
-        let is_array = frame.get_type().is(ndarray(frame.py())?);
-        if !is_array
-            && !frame.is_exact_instance_of::<PyBytes>()
-            && !frame.is_exact_instance_of::<PyByteArray>()
-            && !frame.is_exact_instance_of::<PyMemoryView>()
-        {
-            return None;
-        }
+    fn plain(frame: &'a Bound<'py, PyAny>) -> Option<(Self, u8, bool)> {
+        let is_array = is_array(frame)?;
         let mut input = Self::new(frame).ok()?;
         let buffer = &input.buffer;
         // Python refuses what PyO3 takes too: the chars of memoryview.cast("c"), and "@B".
@@ -60,7 +100,7 @@ impl Input {
     /// A plain frame with `channels` levels, and its kind. With `each` an array has to have
     /// a row of so many for each LED. None for all others.
     pub fn common(
-        frame: &Bound<'_, PyAny>,
+        frame: &'a Bound<'py, PyAny>,
         channels: usize,
         each: Option<usize>,
     ) -> Option<(Self, u8)> {
@@ -107,6 +147,17 @@ impl Input {
         }
         buffer.copy_to_slice(py, output)
     }
+}
+
+/// Whether it is an array, for what has NumPy's own class or one of Python's for bytes.
+#[inline]
+fn is_array(frame: &Bound<'_, PyAny>) -> Option<bool> {
+    let is_array = frame.get_type().is(ndarray(frame.py())?);
+    (is_array
+        || frame.is_exact_instance_of::<PyBytes>()
+        || frame.is_exact_instance_of::<PyByteArray>()
+        || frame.is_exact_instance_of::<PyMemoryView>())
+    .then_some(is_array)
 }
 
 /// NumPy's array class itself: a subclass may have its own idea of a shape or a buffer.

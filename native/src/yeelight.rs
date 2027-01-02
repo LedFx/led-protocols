@@ -357,9 +357,9 @@ pub struct YeelightEngine {
     inner: Mutex<State<Transport>>,
 }
 impl YeelightEngine {
-    fn send_input(&self, py: Python<'_>, input: Input, kind: u8, now: f64) -> PyResult<bool> {
+    fn send_input(&self, py: Python<'_>, mut input: Input, kind: u8, now: f64) -> PyResult<bool> {
         let result = {
-            let mut state = lock(py, &self.inner)?;
+            let mut state = input.lock(py, &self.inner)?;
             state.output.check_open()?;
             state.channels.snapshot(py, &input, kind, 3)?;
             let state = &mut *state;

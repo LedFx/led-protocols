@@ -88,9 +88,9 @@ pub struct DmxUsbProEnginePart {
     channels: usize,
 }
 impl DmxUsbProEnginePart {
-    fn fill_input(&self, py: Python<'_>, input: Input) -> PyResult<()> {
+    fn fill_input(&self, py: Python<'_>, mut input: Input) -> PyResult<()> {
         let result = {
-            let mut levels = lock(py, &self.levels)?;
+            let mut levels = input.lock(py, &self.levels)?;
             let kind = levels.snapshot(py, &input)?;
             pace::part_work(
                 py,

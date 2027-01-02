@@ -287,13 +287,13 @@ impl StatefulEngine {
     fn send_input(
         &self,
         py: Python<'_>,
-        input: Input,
+        mut input: Input,
         kind: u8,
         now: Option<f64>,
     ) -> PyResult<bool> {
         let now = now.unwrap_or_else(|| self.clock.seconds());
         let result = {
-            let mut state = lock(py, &self.inner)?;
+            let mut state = input.lock(py, &self.inner)?;
             state.output.check_open()?;
             state.current.snapshot(py, &input, kind, self.count)?;
             let state = &mut *state;

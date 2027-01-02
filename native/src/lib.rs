@@ -191,11 +191,11 @@ impl EnginePart {
     fn put(
         &self,
         py: Python<'_>,
-        input: Input,
+        mut input: Input,
         then: impl FnOnce(&mut Sender<Transport>) -> PyResult<()> + Send,
     ) -> PyResult<()> {
         let result = {
-            let mut levels = lock(py, &self.levels)?;
+            let mut levels = input.lock(py, &self.levels)?;
             let kind = levels.snapshot(py, &input)?;
             pace::part_work(
                 py,
