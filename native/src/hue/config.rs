@@ -49,7 +49,7 @@ impl std::error::Error for HueError {}
 pub struct HueConfig {
     pub peer: SocketAddr,
     pub identity: Vec<u8>,
-    /// Overwritten in memory when it is dropped.
+    /// This copy is overwritten in memory when it is dropped.
     pub key: SecretVec,
 }
 

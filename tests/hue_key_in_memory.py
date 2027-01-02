@@ -1,6 +1,6 @@
 """How often the key is in the memory of a program: before HueSender.close(), and after.
 
-Arguments: the key as hexadecimal digits, and the port of the bridge, or 0 to not connect.
+Argument: the key as hexadecimal digits.
 """
 
 import ctypes
@@ -44,20 +44,15 @@ def copies(masked: bytes) -> int:
 def main() -> None:
     masked = bytes(byte ^ MASK for byte in bytes.fromhex(sys.argv[1]))
     key = bytes(byte ^ MASK for byte in masked)
-    port = int(sys.argv[2])
     sender = HueSender(
         "127.0.0.1",
         (7,),
         psk_identity=b"hue-fixture",
         client_key=key,
         entertainment_id="12345678-1234-1234-1234-123456789abc",
-        port=port or 2100,
     )
     # The program's own copy is no business of the sender.
     ctypes.memset(id(key) + bytes.__basicsize__ - 1, 0, len(key))
-    if port:
-        sender.connect()
-        sender.send(bytes([1, 2, 3]))
     before = copies(masked)
     sender.close(blackout=True)
     print(before, copies(masked))
