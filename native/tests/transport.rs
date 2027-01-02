@@ -603,6 +603,7 @@ fn the_kernel_can_follow_every_pointer_of_a_batch() {
         groups: Some(socket()),
         batched: true,
         batch_size: 9,
+        opened: Cell::new(false),
         syscalls: Cell::new(0),
         readiness_waits: Cell::new(0),
         let_go: None,

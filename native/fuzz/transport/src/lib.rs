@@ -19,6 +19,7 @@ mod socket;
 mod transport;
 /// See `build.rs`.
 #[cfg(miri)]
+#[allow(unused_imports)]
 mod transport {
     include!(concat!(env!("OUT_DIR"), "/transport.rs"));
 }
