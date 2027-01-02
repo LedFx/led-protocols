@@ -7,7 +7,8 @@ use crate::{
     original::Original,
     osc,
     output::{Output, lock},
-    transport::{DatagramTransport, Transport, TransportInfo, send_error},
+    pace::{self, Sends},
+    transport::{DatagramTransport, LetGo, Transport, TransportInfo, send_error},
 };
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::{
@@ -288,6 +289,11 @@ impl<T: DatagramTransport> State<T> {
         Ok(())
     }
 }
+impl Sends for State<Transport> {
+    fn keep_gil(&mut self, let_go: Option<LetGo>) {
+        self.output.transport.keep_gil(let_go);
+    }
+}
 
 #[pyclass]
 pub struct StatefulEngine {
@@ -303,7 +309,7 @@ impl StatefulEngine {
             state.output.check_open()?;
             state.current.snapshot(py, &input, kind, self.count)?;
             let state = &mut *state;
-            py.detach(|| state.send(state.now()))
+            pace::work(py, state, self.count, |state| state.send(state.now()))
         };
         drop(input);
         result.map_err(send_error)
@@ -394,7 +400,7 @@ impl StatefulEngine {
     }
     fn service(&self, py: Python<'_>) -> PyResult<bool> {
         let s = &mut *lock(py, &self.inner)?;
-        py.detach(|| s.service(s.now())).map_err(send_error)
+        pace::work(py, s, self.count, |s| s.service(s.now())).map_err(send_error)
     }
     fn frame_counters(&self, py: Python<'_>) -> PyResult<(u64, u64, u64)> {
         let s = lock(py, &self.inner)?;

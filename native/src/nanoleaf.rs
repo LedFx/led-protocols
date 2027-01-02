@@ -4,7 +4,8 @@ use crate::{
     destination::SocketDestination,
     input::Input,
     output::{Output, lock},
-    transport::{DatagramTransport, Transport, TransportInfo, send_error},
+    pace::{self, Sends},
+    transport::{DatagramTransport, LetGo, Transport, TransportInfo, send_error},
 };
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::{io, sync::Mutex};
@@ -63,6 +64,12 @@ impl<T: DatagramTransport> State<T> {
     }
 }
 
+impl Sends for State<Transport> {
+    fn keep_gil(&mut self, let_go: Option<LetGo>) {
+        self.output.transport.keep_gil(let_go);
+    }
+}
+
 #[pyclass]
 pub struct NanoleafEngine {
     inner: Mutex<State<Transport>>,
@@ -75,7 +82,7 @@ impl NanoleafEngine {
             state.output.check_open()?;
             let kind = state.banks.snapshot_input(py, &input)?;
             let state = &mut *state;
-            py.detach(|| state.send(kind))
+            pace::work(py, state, self.channels, |state| state.send(kind))
         };
         drop(input);
         result.map_err(send_error)

@@ -210,6 +210,7 @@ mod tests {
     type Kernel<L> = fn(&[L], &mut [u8]) -> bool;
     /// What this computer can run.
     fn kernels() -> Vec<(&'static str, Kernel<f64>, Kernel<f32>)> {
+        #[cfg_attr(not(target_arch = "x86_64"), expect(unused_mut))]
         let mut kernels: Vec<(&str, Kernel<f64>, Kernel<f32>)> = vec![
             ("scalar", scalar_f64, scalar_f32),
             ("dispatch", f64::clamp_all, f32::clamp_all),

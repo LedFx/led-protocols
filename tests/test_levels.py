@@ -20,6 +20,7 @@ from led_protocols import (
     UDPRealtimeSender,
     WizSender,
 )
+from led_protocols._validation import _converted, _levels
 from led_protocols.dmx_usb_pro import DmxUsbProEncoder, DmxUsbProLayout
 from led_protocols.e131 import ChannelLayout, E131Destinations, E131Sender
 from led_protocols.encoders import (
@@ -180,6 +181,26 @@ ALL = {
 def test_every_sender_takes_levels_alike(name: str, dtype: str) -> None:
     for frame, becomes in zip(*levels(dtype), strict=True):
         assert ALL[name](frame) == ALL[name](becomes), frame
+
+
+def in_order(frame: NDArray[np.generic], order: str) -> NDArray[np.generic]:
+    """The same frame, differently laid out in memory."""
+    if order == "strided":
+        return np.repeat(frame, 2, axis=0)[::2]
+    return np.asfortranarray(frame) if order == "F" else frame
+
+
+@pytest.mark.parametrize("order", ["C", "F", "strided"])
+def test_the_engines_get_a_type_by_its_own_letter(order: str) -> None:
+    for dtype in DTYPES:
+        frame, kind = _levels(in_order(np.ones((4, 3), dtype), order))
+        assert (frame.dtype.char, frame.flags.c_contiguous) == ("Bfd"[kind], True)
+    # Two equal types, as long double and float64 are on Windows and 32 bit ARM.
+    one, other = ("l", "q") if np.dtype("l") == np.dtype("q") else ("i", "l")
+    frame = np.arange(12).reshape(4, 3).astype(one)
+    converted = _converted(in_order(frame, order), other)
+    assert converted.dtype.char == memoryview(converted).format == other
+    assert converted.tobytes() == frame.tobytes()
 
 
 def test_these_are_the_bytes() -> None:
