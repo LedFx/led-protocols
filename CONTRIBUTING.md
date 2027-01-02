@@ -107,6 +107,30 @@ The private `_native` module and the `_test_*` methods are not part of the API.
 in `docs/protocols/` and a row in the README's table. Correct the page in the pull request that
 changes what the sender does.
 
+The website is made of the same files, with the README as its first page:
+
+```sh
+mise run docs                            # then open build/docs/index.html
+```
+
+It looks like [LedFx's](https://docs.ledfx.app). The build fails on any warning, such as a link to a
+page or a heading that isn't there. A new page needs an entry in `docs/index.md`, but a protocol's
+page doesn't. In `docs/` a link is relative, also to a file outside of it: `docs/conf.py` makes
+each work on the website too.
+
+### How we write
+
+[LedFx's rules](https://docs.ledfx.app/en/latest/developer/docs.html#how-we-write) hold here too, but
+our readers are programmers. What matters most:
+
+- **Each fact is on one page,** and the others link to it. What all senders do is in
+  `docs/senders.md`, and a protocol's page has only what is different there.
+- **Every claim has a source**: our code, a measurement with its date and computer, or the maker's own
+  document. Under **Sources** a protocol's page names them, each at a commit, a version or a date. If
+  nobody has tried something on a real light, say so.
+- **Write for today.** What changed is in the changelog and on the page for moving to a version.
+- **Short sentences and plain words**, and "color".
+
 ## License of contributions
 
 The library is under `MIT OR Apache-2.0`. Unless you say otherwise, what you contribute is under

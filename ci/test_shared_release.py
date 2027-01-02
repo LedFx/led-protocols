@@ -487,6 +487,7 @@ def test_every_built_wheel_is_tested_on_its_python(tmp_path: Path) -> None:
         [("README.md", None), ("docs/protocols/ddp.md", None)],
         [(WORKFLOW_ONLY, None), ("renovate.json", None)],
         [("validation/a/evidence.tar.gz", None), ("hk.pkl", None)],
+        [(".readthedocs.yml", None), ("docs/conf.py", None)],
         [("src/led_protocols/ddp.py", None), ("src/led_protocols/_native.pyi", None)],
         [("tests/test_artnet.py", None), ("ci/native_wheel_smoke.py", None)],
         [("tests/fixtures/e131/data.bin", None), ("ci/install-native-rust.sh", None)],

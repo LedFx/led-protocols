@@ -49,3 +49,4 @@ def test_sdist_contains_hue_native_api_typing_and_test_tooling(tmp_path: Path) -
             "tests/(reference/|test_reference_)(adalight|openrgb|wled)"
         )
         assert not [name for name in members if copyleft.match(name)]
+        assert not [name for name in members if "font" in name]
