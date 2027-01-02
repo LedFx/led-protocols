@@ -49,3 +49,37 @@ A call in the old way raises `TypeError`. Be careful with the count, which was t
 A DDP frame is now whole LEDs. The new `with`, `service()`, `close(blackout=True)` and
 `white_mode="given"` are on the [page on senders](senders.md) and the
 [page on DDP](protocols/ddp.md#white-leds).
+
+## UDP realtime and OSC
+
+```python
+from led_protocols import OSCSender, UDPRealtimeSender
+
+# 0.12: UDPRealtimeSender(destination="192.0.2.10", pixel_count=100, packet_type="DRGB",
+#           timeout=2, minimise_traffic=True, rgb_order="GRB")
+light = UDPRealtimeSender("192.0.2.10", 100, packet_type="DRGB", color_order="GRB")
+light.send(bytes(300))
+light.close()
+
+# 0.12: OSCSender(destination="192.0.2.10", pixel_count=100, path="/led/{address}",
+#           send_type="Three_Arguments")
+lights = OSCSender("192.0.2.10", 100, "/led/{address}", arguments="three")
+lights.send(bytes(300))
+lights.close()
+```
+
+| 0.12 | 0.13 |
+| --- | --- |
+| `UDPRealtimeSender(destination=..., pixel_count=...)` | `UDPRealtimeSender(host, pixel_count)` |
+| `packet_type`, `timeout` had to be given | `"DNRGB"` and 2 if they are not |
+| `minimise_traffic`, had to be given | `skip_unchanged`, `True` if it is not given |
+| `rgb_order`, `white_mode` | `color_order`, `white_mode` as in the table for DDP |
+| `OSCSender(destination=..., pixel_count=..., path=...)` | `OSCSender(host, pixel_count, path)` |
+| `send_type="One_Argument"`, `"Three_Arguments"` | `arguments="one"`, `"three"` |
+| `send_type="Three_Addresses"`, `"All_To_One"` | `arguments="three_addresses"`, `"all"` |
+| `starting_addr` | `first_address` |
+| `sender.send(frame, now)` | `sender.send(frame)`: the sender has a clock of its own |
+| `sender.channel_count` | `sender.pixel_count`, LEDs |
+
+`OSCSender` now sends an equal frame again after 1 second. `keepalive_interval=None` is as before:
+never.

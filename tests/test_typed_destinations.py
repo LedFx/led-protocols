@@ -51,18 +51,10 @@ UDP_SENDERS: dict[str, Constructor] = {
         white_mode="None",
         broadcast=False,
     ),
-    "osc": lambda destination: OSCSender(
-        destination=destination,  # type: ignore[arg-type]
-        pixel_count=1,
-        path="/x",
-        send_type="One_Argument",
-    ),
+    "osc": lambda destination: OSCSender(destination, 1),  # type: ignore[arg-type]
     "realtime": lambda destination: UDPRealtimeSender(
-        destination=destination,  # type: ignore[arg-type]
-        pixel_count=1,
-        packet_type="DRGB",
-        timeout=1,
-        minimise_traffic=True,
+        destination,  # type: ignore[arg-type]
+        1,
     ),
     "nanoleaf": lambda destination: NanoleafSender(
         destination=destination,  # type: ignore[arg-type]
@@ -296,29 +288,16 @@ def test_stateful_sender_sends_to_its_destination(
         receiver.settimeout(1)
         port = int(receiver.getsockname()[1])
         sender = (
-            OSCSender(
-                destination=destination,
-                port=port,
-                pixel_count=1,
-                path="/x",
-                send_type="One_Argument",
-            )
+            OSCSender(destination, 1, "/x", port=port)
             if protocol == "osc"
-            else UDPRealtimeSender(
-                destination=destination,
-                port=port,
-                pixel_count=1,
-                packet_type="DRGB",
-                timeout=1,
-                minimise_traffic=True,
-            )
+            else UDPRealtimeSender(destination, 1, port=port, packet_type="DRGB")
         )
-        sender.send(bytes([1, 2, 3]), now=0)
+        sender.send(bytes([1, 2, 3]))
         packet = receiver.recv(65535)
         assert (
             packet.startswith(b"/x\0")
             if protocol == "osc"
-            else packet == bytes([2, 1, 1, 2, 3])
+            else packet == bytes([2, 2, 1, 2, 3])
         )
         sender.close()
 

@@ -7,7 +7,8 @@ with DDPSender("192.0.2.10", 100) as light:
     light.send(bytes(300))  # red, green and blue for each of the 100 LEDs
 ```
 
-So far this holds for [`DDPSender`](protocols/ddp.md) and [`OPCSender`](protocols/opc.md).
+So far this holds for [`DDPSender`](protocols/ddp.md), [`OPCSender`](protocols/opc.md),
+[`OSCSender`](protocols/osc.md) and [`UDPRealtimeSender`](protocols/udp_realtime.md).
 The pages of the other protocols say how those work.
 
 The light's address comes first, a host name, an IPv4 address or an `IPv4Address`, and then the
@@ -16,7 +17,7 @@ them all.
 
 | | |
 | --- | --- |
-| `send(frame)` | Sends a [frame](frames.md). Gives `True` if something went out. |
+| `send(frame)` | Sends a [frame](frames.md). Gives `True` if something went out, and `False` if the sender left the frame out as unchanged. |
 | `connect(timeout=5.0)` | Opens the way to the light. `with` does it, and so does the first `send`. Only a protocol with a session waits for the light, for `timeout` seconds at most. |
 | `service()` | Sends the last frame again if that is due. See below. |
 | `service_interval` | How often to call `service()` at least, in seconds, or `None` if never. |

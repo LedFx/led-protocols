@@ -32,6 +32,7 @@ from led_protocols.encoders import (
     encode_openrgb,
     encode_yeelight,
 )
+from led_protocols.udp_realtime import PacketType
 
 AREA = "12345678-1234-1234-1234-123456789abc"
 DTYPES = (
@@ -96,15 +97,8 @@ def artnet(white_mode: str) -> ArtNetSender:
     )
 
 
-def realtime(packet_type: str) -> UDPRealtimeSender:
-    return UDPRealtimeSender._test_sender(
-        destination="127.0.0.1",
-        pixel_count=2,
-        packet_type=packet_type,
-        timeout=2,
-        minimise_traffic=True,
-        mode="capture",
-    )
+def realtime(packet_type: PacketType) -> UDPRealtimeSender:
+    return captured(lambda: UDPRealtimeSender("127.0.0.1", 2, packet_type=packet_type))
 
 
 SENDERS = {
@@ -143,13 +137,7 @@ SENDERS = {
 
 
 def osc() -> OSCSender:
-    return OSCSender._test_sender(
-        destination="127.0.0.1",
-        pixel_count=2,
-        path="/leds",
-        send_type="All_To_One",
-        mode="capture",
-    )
+    return captured(lambda: OSCSender("127.0.0.1", 2, arguments="all"))
 
 
 def packets_of(name: str) -> Packets:

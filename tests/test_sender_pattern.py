@@ -3,6 +3,7 @@
 import contextlib
 import inspect
 import socket
+import struct
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -10,9 +11,15 @@ from collections.abc import Callable, Iterator
 import numpy as np
 import pytest
 from busy_engine import SECONDS, assert_waits_without_the_gil
-from colors import sent
+from colors import Clock, sent
 
-from led_protocols import DDPSender, OPCSender, Sender
+from led_protocols import (
+    DDPSender,
+    OPCSender,
+    OSCSender,
+    Sender,
+    UDPRealtimeSender,
+)
 from led_protocols._sender import Host, Wire, _on_wire
 
 LEDS = 100
@@ -20,18 +27,19 @@ HOST = "192.0.2.10"
 SENDERS: dict[str, Callable[[Host], Sender]] = {
     "DDPSender": lambda host: DDPSender(host, LEDS),
     "OPCSender": lambda host: OPCSender(host, LEDS),
+    "OSCSender": lambda host: OSCSender(host, LEDS, arguments="all"),
+    "UDPRealtimeSender": lambda host: UDPRealtimeSender(host, LEDS),
 }
+CLASSES: tuple[Callable[..., Sender], ...] = (
+    DDPSender,
+    OPCSender,
+    OSCSender,
+    UDPRealtimeSender,
+)
 # Where a datagram has its number, for those that count.
 SEQUENCE = {"DDPSender": 1}
 FRAME = bytes(range(1, 151)) * 2
 DARK = bytes(LEDS * 3)
-
-
-class Clock:
-    now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
 
 
 @pytest.fixture(params=SENDERS)
@@ -67,6 +75,12 @@ def gone(name: str, clock: Clock) -> Iterator[Sender]:
 
 def pictures(sender: Sender) -> list[bytes]:
     """The levels in each datagram: here they are its end, and fit in one."""
+    if isinstance(sender, OSCSender):
+        floats = struct.Struct(f">{len(DARK)}f")
+        return [
+            bytes(round(level * 255) for level in floats.unpack(packet[-floats.size :]))
+            for packet in sent(sender)
+        ]
     return [packet[-len(DARK) :] for packet in sent(sender)]
 
 
@@ -139,15 +153,16 @@ def test_service_repeats_the_last_picture_when_it_is_due(
     clock.now += interval
     light.service()
     assert pictures(light)[3:] == [FRAME]
-    first, *others = [packet[SEQUENCE[name]] for packet in sent(light)]
-    assert others == [first + 1, first + 2, first + 3]
+    if name in SEQUENCE:
+        first, *others = [packet[SEQUENCE[name]] for packet in sent(light)]
+        assert others == [first + 1, first + 2, first + 3]
 
 
 def test_a_frame_puts_the_service_off(light: Sender, clock: Clock) -> None:
     light.send(FRAME)
-    for _ in range(5):
+    for first in range(5):
         clock.now += 0.9
-        light.send(FRAME)
+        light.send(bytes([first]) + FRAME[1:])
         light.service()
     assert len(sent(light)) == 6
 
@@ -247,7 +262,8 @@ def test_all_but_the_light_is_named_and_has_a_default(name: str, light: Sender) 
     host, count, *settings = inspect.signature(type(light)).parameters.values()
     assert (host.name, count.name) == ("host", "pixel_count")
     for setting in settings:
-        assert setting.kind is setting.KEYWORD_ONLY, setting
+        by_place = (name, setting.name) == ("OSCSender", "path")
+        assert by_place or setting.kind is setting.KEYWORD_ONLY, setting
         assert setting.default is not setting.empty, setting
 
 
@@ -276,7 +292,7 @@ def test_a_call_from_before_0_13_says_that_the_host_comes_first(
 
 
 def test_a_setting_outside_its_range_is_refused(name: str) -> None:
-    make: Callable[..., Sender] = {"DDPSender": DDPSender, "OPCSender": OPCSender}[name]
+    [make] = [sender for sender in CLASSES if getattr(sender, "__name__", "") == name]
     for count in (0, -1, 2**32):
         with pytest.raises(ValueError, match="pixel_count must be between 1 and"):
             make(HOST, count)

@@ -8,4 +8,4 @@
 
 Each address that a test names has one method. It keeps the arguments of its last message, and the server shows them as levels of LEDs, 1.0 being full. The specification knows nothing of LEDs, so this is how LedFx's users read them.
 
-Arrays are optional in version 1.0. A server that doesn't know them has to drop the whole message. So "One_Argument" and "All_To_One" need a server with arrays.
+Arrays are optional in version 1.0. A server that doesn't know them has to drop the whole message. So "one" and "all" need a server with arrays.

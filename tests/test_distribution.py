@@ -43,11 +43,11 @@ for cls in (DDPSender, OPCSender):
 """
     script += """
 from led_protocols import OSCSender, UDPRealtimeSender
-osc = OSCSender._test_sender(destination='127.0.0.1',pixel_count=1,path='/x',send_type='Three_Arguments',mode='capture')
-rt = UDPRealtimeSender._test_sender(destination='127.0.0.1',pixel_count=1,packet_type='DRGB',timeout=1,minimise_traffic=True,mode='capture')
-for sender in (osc,rt):
-    sender.send(bytes([1,2,3]),now=0)
-    sender.send(bytes([1,2,3]),now=0.1)
+for cls in (OSCSender, UDPRealtimeSender):
+    with _on_wire(Wire(mode='capture', clock=lambda: 0.0)):
+        sender = cls('127.0.0.1', 1)
+    assert sender.send(bytes([1, 2, 3]))
+    assert not sender.send(bytes([1, 2, 3]))
     assert len(sender._engine.captures())==1
     sender.close()
 """

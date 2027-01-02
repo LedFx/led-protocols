@@ -15,14 +15,17 @@ import hashlib
 import json
 from collections.abc import Iterator
 from itertools import product
+from typing import get_args
 from uuid import UUID
 
 import numpy as np
+from colors import Clock
 from numpy.typing import NDArray
 
 from led_protocols import ArtNetSender, DDPSender, E131Sender, UDPRealtimeSender
 from led_protocols._sender import Wire, _on_wire
 from led_protocols.e131 import ChannelLayout, E131Destinations
+from led_protocols.udp_realtime import PacketType
 
 RECEIVER = "192.0.2.10"
 DTYPES = ("uint8", "float32", "float64", "int16", "float16")
@@ -113,33 +116,28 @@ def ddp() -> Iterator[tuple[str, str]]:
 
 
 def udp_realtime() -> Iterator[tuple[str, str]]:
-    for pixels, packet_type, minimise, dtype in product(
+    kinds: tuple[PacketType, ...] = get_args(PacketType)
+    for pixels, packet_type, skip_unchanged, dtype in product(
         (1, 200, 364, 365, 1000),
-        (
-            "DRGB",
-            "WARLS",
-            "DRGBW",
-            "DNRGB",
-            "adaptive_smallest",
-            "RGB (HyperHDR)",
-        ),
+        kinds,
         (True, False),
         DTYPES,
     ):
         if packet_type == "RGB (HyperHDR)" and pixels > 500:
             continue  # 0.9.1 sent DNRGB instead, which HyperHDR drops
-        sender = UDPRealtimeSender._test_sender(
-            destination=RECEIVER,
-            pixel_count=pixels,
-            packet_type=packet_type,
-            timeout=2,
-            minimise_traffic=minimise,
-            mode="capture",
-        )
-        for now, frame in enumerate([*frames(pixels, dtype), bytes(pixels * 3)]):
-            sender.send(frame, now * 0.7)
+        clock = Clock()
+        with _on_wire(Wire(mode="capture", clock=clock)):
+            sender = UDPRealtimeSender(
+                RECEIVER,
+                pixels,
+                packet_type=packet_type,
+                skip_unchanged=skip_unchanged,
+            )
+        for number, frame in enumerate([*frames(pixels, dtype), bytes(pixels * 3)]):
+            clock.now = number * 0.7
+            sender.send(frame)
         yield (
-            f"realtime {pixels} {packet_type} minimise={minimise} {dtype}",
+            f"realtime {pixels} {packet_type} minimise={skip_unchanged} {dtype}",
             digest(sender._engine.captures()),
         )
 

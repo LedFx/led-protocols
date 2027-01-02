@@ -1,5 +1,6 @@
 //! Stateful OSC and WLED realtime submission over the shared deadline transport.
 use crate::{
+    clock::{Clock, python_clock},
     color::{Color, White},
     destination::SocketDestination,
     input::Input,
@@ -9,7 +10,11 @@ use crate::{
     transport::{DatagramTransport, Transport, TransportInfo, send_error},
 };
 use pyo3::{exceptions::PyValueError, prelude::*};
-use std::{io, sync::Mutex, time::Instant};
+use std::{
+    io,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 /// WLED on an ESP32 reads at most this much of a realtime datagram and drops the rest.
 const WLED_READS: usize = 1460;
@@ -58,6 +63,9 @@ impl Layout {
             }
             _ => return Err("invalid realtime packet type"),
         };
+        if kind != 3 && color.white == White::Given {
+            return Err("white_mode \"given\" needs DRGBW, for at most 364 LEDs");
+        }
         // A packet without white leaves it in the colors, also with White::Accurate.
         let white = match (kind, color.white) {
             (3, White::None) => White::Zero,
@@ -81,9 +89,6 @@ impl Layout {
             colored: vec![0; pixels * color.channels()],
             packets,
         })
-    }
-    fn is_osc(&self) -> bool {
-        matches!(self, Self::Osc(_))
     }
     /// Whether a packet can have only the LEDs that changed.
     fn sends_changes(&self) -> bool {
@@ -178,41 +183,52 @@ struct State<T: DatagramTransport> {
     committed: Vec<Vec<u8>>,
     output: Output<T>,
     minimise: bool,
-    /// Seconds after which an unchanged frame is sent again, and after which a frame
-    /// carries every LED: infinite for never.
-    interval: f64,
+    clock: Clock,
+    /// After how long an unchanged frame is sent again, and a frame carries every LED,
+    /// if ever.
+    interval: Option<Duration>,
     /// When a frame was last sent.
-    last: Option<f64>,
+    last: Option<Instant>,
     /// When a frame with every LED was last sent.
-    last_whole: Option<f64>,
+    last_whole: Option<Instant>,
     attempts: u64,
     suppressed: u64,
     frames: u64,
 }
 impl<T: DatagramTransport> State<T> {
-    /// False when the frame was suppressed as unchanged.
-    fn send(&mut self, now: f64) -> io::Result<bool> {
-        if !now.is_finite() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "nonfinite timestamp",
-            ));
-        }
-        let interval_over = |since: Option<f64>| since.is_none_or(|t| now > t + self.interval);
-        let suppress = self.minimise && !interval_over(self.last);
-        let whole_due = interval_over(self.last_whole);
-        // A frame that equals one of its own kind which went out has no NaN either, so
-        // it needs no conversion.
-        let typed_osc_change = if self.layout.is_osc()
-            && suppress
-            && self.initialized
-            && self.current.kind == self.previous.kind
-        {
-            Some(self.current.changed(&self.previous, true, &mut self.mask))
+    fn now(&self) -> Instant {
+        self.clock.at(Instant::now())
+    }
+
+    fn interval_over(&self, since: Option<Instant>, now: Instant) -> bool {
+        since.is_none_or(|t| self.interval.is_some_and(|interval| now - t >= interval))
+    }
+
+    /// Mark the LEDs that changed, and count them. Only packets that can have just these
+    /// need the marks: for all others one change is as good as all.
+    fn changed(&mut self) -> usize {
+        if self.layout.sends_changes() {
+            self.current
+                .changed(&self.previous, self.initialized, &mut self.mask)
+        } else if self.initialized && self.current.equals(&self.previous) {
+            0
         } else {
-            None
+            self.mask.len()
+        }
+    }
+
+    /// False when the frame was suppressed as unchanged.
+    fn send(&mut self, now: Instant) -> io::Result<bool> {
+        let suppress = self.minimise && !self.interval_over(self.last, now);
+        let whole_due = self.interval_over(self.last_whole, now);
+        // Before the conversion, which an unchanged frame doesn't need: it has no NaN, as
+        // it equals one that went out.
+        let changed = if suppress || (!whole_due && self.layout.sends_changes()) {
+            self.changed()
+        } else {
+            self.mask.len()
         };
-        if typed_osc_change == Some(0) {
+        if changed == 0 && suppress {
             self.attempts += 1;
             self.suppressed += 1;
             return Ok(false);
@@ -220,77 +236,74 @@ impl<T: DatagramTransport> State<T> {
         self.current
             .encode(&mut self.bytes)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-        let mut changed = match typed_osc_change {
-            Some(changed) => changed,
-            // Nobody asks what changed.
-            None if !suppress && !self.layout.sends_changes() => self.mask.len(),
-            None => self
-                .current
-                .changed(&self.previous, self.initialized, &mut self.mask),
-        };
         self.attempts += 1;
-        if changed == 0 && suppress {
-            self.suppressed += 1;
-            return Ok(false);
-        }
         if whole_due {
             // With only its changes, a light that lost a packet or restarted would stay
             // wrong. Without any LED, WLED only renews its realtime lock.
-            self.mask.fill(true);
-            changed = self.mask.len();
+            self.transmit_whole(now)?;
+        } else {
+            self.transmit(changed, now)?;
         }
+        std::mem::swap(&mut self.current, &mut self.previous);
+        self.initialized = true;
+        Ok(true)
+    }
+
+    /// Send the last picture again if that is due. False if not.
+    fn service(&mut self, now: Instant) -> io::Result<bool> {
+        if !self.initialized || self.output.closed || !self.interval_over(self.last, now) {
+            return Ok(false);
+        }
+        self.previous
+            .encode(&mut self.bytes)
+            .expect("a picture that went out has no NaN");
+        self.transmit_whole(now).and(Ok(true))
+    }
+
+    fn close(&mut self, blackout: bool) {
+        if blackout && !self.output.closed {
+            self.bytes.fill(0);
+            // The light may be off already. Its counters have the error.
+            let _ = self.transmit_whole(self.now());
+        }
+        self.output.close();
+    }
+
+    fn transmit_whole(&mut self, now: Instant) -> io::Result<()> {
+        self.mask.fill(true);
+        self.transmit(self.mask.len(), now)
+    }
+
+    /// Send the bytes, of which so many LEDs are marked as changed.
+    fn transmit(&mut self, changed: usize, now: Instant) -> io::Result<()> {
         let whole = self.layout.pack(&self.bytes, &self.mask, changed);
         self.output.send_frame(self.layout.packets())?;
         // pack() writes all that changes, whatever the packets had before.
         std::mem::swap(&mut self.committed, self.layout.packets_mut());
-        std::mem::swap(&mut self.current, &mut self.previous);
-        self.initialized = true;
         self.last = Some(now);
         if whole {
             self.last_whole = Some(now);
         }
         self.frames += 1;
-        Ok(true)
-    }
-}
-/// What Python's time.monotonic() says, without a call of it for each frame.
-struct Clock {
-    start: Instant,
-    /// In seconds, at the start.
-    then: f64,
-}
-impl Clock {
-    fn new(py: Python<'_>) -> PyResult<Self> {
-        let then = py.import("time")?.call_method0("monotonic")?.extract()?;
-        let start = Instant::now();
-        Ok(Self { start, then })
-    }
-    fn seconds(&self) -> f64 {
-        self.then + self.start.elapsed().as_secs_f64()
+        Ok(())
     }
 }
 
 #[pyclass]
 pub struct StatefulEngine {
     inner: Mutex<State<Transport>>,
+    /// Values in a frame, and for each LED.
     count: usize,
-    clock: Clock,
+    each: usize,
 }
 impl StatefulEngine {
-    fn send_input(
-        &self,
-        py: Python<'_>,
-        input: Input,
-        kind: u8,
-        now: Option<f64>,
-    ) -> PyResult<bool> {
-        let now = now.unwrap_or_else(|| self.clock.seconds());
+    fn send_input(&self, py: Python<'_>, input: Input, kind: u8) -> PyResult<bool> {
         let result = {
             let mut state = lock(py, &self.inner)?;
             state.output.check_open()?;
             state.current.snapshot(py, &input, kind, self.count)?;
             let state = &mut *state;
-            py.detach(|| state.send(now))
+            py.detach(|| state.send(state.now()))
         };
         drop(input);
         result.map_err(send_error)
@@ -299,10 +312,9 @@ impl StatefulEngine {
 #[pymethods]
 impl StatefulEngine {
     #[new]
-    #[pyo3(signature=(protocol,pixels,destination,mode_name,paths,timeout,minimise,interval,mode="socket",backend="batched",batch_size=64,override_destination=None,rgb_order="RGB",white_mode="None"))]
+    #[pyo3(signature=(protocol,pixels,destination,mode_name,paths,timeout,minimise,interval,mode="socket",backend="batched",batch_size=64,override_destination=None,color_order="RGB",white_mode=None,clock=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
-        py: Python<'_>,
         protocol: &str,
         pixels: usize,
         destination: SocketDestination,
@@ -315,20 +327,24 @@ impl StatefulEngine {
         backend: &str,
         batch_size: usize,
         override_destination: Option<SocketDestination>,
-        rgb_order: &str,
-        white_mode: &str,
+        color_order: &str,
+        white_mode: Option<&str>,
+        clock: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
-        if pixels == 0
-            || pixels > 1_000_000
-            || interval.is_some_and(|seconds| !seconds.is_finite() || seconds < 0.0)
-        {
-            return Err(PyValueError::new_err("invalid pixel count or interval"));
+        if pixels == 0 || pixels > 1_000_000 {
+            return Err(PyValueError::new_err("invalid pixel count"));
         }
-        let count = pixels * 3;
+        let interval = interval
+            .map(Duration::try_from_secs_f64)
+            .transpose()
+            .map_err(|_| PyValueError::new_err("keepalive_interval must be 0 or more seconds"))?;
+        let color =
+            Color::new(color_order, white_mode.unwrap_or("None")).map_err(PyValueError::new_err)?;
+        let each = color.given_channels();
+        let count = pixels * each;
         let layout = match protocol {
             "osc" => osc::Layout::new(count, mode_name, paths).map(Layout::Osc),
-            "realtime" => Color::new(rgb_order, white_mode)
-                .and_then(|color| Layout::realtime(pixels, mode_name, timeout, color)),
+            "realtime" => Layout::realtime(pixels, mode_name, timeout, color),
             _ => Err("invalid protocol"),
         }
         .map_err(PyValueError::new_err)?;
@@ -336,7 +352,7 @@ impl StatefulEngine {
         let output = Output::open(receiver, mode, backend, batch_size)?;
         Ok(Self {
             count,
-            clock: Clock::new(py)?,
+            each,
             inner: Mutex::new(State {
                 current: Original::default(),
                 previous: Original::default(),
@@ -347,7 +363,8 @@ impl StatefulEngine {
                 layout,
                 output,
                 minimise,
-                interval: interval.unwrap_or(f64::INFINITY),
+                clock: Clock::new(clock.map(python_clock)),
+                interval,
                 last: None,
                 last_whole: None,
                 attempts: 0,
@@ -357,26 +374,27 @@ impl StatefulEngine {
         })
     }
     /// Send a frame as `Input::common` takes it. None for another: nothing was done.
-    /// Without `now` the time is that of Python's time.monotonic().
-    fn send_common(
-        &self,
-        py: Python<'_>,
-        frame: &Bound<'_, PyAny>,
-        now: Option<f64>,
-    ) -> PyResult<Option<bool>> {
-        let Some((input, kind)) = Input::common(frame, self.count, Some(3)) else {
+    fn send_common(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<Option<bool>> {
+        let Some((input, kind)) = Input::common(frame, self.count, Some(self.each)) else {
             return Ok(None);
         };
-        self.send_input(py, input, kind, now).map(Some)
+        self.send_input(py, input, kind).map(Some)
     }
-    fn send(
-        &self,
-        py: Python<'_>,
-        frame: &Bound<'_, PyAny>,
-        kind: u8,
-        now: Option<f64>,
-    ) -> PyResult<bool> {
-        self.send_input(py, Input::new(frame)?, kind, now)
+    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let input = Input::new(frame)?;
+        let kind = input
+            .kind()
+            .ok_or_else(|| PyValueError::new_err("unsupported channel dtype"))?;
+        self.send_input(py, input, kind)
+    }
+    fn connect(&self, py: Python<'_>) -> PyResult<()> {
+        let output = &mut lock(py, &self.inner)?.output;
+        output.check_open()?;
+        py.detach(|| output.transport.connect()).map_err(send_error)
+    }
+    fn service(&self, py: Python<'_>) -> PyResult<bool> {
+        let s = &mut *lock(py, &self.inner)?;
+        py.detach(|| s.service(s.now())).map_err(send_error)
     }
     fn frame_counters(&self, py: Python<'_>) -> PyResult<(u64, u64, u64)> {
         let s = lock(py, &self.inner)?;
@@ -390,10 +408,14 @@ impl StatefulEngine {
         gate.hold_lock(py, &self.inner)
     }
 
-    fn close(&self, py: Python<'_>) -> PyResult<()> {
-        let output = &mut lock(py, &self.inner)?.output;
-        py.detach(|| output.close());
+    fn close(&self, py: Python<'_>, blackout: bool) -> PyResult<()> {
+        let s = &mut *lock(py, &self.inner)?;
+        py.detach(|| s.close(blackout));
         Ok(())
+    }
+    #[getter]
+    fn connected(&self, py: Python<'_>) -> PyResult<bool> {
+        Ok(lock(py, &self.inner)?.output.connected())
     }
     #[getter]
     fn closed(&self, py: Python<'_>) -> PyResult<bool> {

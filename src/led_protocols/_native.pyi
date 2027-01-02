@@ -146,20 +146,24 @@ class StatefulEngine:
         backend: str = "batched",
         batch_size: int = 64,
         override_destination: SocketDestination | None = None,
-        rgb_order: str = "RGB",
-        white_mode: str = "None",
+        color_order: str = "RGB",
+        white_mode: str | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> None: ...
-    def send(self, frame: object, kind: int, now: float | None) -> bool:
+    def send(self, frame: object) -> bool:
         """Send one frame. Returns False when it is suppressed as unchanged.
-
-        now is None for the time of time.monotonic().
 
         Raises ConnectionRefusedError when the receiver's port is closed, and
         OSError with errno EHOSTUNREACH or ENETUNREACH when its host or network
         cannot be reached.
         """
-    def send_common(self, frame: object, now: float | None) -> bool | None: ...
-    def close(self) -> None: ...
+    def send_common(self, frame: object) -> bool | None: ...
+    def connect(self) -> None: ...
+    def service(self) -> bool:
+        """Send the last picture again if the interval is over. Raises as send."""
+    def close(self, blackout: bool) -> None: ...
+    @property
+    def connected(self) -> bool: ...
     @property
     def closed(self) -> bool: ...
     def _test_hold_lock(self, gate: _TestLockGate) -> None: ...

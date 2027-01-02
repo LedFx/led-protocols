@@ -27,6 +27,7 @@ from led_protocols import (
 from led_protocols.dmx_usb_pro import DmxUsbProLayout
 from led_protocols.e131 import ChannelLayout, E131Destinations, E131Sender
 from led_protocols.frames import Frame
+from led_protocols.udp_realtime import PacketType
 
 LEDS = 6
 CHANNELS = LEDS * 3
@@ -109,14 +110,11 @@ def artnet(white_mode: str = "None") -> ArtNetSender:
     )
 
 
-def realtime(mode: str, minimise: bool) -> UDPRealtimeSender:
-    return UDPRealtimeSender._test_sender(
-        destination="127.0.0.1",
-        pixel_count=LEDS,
-        packet_type=mode,
-        timeout=2,
-        minimise_traffic=minimise,
-        mode="capture",
+def realtime(packet_type: PacketType, skip_unchanged: bool) -> UDPRealtimeSender:
+    return captured(
+        lambda: UDPRealtimeSender(
+            "127.0.0.1", LEDS, packet_type=packet_type, skip_unchanged=skip_unchanged
+        )
     )
 
 
@@ -142,16 +140,10 @@ MAKERS: dict[str, Callable[[], Sender]] = {
     "artnet_white": lambda: artnet("Accurate"),
     "ddp": lambda: captured(lambda: DDPSender("127.0.0.1", LEDS)),
     "opc": lambda: captured(lambda: OPCSender("127.0.0.1", LEDS)),
-    "osc": lambda: OSCSender._test_sender(
-        destination="127.0.0.1",
-        pixel_count=LEDS,
-        path="/leds",
-        send_type="All_To_One",
-        mode="capture",
-    ),
-    "realtime": lambda: realtime("DRGB", minimise=False),
-    "realtime_minimised": lambda: realtime("DRGB", minimise=True),
-    "realtime_changes": lambda: realtime("WARLS", minimise=False),
+    "osc": lambda: captured(lambda: OSCSender("127.0.0.1", LEDS, arguments="all")),
+    "realtime": lambda: realtime("DRGB", skip_unchanged=False),
+    "realtime_minimised": lambda: realtime("DRGB", skip_unchanged=True),
+    "realtime_changes": lambda: realtime("WARLS", skip_unchanged=False),
     "nanoleaf": lambda: NanoleafSender._test_sender(
         destination="127.0.0.1",
         port=60222,
@@ -332,8 +324,8 @@ def is_common(sender: Sender, frame: object) -> bool:
     engine = getattr(*native(sender))
     if isinstance(sender, DmxUsbProLight):
         return engine.fill_common(frame)
-    clock = isinstance(sender, (E131Sender, OSCSender, UDPRealtimeSender))
-    return engine.send_common(frame, *[0.0] * clock) not in (None, False)
+    now = [0.0] if isinstance(sender, E131Sender) else []
+    return engine.send_common(frame, *now) not in (None, False)
 
 
 @pytest.mark.parametrize("name", MAKERS)

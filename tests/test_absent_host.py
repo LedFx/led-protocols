@@ -116,20 +116,14 @@ senders = {
     "e131": E131Sender.unicast(
         ChannelLayout(1024), "10.9.0.2", source_name="test", port=4048
     ),
-    "realtime": UDPRealtimeSender(
-        destination="10.9.0.2", port=4048, pixel_count=10, packet_type="DRGB",
-        timeout=2, minimise_traffic=False,
-    ),
+    "realtime": UDPRealtimeSender("10.9.0.2", 10, port=4048, skip_unchanged=False),
 }
 
 def send(name, value):
     sender = senders[name]
     leds = {"ddp": 10, "ddp, seven datagrams": 3000, "realtime": 10}
     frame = bytes([value]) * (1024 if name == "e131" else 3 * leds[name])
-    if name == "realtime":
-        sender.send(frame, time.monotonic())
-    else:
-        sender.send(frame)
+    sender.send(frame)
 
 def tell_host():
     host.stdin.write("\\n")

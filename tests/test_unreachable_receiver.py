@@ -78,26 +78,13 @@ def _artnet(port: int) -> Opened:
 
 
 def _osc(port: int) -> Opened:
-    sender = OSCSender(
-        destination="127.0.0.1",
-        port=port,
-        pixel_count=1,
-        path="/x",
-        send_type="One_Argument",
-    )
-    return sender, lambda value: sender.send(_frame(value), now=time.monotonic())
+    sender = OSCSender("127.0.0.1", 1, port=port)
+    return sender, lambda value: sender.send(_frame(value))
 
 
 def _realtime(port: int) -> Opened:
-    sender = UDPRealtimeSender(
-        destination="127.0.0.1",
-        port=port,
-        pixel_count=1,
-        packet_type="DRGB",
-        timeout=1,
-        minimise_traffic=False,
-    )
-    return sender, lambda value: sender.send(_frame(value), now=time.monotonic())
+    sender = UDPRealtimeSender("127.0.0.1", 1, port=port, skip_unchanged=False)
+    return sender, lambda value: sender.send(_frame(value))
 
 
 def _nanoleaf(port: int) -> Opened:
@@ -221,19 +208,12 @@ def test_a_closed_receiver_is_refused_until_it_is_bound_again(name: str) -> None
 def test_an_unchanged_osc_frame_finds_the_receiver_gone() -> None:
     receiver = _receiver(0)
     port = int(receiver.getsockname()[1])
-    sender = OSCSender(
-        destination="127.0.0.1",
-        port=port,
-        pixel_count=1,
-        path="/x",
-        send_type="One_Argument",
-        keepalive_interval=0.01,
-    )
+    sender = OSCSender("127.0.0.1", 1, port=port, keepalive_interval=0.01)
     try:
-        sender.send(_frame(1), now=time.monotonic())
+        sender.send(_frame(1))
         assert receiver.recv(65535)
         receiver.close()
-        error = _refused(lambda _: sender.send(_frame(1), now=time.monotonic()))
+        error = _refused(lambda _: sender.send(_frame(1)))
         assert error.errno == errno.ECONNREFUSED
     finally:
         sender.close()

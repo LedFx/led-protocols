@@ -1,38 +1,35 @@
 """What an OSC server gets, read after the specification."""
 
 import struct
+from typing import get_args
 
 import pytest
-from colors import DTYPES, frame_of, sent, shown
+from colors import CLOCK, DTYPES, captured, frame_of, send_at, sent, shown
 from reference.osc.simulator import OscServer
 
 from led_protocols import OSCSender
+from led_protocols.osc import Arguments
 
-MODES = ("One_Argument", "Three_Arguments", "Three_Addresses", "All_To_One")
+MODES: tuple[Arguments, ...] = get_args(Arguments)
 
 
-def osc(pixels: int, mode: str, path: str = "/led/{address}") -> OSCSender:
-    return OSCSender._test_sender(
-        destination="127.0.0.1",
-        pixel_count=pixels,
-        path=path,
-        send_type=mode,
-        starting_addr=5,
-        mode="capture",
+def osc(pixels: int, mode: Arguments, path: str = "/led/{address}") -> OSCSender:
+    return captured(
+        lambda: OSCSender("127.0.0.1", pixels, path, arguments=mode, first_address=5)
     )
 
 
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("pixels", [1, 2, 9, 200])
-def test_every_led_gets_its_level(pixels: int, mode: str, dtype: str) -> None:
-    addresses = {"Three_Addresses": pixels * 3, "All_To_One": 1}.get(mode, pixels)
+def test_every_led_gets_its_level(pixels: int, mode: Arguments, dtype: str) -> None:
+    addresses = {"three_addresses": pixels * 3, "all": 1}.get(mode, pixels)
     names = [f"/led/{5 + i}" for i in range(addresses)]
     server, sender = OscServer(names), osc(pixels, mode)
     for number in range(3):
         before = len(sent(sender))
         frame = frame_of(pixels, dtype, number)
-        sender.send(frame, now=number)
+        send_at(sender, frame, number)
         for packet in sent(sender)[before:]:
             server.receive(packet)
         assert server.leds == [led[:3] for led in shown(frame)]
@@ -40,13 +37,31 @@ def test_every_led_gets_its_level(pixels: int, mode: str, dtype: str) -> None:
     assert server.invoked == names * 3
 
 
+@pytest.mark.parametrize("mode", MODES)
+def test_service_mends_a_still_picture_whose_messages_got_lost(mode: Arguments) -> None:
+    addresses = {"three_addresses": 27, "all": 1}.get(mode, 9)
+    names = [f"/led/{number}" for number in range(addresses)]
+    server = OscServer(names)
+    sender = captured(lambda: OSCSender("127.0.0.1", 9, arguments=mode))
+    frame = frame_of(9, "uint8")
+    send_at(sender, frame, 0)
+    lost = len(sent(sender))
+    for CLOCK.now in (0.5, 0.999, 1.0, 1.5):
+        sender.service()
+        sender.send(frame)
+    for packet in sent(sender)[lost:]:
+        server.receive(packet)
+    assert server.invoked == names
+    assert server.leds == [led[:3] for led in shown(frame)]
+
+
 @pytest.mark.parametrize("length", range(1, 10))
 def test_an_address_of_any_length(length: int) -> None:
     """Its zeros fill it to four bytes, at least one of them."""
     path = "/" + "x" * length
     server = OscServer([path])
-    sender = osc(1, "Three_Arguments", path)
-    sender.send(bytes([0, 51, 255]), now=0)
+    sender = osc(1, "three", path)
+    sender.send(bytes([0, 51, 255]))
     server.receive(sent(sender)[0])
     assert server.methods[path] == [
         0.0,
@@ -110,8 +125,8 @@ def test_the_simulator_matches_patterns(pattern: str, matches: list[str]) -> Non
 
 
 def test_the_simulator_refuses_broken_packets() -> None:
-    server, sender = OscServer(["/led/5"]), osc(1, "One_Argument")
-    sender.send(bytes([1, 2, 3]), now=0)
+    server, sender = OscServer(["/led/5"]), osc(1, "one")
+    sender.send(bytes([1, 2, 3]))
     packet = sent(sender)[0]
     for broken in (
         b"",
