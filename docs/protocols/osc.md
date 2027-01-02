@@ -32,9 +32,13 @@ It is used [like every sender](../senders.md).
 Arrays are optional in OSC 1.0. A program that doesn't know them ignores `"one"` and `"all"`.
 
 `path` is filled in with Python's `path.format(address=...)` when the sender is made. Every
-path, and the limit of 65,507 bytes for a datagram, is checked then. A path has to be ASCII, as OSC
-asks: receivers drop others without a word. With `"all"` and a
+path, and the limit of 65,507 bytes for a datagram, is checked then. With `"all"` and a
 short path that is enough for 3,852 LEDs.
+
+A path goes out as UTF-8. OSC asks for ASCII, so a receiver may drop a path with other letters, such
+as `/küche/{address}`, without a word. Programs made with python-osc take it. An error says so if the
+path doesn't begin with `/` or has a zero byte. The characters that OSC keeps for patterns, such as
+`*` and `?`, go out as they are.
 
 ## Frames that don't change
 
@@ -56,5 +60,7 @@ to 255, divided by 255 and sent as a big-endian `float32`. 255 becomes 1.0, and 
 - The [specification of OSC 1.0](https://opensoundcontrol.stanford.edu/spec-1_0.html) of 26 March
   2002: messages, their types, and that arrays are optional. The tests read the messages with a
   [server made from it](../../tests/reference/osc/SOURCE.md).
+- [python-osc](https://github.com/attwad/python-osc/blob/8492eef64e15ff78bbf7a877e6d0e6b5194de483/pythonosc/parsing/osc_types.py),
+  on 30 December 2026: it writes and reads strings as UTF-8 (`write_string` and `get_string`).
 - OSC knows nothing of LEDs. The addresses, the order of the arguments and levels from 0 to 1 are
   LedFx's own.

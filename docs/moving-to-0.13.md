@@ -96,7 +96,6 @@ lights.close()
 | `send_type="One_Argument"`, `"Three_Arguments"` | `arguments="one"`, `"three"` |
 | `send_type="Three_Addresses"`, `"All_To_One"` | `arguments="three_addresses"`, `"all"` |
 | `starting_addr=` | `first_address=` |
-| a `path` that is not ASCII went out, and receivers dropped it | `ValueError` |
 | `send(frame, now)`, gave nothing | `send(frame)`, as for UDP realtime |
 | `OSCSender.channel_count` | `pixel_count`, LEDs |
 | `SocketDestination` | `led_protocols.Host`, for an address |

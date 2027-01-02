@@ -23,12 +23,13 @@ def osc(
     arguments: OSCArguments = "one",
     pixels: int = 2,
     keepalive_interval: float | None = None,
+    path: str = "/test/{address:04d}",
 ) -> OSCSender:
     return captured(
         lambda: OSCSender(
             "127.0.0.1",
             pixels,
-            "/test/{address:04d}",
+            path,
             first_address=7,
             arguments=arguments,
             keepalive_interval=keepalive_interval,
@@ -467,11 +468,26 @@ def test_udp_ceilings_and_invalid_configuration() -> None:
     assert len(good._engine.captures()[0][0]) <= 65507
     with pytest.raises(ValueError, match="ceiling"):
         OSCSender("127.0.0.1", 3853, "/x", arguments="all")
-    for path in ["bad", "/bad\0"]:
+    for path in ["bad", "übel", "/bad\0", "/übel\0{address}"]:
         with pytest.raises(ValueError, match="invalid OSC address"):
             OSCSender("127.0.0.1", 1, path)
     with pytest.raises(ValueError, match="pixel_count"):
         UDPRealtimeSender("127.0.0.1", 65537)
+
+
+@pytest.mark.parametrize(
+    "letter,most", [("x", 65482), ("ü", 32741), ("灯", 21827), ("💡", 16370)]
+)
+def test_the_limit_of_an_osc_path_counts_its_bytes(letter: str, most: int) -> None:
+    # 65,504 bytes are the most that end on four. The rest of the message takes 20, and
+    # the path a slash and a zero.
+    sender = osc(path="/" + letter * most, pixels=1)
+    sender.send(bytes(3))
+    [(packet, _)] = sender._engine.captures()
+    assert len(packet) == 65504
+    assert decode(packet)[0] == "/" + letter * most
+    with pytest.raises(ValueError, match="ceiling"):
+        OSCSender("127.0.0.1", 1, "/" + letter * (most + 1))
 
 
 def test_a_wrong_setting_is_named() -> None:

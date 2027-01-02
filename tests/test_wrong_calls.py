@@ -190,10 +190,10 @@ def test_add_takes_a_layout_of_its_own_protocol() -> None:
 
 @pytest.mark.parametrize(
     "path",
-    ["/léd/{address}", "/led/{addr}", "/led/{}", "/led/{address", "/{address.x}"],
+    ["/\ud800/{address}", "/led/{addr}", "/led/{}", "/led/{address", "/{address.x}"],
 )
 def test_a_wrong_osc_path_is_a_value_error(path: str) -> None:
-    with pytest.raises(ValueError, match=r"^path must be ASCII text.*\{address\}"):
+    with pytest.raises(ValueError, match=r"^path must be Unicode text.*\{address\}"):
         OSCSender(HOST, 2, path)
 
 
