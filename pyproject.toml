@@ -33,6 +33,9 @@ run-setuptools = true
 includes = ["src/led_protocols"]
 source-includes = ["pdm_build.py", "CONTRIBUTING.md", "docs", "native/Cargo.toml", "native/Cargo.lock", "native/src", "native/tests", "native/bench", "native/build.rs", "rust-toolchain.toml", "tests", "ci"]
 excludes = [
+    # pdm-backend's own, from its work folder (.pdm-build). It says "*", and would be at the top
+    # level of a wheel.
+    ".gitignore",
     "native/target/**",
     "**/__pycache__/**",
     "**/.pytest_cache/**",
