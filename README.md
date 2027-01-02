@@ -9,6 +9,11 @@ The work is done in Rust, and a send that takes long doesn't hold up your other 
 threads. NumPy is the only dependency. The library comes from
 [LedFx](https://github.com/LedFx/LedFx) and doesn't need it.
 
+Sending 10,000 LEDs over sACN or DDP is
+[9 times as fast as with the fastest other library we measured](https://github.com/LedFx/led-protocols/blob/main/BENCHMARKS.md).
+That is at 60 frames a second, to one address, with a virtual network card that takes large pieces
+uncut, as a real one with segmentation offload would. With 170 LEDs the libraries in C++ are as fast.
+
 ## Install
 
 ```sh

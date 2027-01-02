@@ -1,4 +1,4 @@
-"""Builds the website from these pages, README.md and CONTRIBUTING.md: mise run docs."""
+"""Builds the website from these pages and the ones in ELSEWHERE: mise run docs."""
 
 import os
 import re
@@ -16,6 +16,7 @@ REPOSITORY = "https://github.com/LedFx/led-protocols/blob/"
 ELSEWHERE = {
     ROOT / "README.md": "index.md",
     ROOT / "CONTRIBUTING.md": "contributing.md",
+    ROOT / "BENCHMARKS.md": "benchmarks.md",
 }
 
 project = "led-protocols"

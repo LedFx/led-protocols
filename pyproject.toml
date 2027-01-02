@@ -112,7 +112,8 @@ preset = "strict"
 python-platform = "linux"
 project-includes = ["**/*.py", "**/*.pyi"]
 # Source is checked even when a developer has an editable install.
-search-path = ["src", "tests", "."]
+# The stubs are of the libraries that scripts/benchmark compares, as far as it uses them.
+search-path = ["src", "tests", ".", "scripts/benchmark/src", "scripts/benchmark/stubs"]
 
 [tool.pyrefly.errors]
 explicit-any = "error"

@@ -11,6 +11,7 @@ colors
 errors
 shared_universes
 sending
+benchmarks
 moving-to-0.13
 ```
 

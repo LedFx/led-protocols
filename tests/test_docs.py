@@ -17,11 +17,14 @@ ROOT = Path(__file__).resolve().parents[1]
 PAGES = [
     ROOT / "README.md",
     ROOT / "CONTRIBUTING.md",
+    # Not in a source distribution, which has no scripts.
+    *ROOT.glob("BENCHMARKS.md"),
+    *sorted((ROOT / "scripts").glob("*/*.md")),
     *sorted((ROOT / "docs").rglob("*.md")),
 ]
 ON_GITHUB = "https://github.com/LedFx/led-protocols/blob/main/"
-# By "excludes" in pyproject.toml.
-LEFT_OUT = {"adalight", "openrgb", "wled", "registered_io"}
+# By "source-includes" and "excludes" in pyproject.toml.
+LEFT_OUT = {"adalight", "benchmark", "openrgb", "wled", "registered_io"}
 # For documentation (RFC 5737): no light of a reader, or of ours, has one of these.
 EXAMPLE_ADDRESSES = ip_network("192.0.2.0/24")
 
@@ -134,7 +137,7 @@ def test_links_lead_to_files_that_exist() -> None:
             elif "://" in target:
                 continue
             else:
-                assert page.name != "README.md", f"PyPI can't follow {link}"
+                assert page != ROOT / "README.md", f"PyPI can't follow {link}"
                 file = page.parent / target if target else page
             # A source distribution leaves out what nobody needs to build or test, and the
             # lights under a copyleft license.
