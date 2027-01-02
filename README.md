@@ -126,12 +126,12 @@ CPython 3.11 to 3.15, and free-threaded 3.14t and 3.15t. Free-threaded 3.13t is 
 
 | System | Wheels |
 | --- | --- |
-| Linux | x86-64 and AArch64 with glibc 2.28 or newer, ARMv7 with glibc 2.31 or newer |
+| Linux | x86-64 and AArch64 with glibc 2.28 or newer, or musl 1.2 or newer (Alpine), ARMv7 with glibc 2.31 or newer |
 | Windows | x86-64 |
 | macOS | Intel, ARM64 |
 
 On a Raspberry Pi 2 or newer, the 32-bit Raspberry Pi OS uses the ARMv7 wheels and the 64-bit
-one the AArch64 wheels. There are no wheels for musl (Alpine), Windows on ARM64, 32-bit x86
+one the AArch64 wheels. There are no wheels for Alpine on ARMv7, Windows on ARM64, 32-bit x86
 and ARMv6. On ARMv6 (Raspberry Pi Zero and 1) pip takes a wheel from
 [piwheels](https://www.piwheels.org) if that has built one for the system's Python, and
 otherwise builds the library, which needs Rust.

@@ -433,7 +433,9 @@ def test_the_installed_wheel_tests_cover_every_host(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("job", "limit", "pythons"),
     [
-        ("native-wheel-runtime", r'time_limit\.py" (\d+) ', 7),
+        # Seven, and Alpine's.
+        ("native-wheel-runtime", r'time_limit\.py" (\d+) ', 8),
+        ("native-wheel-runtime", r"/src/ci/time_limit\.py (\d+) ", 8),
         ("native-wheel-runtime", r"\$limit (\d+) ", 7),
         ("native-wheel-runtime-armv7l", r"--kill-after=30 (\d+) ", 4),
     ],

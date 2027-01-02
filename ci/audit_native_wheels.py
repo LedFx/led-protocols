@@ -17,6 +17,7 @@ FORBIDDEN = re.compile(
     r"(?:lib)?(?:ssl|crypto)[\w.-]*(?:\.so|\.dylib|\.dll)|mbedtls|mbedcrypto|mbedx509|aws[-_]lc|oracle|openssl_psk_server",
     re.IGNORECASE,
 )
+LIBRARY = re.compile(r"\.(?:so|pyd|dll|dylib)(?:\.|$)", re.IGNORECASE)
 
 
 def platform_tool() -> str:
@@ -64,14 +65,12 @@ def audit(wheel: Path) -> dict[str, str]:
         for member in members:
             if FORBIDDEN.search(Path(member).name):
                 raise RuntimeError(f"forbidden wheel member: {member}")
-        native = [
-            member
-            for member in members
-            if Path(member).name.startswith("_native.")
-            and member.endswith((".so", ".pyd"))
-        ]
-        if len(native) != 1:
-            raise RuntimeError("wheel must contain exactly one native extension")
+        # A repair can add libraries, whose licenses the wheel would lack.
+        native = [member for member in members if LIBRARY.search(Path(member).name)]
+        if len(native) != 1 or not Path(native[0]).name.startswith("_native."):
+            raise RuntimeError(
+                f"wheel must contain one native extension and no library: {native}"
+            )
         licenses = [
             archive.read(member)
             for member in members
