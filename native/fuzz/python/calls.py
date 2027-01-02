@@ -12,6 +12,7 @@ import array
 import ctypes
 import mmap
 import random
+import socket
 import sys
 import threading
 import time
@@ -897,9 +898,108 @@ def other_call(s: Source, lights: list[Light]) -> None:
             assert light.output.connected is not light.output.closed
 
 
+def newest_levels(packets: list[bytes], is_artnet: bool) -> dict[int, bytes]:
+    """What a receiver shows: the levels of the last packet for each universe."""
+    shown: dict[int, bytes] = {}
+    for packet in packets:
+        if is_artnet and packet[8:10] == b"\x00\x50":
+            shown[int.from_bytes(packet[14:16], "little")] = packet[18:]
+        elif not is_artnet and packet[18:22] == b"\0\0\0\x04":
+            shown[int.from_bytes(packet[113:115], "big")] = packet[126:]
+    return shown
+
+
+def universes(s: Source) -> None:
+    """Lights come to the same few universes, get frames and go. After each step a receiver
+    shows what the last send() had, without the lights that are gone."""
+    clock, is_artnet, sync = Clock(), bool(s.byte() & 1), bool(s.byte() & 1)
+    sender: SharedArtNetSender | SharedE131Sender
+    if is_artnet:
+        sender = captured(clock, lambda: SharedArtNetSender(HOST, sync=sync))
+    else:
+        sender = captured(
+            clock,
+            lambda: SharedE131Sender(
+                HOST, cid=UUID(int=1), sync_universe=9 if sync else None
+            ),
+        )
+    lights: dict[Part, bytes | None] = {}
+    sent: dict[Part, bytes] = {}
+    for _ in range(s.below(32)):
+        step, clock.now = s.below(8), clock.now + s.below(20) / 10
+        if step < 2:
+            universe, size = 1 + s.below(3), 1 + s.below(512)
+            pixels, start = 1 + s.below(200), 1 + s.below(512)
+            try:
+                if step == 0:
+                    part = sender.add_universe(universe, size)
+                elif isinstance(sender, SharedArtNetSender):
+                    layout = ArtNetLayout(
+                        pixels,
+                        universe=universe,
+                        start_channel=start,
+                        universe_size=size,
+                        even_packet_size=bool(s.byte() & 1),
+                    )
+                    part = sender.add(layout)
+                else:
+                    part = sender.add(
+                        E131Layout(
+                            pixels,
+                            universe=universe,
+                            start_channel=start,
+                            universe_size=size,
+                        )
+                    )
+            except ValueError:
+                continue  # another one has some of the channels
+            lights[part] = None
+        elif step < 5 and lights:
+            part = list(lights)[s.below(len(lights))]
+            if step == 2:
+                part.remove()
+                del lights[part]
+                sent.pop(part, None)
+            else:
+                lights[part] = s.take(len(part.layout.channel_positions))
+                part.fill(cast(bytes, lights[part]))
+        elif step == 5:
+            sender.service()
+        else:
+            sender.send()
+            sent = {part: levels for part, levels in lights.items() if levels}
+        show(sender, is_artnet, sent)
+    blackout = bool(s.byte() & 1)
+    sender.close(blackout=blackout)
+    show(sender, is_artnet, {} if blackout else sent)
+
+
+def show(
+    sender: SharedArtNetSender | SharedE131Sender,
+    is_artnet: bool,
+    sent: dict[Part, bytes],
+) -> None:
+    packets = [packet for packet, _ in sender._engine.captures()]
+    shown = newest_levels(packets, is_artnet)
+    expected = {universe: bytearray(512) for universe in shown}
+    for part, levels in sent.items():
+        size = part.layout.universe_size
+        for position, level in zip(part.layout.channel_positions, levels, strict=True):
+            universe, channel = divmod(position, size)
+            expected[universe][channel] = level
+    for universe, short in shown.items():
+        levels, model = short.ljust(512, b"\0"), bytes(expected[universe])
+        name = f"universe {universe} of {'Art-Net' if is_artnet else 'sACN'}"
+        assert levels == model, f"{name} shows {difference([levels], [model])}"
+
+
 def run(data: bytes) -> None:
     s = Source(data)
-    make = LIGHTS[s.below(len(LIGHTS))]
+    first = s.byte()
+    if first >= 240:
+        universes(s)
+        return
+    make = LIGHTS[first % len(LIGHTS)]
     settings = s.at
     try:
         light = make(s)
@@ -1002,6 +1102,31 @@ def shared_senders(stop: threading.Event) -> list[Callable[[], None]]:
     one_by_one = threading.Lock()
     current = [0]
 
+    # A bridge that never answers.
+    bridge = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    bridge.bind((HOST, 0))
+    hue_sender = HueSender(
+        HOST,
+        (0, 1),
+        psk_identity=b"id",
+        client_key=bytes(16),
+        entertainment_id=str(UUID(int=7)),
+        port=bridge.getsockname()[1],
+    )
+
+    def waiting() -> None:
+        while not stop.is_set():
+            try:
+                hue_sender.connect(0.05)
+            except TimeoutError:
+                pass
+            try:
+                hue_sender.service()
+                hue_sender.send(bytes(6))
+            except (RuntimeError, OSError):
+                pass  # there is no session
+        bridge.close()
+
     def add(sender: SharedArtNetSender | SharedE131Sender) -> Part:
         """Raises ValueError if another thread has these channels."""
         universe = 1 + next(numbers) % 900
@@ -1089,6 +1214,7 @@ def shared_senders(stop: threading.Event) -> list[Callable[[], None]]:
         gathered,
         one_sender,
         every_light,
+        waiting,
     ]
 
 
