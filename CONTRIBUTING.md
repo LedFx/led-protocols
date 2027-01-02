@@ -324,7 +324,8 @@ mise run fuzz kernels --seconds 600      # those of one area, or one target
 This builds the library as a release has it. `--checked` also turns on the checks for overflows
 and those of the standard library. They find some faults earlier and hide others, so CI does both.
 The transport's targets send to loopback and to multicast groups: run them in a network namespace
-(`unshare -rn`, with `lo` up) if others are on your network.
+(`unshare -rn`, with `lo` up) if others are on your network. Under WSL with mirrored networking they
+need one in any case: there 127.0.0.1 leads through Windows, and they can fail.
 
 `native/fuzz/run.py` has more: threads, also on a Python without a GIL, with AddressSanitizer or
 ThreadSanitizer, the library's tests with AddressSanitizer or on an emulated processor, and the
@@ -355,12 +356,13 @@ from these.
 
 ### In CI
 
-Each pull request tries the kernels and the transport with made-up inputs. `memory-safety.yml` does
-the rest, every week and by hand. It fuzzes on x86-64 and ARM64, runs the tests with
-AddressSanitizer on Linux, Windows and macOS, and the kernels on emulated processors with and
-without AVX2 and AVX-512. Its last job compares all that ran with the list of the unsafe code. A
-block that nothing reached fails it, so a new one needs a test or a target. What can't be reached
-stands in `ci/unsafe_exceptions.toml` with the reason.
+Each pull request tries the kernels and the transport with made-up inputs, and compiles the other
+targets, which call functions inside the library. `memory-safety.yml` does the rest, every week and
+by hand. It fuzzes on x86-64 and ARM64, runs the tests with AddressSanitizer on Linux, Windows and
+macOS, and the kernels on emulated processors with and without AVX2 and AVX-512. Its last job
+compares all that ran with the list of the unsafe code. A block that nothing reached fails it, so a
+new one needs a test or a target. What can't be reached stands in `ci/unsafe_exceptions.toml` with
+the reason.
 
 Everybody can read its log, so a run that finds something only says which one, and how to do it again
 at home.
@@ -370,7 +372,30 @@ at home.
 [BENCHMARKS.md](BENCHMARKS.md) compares whole senders with other libraries. `scripts/benchmark` makes
 it, and its [README](scripts/benchmark/README.md) has the commands. After a change to a sender,
 `uv run --locked releases 0.12.0 .` in that folder compares it with a release. Measure both on the
-same computer at the same time: numbers of another day or computer can't be compared.
+same computer at the same time: numbers of another day or computer can't be compared. Run it before
+each release too.
+
+A pull request that changes the code of a send also gets the job "Count the instructions", with a
+table in its summary: how many instructions 36 calls of the senders and encoders took before and
+after, the largest change first. It informs, and blocks nothing. To run it here, on Linux with
+Valgrind and Rust:
+
+```sh
+uv run --frozen --only-group dev --python 3.12 python ci/send_cost.py origin/main
+```
+
+It compares that commit with your files as they are. What changed by more than 1 % is marked. The
+1 % comes from measurements of 2 January 2027 on x86-64. Two builds of the same commit differed by at most
+0.2 %, and a DDP sender that was made 2 % slower on purpose was 2 % slower in the table. A change in code
+that no case calls made at most 0.4 % once, and another one moved OpenRGB by 1.6 %, probably
+because the compiler then builds the rest a little differently too. So a mark says where to look, not that something is wrong.
+
+It sees only our own code, from the call in Python to the finished packets. It doesn't see:
+
+- the system's share, which is most of the time of a frame. A change that saves system calls looks
+  like nothing here, or like more work;
+- time. An instruction can take a part of a cycle, or hundreds when its data is not in the cache;
+- other processors. ARM and AVX-512 have code of their own, and Valgrind simulates AVX2.
 
 The benchmarks of the kernels are tests that are left out by default:
 

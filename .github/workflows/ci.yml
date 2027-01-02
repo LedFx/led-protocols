@@ -118,7 +118,7 @@ jobs:
              [[ "$(jq -s length <<< "$files")" == "$CHANGED_FILES" ]]; then
             # previous_filename: a rename out of a path still changes that path
             names=$(jq -r '.filename, (.previous_filename // empty)' <<< "$files")
-            cannot='^([^/]+\.md|LICENSE-(MIT|APACHE)|\.gitignore|\.readthedocs\.yml|\.release-please-manifest\.json|release-please-config\.json|renovate\.json|hk\.pkl|docs/.*|validation/.*|mise\.toml|mise\.lock|src/.*\.pyi?|tests/.*|ci/.*|scripts/benchmark/.*|\.github/(actionlint\.yml|zizmor\.yml|scripts/.*|workflows/(ci|memory-safety|pr-title|release-please|runner-retry|simd-benchmark)\.yml))$'
+            cannot='^([^/]+\.md|LICENSE-(MIT|APACHE)|\.gitignore|\.readthedocs\.yml|\.release-please-manifest\.json|release-please-config\.json|renovate\.json|hk\.pkl|docs/.*|validation/.*|mise\.toml|mise\.lock|src/.*\.pyi?|tests/.*|ci/.*|scripts/benchmark/.*|\.github/(actionlint\.yml|zizmor\.yml|scripts/.*|workflows/(ci|memory-safety|pr-title|release-please|runner-retry|send-cost|simd-benchmark)\.yml))$'
             # The audit of the built wheels has a macOS part: it is packaging.
             if ! grep -qvE "$cannot" <<< "$names" &&
                ! grep -qx 'ci/audit_native_wheels\.py' <<< "$names"; then
@@ -235,6 +235,16 @@ jobs:
       - name: Try the unsafe code with made-up inputs
         working-directory: native/fuzz
         run: cargo test --locked --release --no-default-features --workspace --exclude led-protocols-python
+      # The others call the library's own functions, so a change of one can break them. Nothing
+      # runs here, and it needs neither cargo-fuzz nor a nightly Rust.
+      - name: Compile the fuzz targets that need Python
+        working-directory: native/fuzz
+        env:
+          RUSTFLAGS: --cfg fuzzing
+        run: |
+          PYO3_PYTHON="$(uv python find 3.12)"
+          export PYO3_PYTHON
+          cargo check --locked --workspace --bins
 
   native-hue-interop:
     name: Mandatory native Hue and strict OpenSSL oracle
