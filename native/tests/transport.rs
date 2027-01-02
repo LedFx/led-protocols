@@ -101,10 +101,89 @@ fn interrupted_would_block_and_readiness_deadline() {
 }
 #[test]
 fn what_goes_out_at_once_reads_no_clock() {
-    let deadline = Instant::now();
+    let deadline = &mut Deadline::of_frame();
     let read = || panic!("nothing was waited for");
-    let sent = drive_batch(3, 64, deadline, read, |_, end| Ok(end), |_| Ok(()));
+    let sent = drive_batch_from(0, 3, 1, deadline, read, |_, _| Ok(1), |_| Ok(()));
     assert_eq!(sent.unwrap(), 3);
+}
+#[test]
+fn a_program_that_stands_still_while_the_os_refuses_tries_again() {
+    // It stands still before, in or after the wait for the OS: for 300 ms, or for hours of sleep
+    // on a system whose clock counts them.
+    for stop in [Duration::from_millis(300), Duration::from_hours(9)] {
+        for stops_at in ["before the wait", "in the wait", "after the wait"] {
+            for has_room in [true, false] {
+                let time = Cell::new(Instant::now());
+                let stand_still = |at| {
+                    if at == stops_at {
+                        time.set(time.get() + stop);
+                    }
+                };
+                let mut tries = 0;
+                let result = drive_batch_from(
+                    0,
+                    2,
+                    1,
+                    &mut Deadline::of_frame(),
+                    || time.get(),
+                    |_, _| {
+                        tries += 1;
+                        if tries > 1 && has_room {
+                            return Ok(1);
+                        }
+                        if tries == 1 {
+                            stand_still("before the wait");
+                        }
+                        Err(io::ErrorKind::WouldBlock.into())
+                    },
+                    |end| {
+                        // As the real one: it ends with the time, and then says so.
+                        if stops_at == "before the wait" {
+                            time.set(end.max(time.get()));
+                        }
+                        stand_still("in the wait");
+                        if time.get() >= end {
+                            return Err(io::ErrorKind::TimedOut.into());
+                        }
+                        stand_still("after the wait");
+                        Ok(())
+                    },
+                );
+                if has_room {
+                    assert_eq!(result.unwrap(), 2, "{stops_at}");
+                } else {
+                    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+                    assert_eq!(tries, 2, "{stops_at}");
+                }
+            }
+        }
+    }
+}
+#[test]
+fn a_call_that_is_late_ends_with_the_next_refusal() {
+    // All batches of a call share its time, and here it is over before the first.
+    let start = Instant::now();
+    let mut deadline = Deadline::of_frame();
+    deadline.end(|| start);
+    for room in [3, 1, 0] {
+        let mut left = room;
+        let result = drive_batch_from(
+            0,
+            3,
+            1,
+            &mut deadline,
+            || start + Duration::from_secs(1),
+            |_, _| {
+                if left == 0 {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                left -= 1;
+                Ok(1)
+            },
+            |_| panic!("there is no time left to wait"),
+        );
+        assert_eq!(result.ok(), (room > 0).then_some(room));
+    }
 }
 #[test]
 fn the_time_of_a_frame_begins_when_the_os_takes_no_more() {
@@ -133,7 +212,8 @@ fn the_time_of_a_frame_begins_when_the_os_takes_no_more() {
             },
         );
         assert_eq!(result.unwrap(), 2);
-        assert_eq!(time.get(), start + Duration::from_millis(5 * 150));
+        // One more after the end.
+        assert_eq!(time.get(), start + Duration::from_millis(6 * 150));
         // What is left of the frame has no time of its own.
         let end = start + Duration::from_millis(3 * 150 + 200);
         assert_eq!(deadline.end(|| time.get()), end);

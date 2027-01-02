@@ -2,10 +2,15 @@
 use std::time::{Duration, Instant};
 
 /// How long a frame waits for the OS to take its datagrams.
-pub const FRAME_TIMEOUT: Duration = Duration::from_millis(200);
+const FRAME_TIMEOUT: Duration = Duration::from_millis(200);
 
 /// When to give up. The time of a frame begins when the OS doesn't take a datagram: most
-/// frames go out without that, and then nobody has to read the clock.
+/// frames go out without that, and then nobody has to read the clock. Time that is over ends
+/// nothing by itself, as the program or the computer may have stood still: what is left is
+/// tried once more, and only if the OS refuses that too does the call give up.
+///
+/// `Instant` counts the sleep of a computer on Windows (QueryPerformanceCounter), but not on
+/// Linux (CLOCK_MONOTONIC) and macOS (CLOCK_UPTIME_RAW).
 pub struct Deadline {
     time: Duration,
     end: Option<Instant>,

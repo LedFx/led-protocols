@@ -133,6 +133,9 @@ class BridgeRelay:
         self._upstream.bind(("127.0.0.1", 0))
         self.port = int(self._downstream.getsockname()[1])
         self._bridge = 0
+        self._sender: tuple[str, int] | None = None
+        # Goes to the sender before each datagram of the bridge.
+        self.noise: list[bytes] = []
         self._stop = Event()
         self._thread = Thread(target=self._forward, name="hue-bridge-relay")
         self._thread.start()
@@ -140,20 +143,25 @@ class BridgeRelay:
     def lead_to(self, bridge: int) -> None:
         self._bridge = bridge
 
+    def say(self, datagram: bytes) -> None:
+        """What somebody else sends with the address of the bridge."""
+        assert self._sender is not None
+        self._downstream.sendto(datagram, self._sender)
+
     def _forward(self) -> None:
-        peer: tuple[str, int] | None = None
         with selectors.DefaultSelector() as selector:
             selector.register(self._downstream, selectors.EVENT_READ)
             selector.register(self._upstream, selectors.EVENT_READ)
             while not self._stop.is_set():
                 for key, _ in selector.select(timeout=0.02):
                     if key.fileobj is self._downstream:
-                        datagram, peer = self._downstream.recvfrom(65535)
+                        datagram, self._sender = self._downstream.recvfrom(65535)
                         self._upstream.sendto(datagram, ("127.0.0.1", self._bridge))
                     else:
                         datagram, (_, port) = self._upstream.recvfrom(65535)
-                        if peer is not None and port == self._bridge:
-                            self._downstream.sendto(datagram, peer)
+                        if port == self._bridge:
+                            for each in [*self.noise, datagram]:
+                                self.say(each)
 
     def __enter__(self) -> Self:
         return self

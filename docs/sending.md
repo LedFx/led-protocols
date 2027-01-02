@@ -2,7 +2,19 @@
 
 A frame of many LEDs is many packets. The senders make all of them first and then give them to
 the system at once. `send` waits until it has taken them, for 200 ms at most. That time begins
-when the system takes no more.
+when the system takes no more, and then counts for the whole frame. `service()` does the same.
+
+If your program stands still in the middle of a frame, because the computer is busy or sleeps, the
+rest goes out afterwards, however long that was. Also when the 200 ms are over, the sender tries the
+rest once more, and raises only if the system refuses that too.
+
+After the sleep of a laptop a repeat of [a picture that stands
+still](senders.md#a-picture-that-stands-still) goes out once, not as often as was missed. On Windows
+[the clock that the senders use](https://doc.rust-lang.org/std/time/struct.Instant.html#underlying-system-calls)
+[counts the sleep](https://learn.microsoft.com/windows/win32/api/profileapi/nf-profileapi-queryperformancecounter),
+so the repeat is due at once. On [Linux](https://man7.org/linux/man-pages/man2/clock_gettime.2.html)
+and macOS it doesn't, so the repeat comes after what was left of its interval.
+`service(now=True)` doesn't wait for that.
 
 ## One send for many packets
 

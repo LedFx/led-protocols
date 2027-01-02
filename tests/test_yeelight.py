@@ -698,24 +698,26 @@ def test_connected_never_raises_and_the_next_call_has_the_error(
     receiver: socket.socket,
 ) -> None:
     port = receiver.getsockname()[1]
-    sender = YeelightSender("127.0.0.1", method="set_scene", port=port)
+    # Made while the port is taken, or the system could give it to one of them, and a sender
+    # that is connected to itself is never refused.
+    *senders, blocked = [
+        YeelightSender("127.0.0.1", method="set_scene", port=port) for _ in range(4)
+    ]
     receiver.close()
-    calls: tuple[Callable[[], object], ...] = (
-        lambda: sender.connect(0),
-        lambda: sender.service(),
-        lambda: sender.send(bytes(3)),
+    calls: tuple[Callable[[YeelightSender], object], ...] = (
+        lambda sender: sender.connect(0),
+        lambda sender: sender.service(),
+        lambda sender: sender.send(bytes(3)),
     )
-    for call in calls:
+    for call, sender in zip(calls, senders, strict=True):
         # It asks a closed port, and the answer to that is an error.
-        sender = YeelightSender("127.0.0.1", method="set_scene", port=port)
         ask(sender)
         time.sleep(0.05)
         assert not sender.connected
         assert not sender.connected
         with pytest.raises(ConnectionRefusedError):
-            call()
+            call(sender)
         sender.close()
-    blocked = YeelightSender("127.0.0.1", method="set_scene", port=port)
     with pytest.raises(ConnectionRefusedError), blocked:
         raise AssertionError("the block ran")
     assert blocked.closed
