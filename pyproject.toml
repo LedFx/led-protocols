@@ -17,7 +17,7 @@ Issues = "https://github.com/LedFx/led-protocols/issues"
 
 [dependency-groups]
 wheel-build = ["cibuildwheel==4.4.0"]
-dev = ["pytest>=8,<10", "hypothesis", "ruff==0.16.8", "pyrefly==1.5.3", "setuptools-rust>=1.12", "numpy>=2.0.0,<3.0.0"]
+dev = ["pytest>=8,<10", "hypothesis", "ruff==0.17.8", "pyrefly==1.5.3", "setuptools-rust>=1.12", "numpy>=2.0.0,<3.0.0"]
 
 # The website, with the theme and the versions of LedFx's.
 docs = ["sphinx==9.2.0", "furo==2025.12.19", "myst-parser==5.2.0", "linkify-it-py==2.2.3", "sphinx-design==0.8.0", "sphinx-copybutton==0.5.2"]
