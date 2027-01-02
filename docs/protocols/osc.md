@@ -32,7 +32,8 @@ It is used [like every sender](../senders.md).
 Arrays are optional in OSC 1.0. A program that doesn't know them ignores `"one"` and `"all"`.
 
 `path` is filled in with Python's `path.format(address=...)` when the sender is made. Every
-path, and the limit of 65,507 bytes for a datagram, is checked then. With `"all"` and a
+path, and the limit of 65,507 bytes for a datagram, is checked then. A path has to be ASCII, as OSC
+asks: receivers drop others without a word. With `"all"` and a
 short path that is enough for 3,852 LEDs.
 
 ## Frames that don't change

@@ -2,7 +2,7 @@
 //! Wire padding never changes the logical stride.
 //! After the specification of Art-Net 4, document revision 1.4dp of 23 October 2025.
 use crate::{
-    clock::{Clock, python_clock},
+    clock::{Clock, due_after, python_clock},
     color::{self, Color, White},
     convert::Level,
     destination::SocketDestination,
@@ -28,9 +28,12 @@ use std::{
 
 /// Where the levels begin in an ArtDmx packet.
 const LEVELS: usize = 18;
-/// A picture that stands still is repeated after 0.8 to 1.0 s, as the specification
-/// recommends.
-const REFRESH: Duration = Duration::from_millis(800);
+/// How often `service` is to be called. The specification recommends to repeat a picture
+/// every 0.8 to 1.0 s, and WLED lets go after 2.5 s.
+const SERVICE_INTERVAL: Duration = Duration::from_millis(800);
+/// A node shows the last levels of a universe for good, and a packet can get lost. So the
+/// last of a universe, which are dark, go out this often.
+const GOODBYES: u8 = 3;
 
 /// A packet of a universe without levels. It has at least two channels, and with `even`
 /// an even number of them.
@@ -195,34 +198,45 @@ impl<T: DatagramTransport> State<T> {
             return self.transmit_staging(now);
         }
         let time = self.clock.at(now);
-        if self.last.is_none_or(|last| time - last < REFRESH) {
+        let is_early = |last| time - last < due_after(SERVICE_INTERVAL);
+        if self.last.is_none_or(is_early) {
             return Ok(false);
         }
-        let picture = self.show(Bank::Committed, |u| u.used && u.whole())?;
+        let picture = self.show(Bank::Committed, |u| u.used)?;
         self.last = Some(time);
         Ok(picture)
     }
-    /// Send the universes that `which` picks. Those without a part are dark then, and
-    /// need no more packets. Says whether it picked one.
+    /// Send the universes that `which` picks, with all whose last part is gone. Says
+    /// whether it picked one.
     fn show(&mut self, bank: Bank, which: impl Fn(&Universe) -> bool) -> io::Result<bool> {
-        let picked = self.transmit(bank, which)?;
-        for universe in self.universes.all() {
-            universe.used &= universe.live();
+        let picked = self.transmit(bank, &mut Deadline::of_frame(), which);
+        for universe in self.universes.all().iter_mut().filter(|u| u.left()) {
+            // The system may report only now that earlier packets never arrived.
+            universe.goodbyes = match picked {
+                Ok(_) => universe.goodbyes.saturating_sub(1),
+                Err(_) => GOODBYES,
+            };
+            universe.used = universe.goodbyes > 0;
         }
-        Ok(picked)
+        picked
     }
     /// Send the packets of the universes that `which` picks, and then an ArtSync if it
     /// is on. Says whether it picked one.
-    fn transmit(&mut self, bank: Bank, which: impl Fn(&Universe) -> bool) -> io::Result<bool> {
+    fn transmit(
+        &mut self,
+        bank: Bank,
+        deadline: &mut Deadline,
+        which: impl Fn(&Universe) -> bool,
+    ) -> io::Result<bool> {
         with_descriptors!(self.universes.all().len(), |N| self
-            .transmit_chunks::<N>(bank, which))
+            .transmit_chunks::<N>(bank, deadline, which))
     }
     fn transmit_chunks<const N: usize>(
         &mut self,
         bank: Bank,
+        deadline: &mut Deadline,
         which: impl Fn(&Universe) -> bool,
     ) -> io::Result<bool> {
-        let deadline = &mut Deadline::of_frame();
         let output = &mut self.output;
         let (universes, packets) = self.universes.packets(bank);
         for (universe, p) in universes.iter().zip(packets.iter_mut()) {
@@ -274,29 +288,36 @@ impl<T: DatagramTransport> State<T> {
         Ok(picked)
     }
     /// Take a part out. Its channels go dark at once; the others keep the picture that
-    /// went out last. If that fails, it gives the error, and the next send does it.
+    /// went out last. The next pictures repeat it for a universe without another part.
+    /// If it fails, it gives the error, and they do it.
     fn remove(&mut self, part: usize) -> Option<String> {
         let numbers = self.universes.remove(part)?;
         if self.output.closed {
             return None;
+        }
+        for universe in self.universes.all().iter_mut().filter(|u| u.left()) {
+            if numbers.contains(&usize::from(universe.number)) {
+                universe.goodbyes = GOODBYES;
+            }
         }
         let of_part = |u: &Universe| u.used && numbers.contains(&usize::from(u.number));
         self.show(Bank::Committed, |u| of_part(u) || u.left())
             .err()
             .map(|e| e.to_string())
     }
-    /// Close the socket, after a dark picture with `blackout`. Gives the error if that
-    /// can't go out.
+    /// Close the socket, after a dark picture with `blackout`. That goes out as often as
+    /// a removed part does, as no picture comes after it. Gives the error if it can't.
     fn close(&mut self, blackout: bool) -> Option<String> {
         if self.output.closed {
             return None;
         }
-        let mut dark = Ok(false);
         if blackout {
             self.universes.clear();
-            let which = |u: &Universe| u.taken() || u.left();
-            dark = self.transmit(Bank::Staging, which);
         }
+        let deadline = &mut Deadline::of_frame();
+        let which = |u: &Universe| u.left() || blackout && u.taken();
+        let dark = (0..GOODBYES)
+            .try_for_each(|_| self.transmit(Bank::Staging, deadline, which).and(Ok(())));
         self.output.close();
         dark.err().map(|e| e.to_string())
     }
@@ -354,6 +375,13 @@ impl ArtNetEnginePart {
         })
         .and(Ok(true))
     }
+    fn _test_hold_lock(
+        &self,
+        py: Python<'_>,
+        gate: &crate::test_gate::TestLockGate,
+    ) -> PyResult<()> {
+        gate.hold_lock(py, &self.frame)
+    }
     /// Take the part out: its channels go dark at once. Gives the error if that failed.
     fn remove(&self, py: Python<'_>) -> PyResult<Option<String>> {
         let mut state = lock(py, &self.engine)?;
@@ -365,7 +393,7 @@ impl ArtNetEnginePart {
     fn put(
         &self,
         py: Python<'_>,
-        input: Input,
+        mut input: Input,
         then: impl FnOnce(&mut State<Transport>) -> PyResult<()> + Send,
     ) -> PyResult<()> {
         let kind = input
@@ -374,7 +402,7 @@ impl ArtNetEnginePart {
         // With white, a frame of red, green and blue is shorter than that.
         let ready = kind == 0 && self.count < self.sent_count && input.len() == self.sent_count;
         let result = {
-            let mut frame = lock(py, &self.frame)?;
+            let mut frame = input.lock(py, &self.frame)?;
             let count = if ready { self.sent_count } else { self.count };
             frame.input.snapshot(py, &input, kind, count)?;
             pace::part_work(
@@ -455,8 +483,7 @@ impl ArtNetEngine {
                 "invalid Art-Net layout or exceeds universe 32767",
             ));
         }
-        let color =
-            Color::new(color_order, white_mode.unwrap_or("None")).map_err(PyValueError::new_err)?;
+        let color = Color::new(color_order, white_mode).map_err(PyValueError::new_err)?;
         let frame = Frame::new(count, color).map_err(PyValueError::new_err)?;
         let placement = Placement::new(
             count,

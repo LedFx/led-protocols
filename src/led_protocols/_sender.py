@@ -1,6 +1,7 @@
 """What senders have in common: their class, and how the stateful ones work."""
 
 import logging
+import re
 import sys
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Generator
@@ -8,13 +9,27 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv6Address
-from typing import TYPE_CHECKING, ClassVar, Literal, Protocol, Self, TypeAlias
+from typing import (
+    TYPE_CHECKING,
+    ClassVar,
+    Literal,
+    Never,
+    Protocol,
+    Self,
+    TypeAlias,
+)
 
 import numpy as np
 
 from led_protocols import _native
 from led_protocols._destination import SocketDestination, socket_destination
-from led_protocols._validation import _choice, _integer, _levels
+from led_protocols._validation import (
+    _choice,
+    _integer,
+    _levels,
+    _named_by_call,
+    _seconds,
+)
 from led_protocols.frames import Frame
 
 if sys.version_info >= (3, 12):
@@ -79,6 +94,7 @@ class _Engine(Protocol):
     def _test_hold_lock(self, gate: _native._TestLockGate) -> None: ...
 
 
+@_named_by_call
 class _Output(ABC):
     """The way to one light, a broadcast address or the multicast groups.
 
@@ -94,22 +110,42 @@ class _Output(ABC):
         @property
         def _engine(self) -> _Engine: ...
 
-    def __new__(cls, host: Host | IPv6Address, *_: object, **__: object) -> Self:
-        # Before the other arguments: calls from before 0.13 began with the count.
-        if not isinstance(host, (str, IPv4Address, IPv6Address)):
-            raise TypeError(
-                f"{cls.__name__} takes the light's address first: host must be a str or "
-                f"IPv4Address, not {type(host).__name__}"
+    def __new__(cls, *arguments: object, **settings: object) -> Self:
+        # Before the other arguments: calls from before 0.13 began with the count, or had
+        # another name for the host.
+        # A constructor of the program's own may take anything.
+        its_own = not cls.__init__.__module__.startswith("led_protocols.")
+        host = arguments[0] if arguments else settings.get("host")
+        if its_own or isinstance(host, (str, IPv4Address, IPv6Address)):
+            return super().__new__(cls)
+        wrong = "host is missing"
+        if arguments or "host" in settings:
+            wrong = f"host must be a str or IPv4Address, not {type(host).__name__}"
+        raise TypeError(f"{cls.__name__} takes the light's address first: {wrong}")
+
+    if not TYPE_CHECKING:
+
+        def __getattr__(self, name: str) -> Never:
+            """Only for what is missing: a class of the program's own can forget it."""
+            if "_engine" not in vars(self) and re.match("_[a-z]", name):
+                raise RuntimeError(
+                    f"{type(self).__name__} has to call super().__init__() first"
+                )
+            raise AttributeError(
+                f"{type(self).__name__!r} object has no attribute {name!r}",
+                name=name,
+                obj=self,
             )
-        return super().__new__(cls)
 
     def connect(self, timeout: float = 5.0) -> None:
         """Open the way to the light, as the first send does too.
 
         Only Hue and Yeelight have a session. There connect() waits for the light, for
-        timeout seconds at most, and then raises TimeoutError. send() doesn't do this by
-        itself. When the session has ended, connect() opens a new one.
+        timeout seconds at most, and then raises TimeoutError. With 0 it doesn't wait.
+        send() doesn't do this by itself. When the session has ended, connect() opens a
+        new one.
         """
+        _seconds(timeout, "timeout")
         self._engine.connect()
 
     def service(self) -> None:
@@ -157,7 +193,10 @@ class _Output(ABC):
         self.close()
 
     def __repr__(self) -> str:
-        name, what = type(self).__name__, self._what()
+        name = type(self).__name__
+        if "_engine" not in vars(self):
+            return f"<{name} without an engine>"
+        what = self._what()
         if self._host is None:
             return f"{name}.multicast({what})"
         return f"{name}({str(self._host)!r}, {what})"
@@ -224,6 +263,7 @@ def _whole_frame(frame: Frame, leds: int, channels: int, *, rows: bool) -> Frame
     return _levels(frame)[0]
 
 
+@_named_by_call
 class _PacketSender(Sender):
     """DDP and OPC: every frame is a picture of its own."""
 
@@ -273,6 +313,7 @@ class _PacketSender(Sender):
         return True
 
 
+@_named_by_call
 class _StatefulSender(Sender):
     """UDP realtime and OSC: they know the last frame and can leave out its repeat."""
 

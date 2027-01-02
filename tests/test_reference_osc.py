@@ -8,12 +8,12 @@ from colors import CLOCK, DTYPES, captured, frame_of, send_at, sent, shown
 from reference.osc.simulator import OscServer
 
 from led_protocols import OSCSender
-from led_protocols.osc import Arguments
+from led_protocols.osc import OSCArguments
 
-MODES: tuple[Arguments, ...] = get_args(Arguments)
+MODES: tuple[OSCArguments, ...] = get_args(OSCArguments)
 
 
-def osc(pixels: int, mode: Arguments, path: str = "/led/{address}") -> OSCSender:
+def osc(pixels: int, mode: OSCArguments, path: str = "/led/{address}") -> OSCSender:
     return captured(
         lambda: OSCSender("127.0.0.1", pixels, path, arguments=mode, first_address=5)
     )
@@ -22,7 +22,7 @@ def osc(pixels: int, mode: Arguments, path: str = "/led/{address}") -> OSCSender
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("pixels", [1, 2, 9, 200])
-def test_every_led_gets_its_level(pixels: int, mode: Arguments, dtype: str) -> None:
+def test_every_led_gets_its_level(pixels: int, mode: OSCArguments, dtype: str) -> None:
     addresses = {"three_addresses": pixels * 3, "all": 1}.get(mode, pixels)
     names = [f"/led/{5 + i}" for i in range(addresses)]
     server, sender = OscServer(names), osc(pixels, mode)
@@ -38,7 +38,9 @@ def test_every_led_gets_its_level(pixels: int, mode: Arguments, dtype: str) -> N
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_service_mends_a_still_picture_whose_messages_got_lost(mode: Arguments) -> None:
+def test_service_mends_a_still_picture_whose_messages_got_lost(
+    mode: OSCArguments,
+) -> None:
     addresses = {"three_addresses": 27, "all": 1}.get(mode, 9)
     names = [f"/led/{number}" for number in range(addresses)]
     server = OscServer(names)

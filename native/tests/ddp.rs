@@ -92,7 +92,7 @@ fn all_chunks_share_one_200ms_budget() {
 }
 #[test]
 fn warmed_ddp_discard_allocates_nothing() {
-    for color in [Color::RGB, Color::new("GRB", "Accurate").unwrap()] {
+    for color in [Color::RGB, Color::new("GRB", Some("accurate")).unwrap()] {
         let mut s = State {
             banks: banks(150_000, 1, color).unwrap(),
             output: Output::new(

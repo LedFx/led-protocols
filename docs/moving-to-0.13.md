@@ -3,6 +3,11 @@
 Version 0.13 makes all senders work alike. Old names are gone, without a transition, so a program
 for 0.12 needs these changes. What goes out is the same as before, except where this page says so.
 
+Each table has the names of one module that are gone or changed. The layouts and the
+[types of the settings](senders.md#types) can now be imported from `led_protocols` too.
+
+An empty `host` and `0.0.0.0` raise `ValueError`. In 0.12 the frames went to your own computer.
+
 ## Levels
 
 [One rule](frames.md#what-becomes-of-a-level) for every protocol: a level outside 0 to 255 becomes
@@ -32,16 +37,20 @@ light.send(bytes(300))
 light.close()
 ```
 
-| 0.12 | 0.13 |
+| `led_protocols.ddp` in 0.12 | 0.13 |
 | --- | --- |
 | `DDPSender(channel_count, destination=...)` | `DDPSender(host, pixel_count)`: LEDs, no longer channels |
-| `OPCSender(pixel_count, destination=...)` | `OPCSender(host, pixel_count)` |
-| `rgb_order` | `color_order` |
+| `rgb_order=` | `color_order=` |
 | `white_mode="None"` | `white_mode=None`, without quotes |
 | `"Zero"`, `"Brighter"`, `"Accurate"` | `"zero"`, `"brighter"`, `"accurate"` |
-| `sender.channel_count` | `sender.pixel_count`, LEDs |
+| `DDPSender.channel_count` | `pixel_count`, LEDs |
 | `send` gave nothing | it gives `True` |
-| `led_protocols.packet_senders` | `led_protocols` |
+
+| `led_protocols.opc` in 0.12 | 0.13 |
+| --- | --- |
+| `OPCSender(pixel_count, destination=...)` | `OPCSender(host, pixel_count)` |
+| `OPCSender.channel_count` | `pixel_count`, LEDs |
+| `send` gave nothing | it gives `True` |
 
 A call in the old way raises `TypeError`. Be careful with the count, which was three times as large:
 `DDPSender(host, 300)` is for 300 LEDs, and refuses the frames of 100.
@@ -68,49 +77,32 @@ lights.send(bytes(300))
 lights.close()
 ```
 
-| 0.12 | 0.13 |
+| `led_protocols.udp_realtime` in 0.12 | 0.13 |
 | --- | --- |
 | `UDPRealtimeSender(destination=..., pixel_count=...)` | `UDPRealtimeSender(host, pixel_count)` |
-| `packet_type`, `timeout` had to be given | `"DNRGB"` and 2 if they are not |
-| `minimise_traffic`, had to be given | `skip_unchanged`, `True` if it is not given |
-| `rgb_order`, `white_mode` | `color_order`, `white_mode` as in the table for DDP |
+| more than 500 LEDs for HyperHDR went out as `DNRGB` | `ValueError`: HyperHDR doesn't read that |
+| packets with only the LEDs that changed, as long as the picture changed | with `WARLS` and `adaptive_smallest`, once in `keepalive_interval` a packet has every LED |
+| `packet_type` and `timeout` had to be given | `"DNRGB"` and 2 if they are not |
+| `minimise_traffic=`, had to be given | `skip_unchanged=`, `True` if it is not given |
+| `rgb_order=`, `white_mode=` | `color_order=`, `white_mode=` as in the table for DDP |
+| an equal frame went out again after half of `timeout` | after a third, so that one packet may get lost, and for HyperHDR after 0.83 seconds at most, as it waits only 3 and WLED, which takes these packets too, 2.5. `keepalive_interval=` sets another time |
+| `send(frame, now)`, gave nothing | `send(frame)`: the sender has a clock of its own. `False` if it left the frame out |
+| `UDPRealtimeSender.channel_count` | `pixel_count`, LEDs |
+| `SocketDestination` | `led_protocols.Host`, for an address |
+
+| `led_protocols.osc` in 0.12 | 0.13 |
+| --- | --- |
 | `OSCSender(destination=..., pixel_count=..., path=...)` | `OSCSender(host, pixel_count, path)` |
 | `send_type="One_Argument"`, `"Three_Arguments"` | `arguments="one"`, `"three"` |
 | `send_type="Three_Addresses"`, `"All_To_One"` | `arguments="three_addresses"`, `"all"` |
-| `starting_addr` | `first_address` |
-| `sender.send(frame, now)` | `sender.send(frame)`: the sender has a clock of its own |
-| `sender.channel_count` | `sender.pixel_count`, LEDs |
+| `starting_addr=` | `first_address=` |
+| a `path` that is not ASCII went out, and receivers dropped it | `ValueError` |
+| `send(frame, now)`, gave nothing | `send(frame)`, as for UDP realtime |
+| `OSCSender.channel_count` | `pixel_count`, LEDs |
+| `SocketDestination` | `led_protocols.Host`, for an address |
 
 `OSCSender` sends three arguments and the path `/led/{address}` unless you say something else. It now
 sends an equal frame again after 1 second. `keepalive_interval=None` is as before: never.
-
-## Layouts for Art-Net and sACN
-
-```python
-from led_protocols.artnet import ArtNetLayout
-from led_protocols.e131 import E131Layout
-
-# 0.12: ArtNetLayout(pixel_count=100, packet_size=512, dmx_start_address=10, white_mode="Zero")
-art_net = ArtNetLayout(100, universe_size=512, start_channel=10, white_mode="zero")
-# 0.12: ChannelLayout(300, 1, 512, channel_offset=9)
-sacn = E131Layout(100, universe_size=512, start_channel=10)
-assert sacn.channel_positions == range(521, 821)
-```
-
-| 0.12 | 0.13 |
-| --- | --- |
-| `ArtNetLayout(pixel_count=...)` | `ArtNetLayout(pixel_count)`: the count needs no name |
-| `packet_size` | `universe_size` |
-| `dmx_start_address` | `start_channel` |
-| `ChannelLayout(channel_count, universe, universe_size, channel_offset)` | `E131Layout(pixel_count)`: LEDs, no longer channels. The others have names |
-| `channel_offset=9` | `start_channel=10`: it counts from 1 |
-| `rgb_order`, `white_mode` | `color_order`, `white_mode` as in the table for DDP |
-| `ArtNetPart`, `E131Part` | `led_protocols.sharing.Part` |
-| `led_protocols.e131_buffer` | none |
-
-For channels that are not whole LEDs there is
-[`add_universe`](shared_universes.md#channels-that-the-program-sets-itself). Art-Net with
-`"accurate"` now takes booleans too.
 
 ## Art-Net and sACN
 
@@ -133,21 +125,66 @@ other.close(blackout=True)
 **`close()` no longer turns the lights dark**: that takes `close(blackout=True)`. sACN still ends its
 streams.
 
-| 0.12 | 0.13 |
+For [several lights in the same universes](shared_universes.md) there are layouts:
+
+```python
+from led_protocols import ArtNetLayout, E131Layout
+
+# 0.12: ArtNetLayout(pixel_count=100, packet_size=512, dmx_start_address=10, white_mode="Zero")
+art_net = ArtNetLayout(100, universe_size=512, start_channel=10, white_mode="zero")
+# 0.12: ChannelLayout(300, 1, 512, channel_offset=9)
+sacn = E131Layout(100, universe_size=512, start_channel=10)
+assert sacn.channel_positions == range(521, 821)
+```
+
+| `led_protocols.artnet` in 0.12 | 0.13 |
 | --- | --- |
-| `ArtNetSender(destination=..., pixel_count=..., ...)` | `ArtNetSender(host, pixel_count)`, and every other setting has a default |
+| `ArtNetSender(destination=..., pixel_count=...)` | `ArtNetSender(host, pixel_count)`, and every other setting has a default |
 | `SharedArtNetSender(destination=...)` | `SharedArtNetSender(host)` |
+| `ArtNetLayout(pixel_count=...)` | `ArtNetLayout(pixel_count)`: the count needs no name |
+| `packet_size=` of the sender and the layout | `universe_size=` |
+| `dmx_start_address=` of both | `start_channel=` |
+| `rgb_order=`, `white_mode=` of both | `color_order=`, `white_mode=` as in the table for DDP. `"accurate"` takes booleans too |
+| `ArtNetSender.validate_layout(...)` | make an `ArtNetLayout`: it raises the same errors |
+| `ArtNetSender.channel_count` | `pixel_count`, LEDs, and `layout` |
+| `ArtNetPart` | `led_protocols.Part` |
+| `close()` | `close(blackout=True)` |
+| `close(False)` | `close()` |
+| `send` gave nothing | it gives `True` |
+| a service of your own | `service()`, every `service_interval` seconds |
+| one dark picture for a light that is removed, and for `close()` | three, as [one can get lost](shared_universes.md) |
+| `SocketDestination` | `led_protocols.Host`, for an address |
+
+| `led_protocols.e131` in 0.12 | 0.13 |
+| --- | --- |
 | `E131Sender.unicast(ChannelLayout(300), destination, source_name=...)` | `E131Sender(host, 100)`, with the settings of the layout as keywords |
 | `E131Sender.broadcast(layout, destination, ...)` | `E131Sender(host, 100, broadcast=True)` |
 | `E131Sender.multicast(layout, ...)` | `E131Sender.multicast(100)` |
+| `E131Sender(layout, destinations, ...)` | one of these three |
 | `SharedE131Sender(E131Destinations.unicast(host, port), ...)` | `SharedE131Sender(host, port=port)` |
+| `SharedE131Sender(E131Destinations.broadcast(host), ...)` | `SharedE131Sender(host, broadcast=True)` |
 | `SharedE131Sender(E131Destinations.multicast(), ...)` | `SharedE131Sender.multicast()` |
+| `ChannelLayout(channel_count, universe, universe_size, channel_offset)` | `E131Layout(pixel_count)`: LEDs, no longer channels. The others have names |
+| `channel_offset=9` | `start_channel=10`: it counts from 1 |
+| `rgb_order=`, `white_mode=` of `ChannelLayout` | `color_order=`, `white_mode=` as in the table for DDP |
+| `ChannelLayout.spans` | none |
+| channels that are not whole LEDs | [`add_universe`](shared_universes.md#channels-that-the-program-sets-itself) |
+| `E131Part` | `led_protocols.Part` |
+| `sync_universe` was 63999 if it was not given | no sync packets. **Pass `sync_universe=63999` to keep them**, see below |
 | `clock=`, `service(now)` | none: the sender has a clock of its own |
-| `close(False)` | `close()` |
 | `close()` | `close(blackout=True)` |
-| `channel_count` | `pixel_count`, LEDs, and `layout` |
-| a service for Art-Net of your own | `service()`, once a second |
-| `send` gave nothing | it gives `True`, and with sACN [sometimes `False`](protocols/e131.md#how-often) |
+| `close(False)` | `close()` |
+| `send` gave nothing | it gives `True`, and [sometimes `False`](protocols/e131.md#how-often) |
+| `normalize_frame(frame, channel_count)` | none: `send` and `fill` do it |
+| `SocketDestination` | `led_protocols.Host`, for an address |
+
+In 0.12 a sync packet followed each sACN frame, and a receiver that knows it changed all LEDs at
+once. Without it each universe shows as it comes. On a light with several universes, the picture can
+then tear: where one universe ends and the next begins, one part is a moment ahead of the other, which
+fast effects show as a jump. `sync_universe=63999` keeps it as it was. [The page on
+E1.31](protocols/e131.md#synchronization-discovery-and-the-end) says what speaks against it. Without
+sync packets the data packets have the Force_Synchronization mark, so their options byte is 0x20 and
+not 0.
 
 In 0.12 `service()` of sACN repeated the last frame that went out. Now it sends the newest, also if
 that one failed.
@@ -179,19 +216,26 @@ for light, channels in ((panels, 3), (string, 4), (strip, 3)):
     light.close()
 ```
 
-| 0.12 | 0.13 |
+| `led_protocols.lifx` in 0.12 | 0.13 |
 | --- | --- |
-| `destination=` | `host`, the first argument |
-| `NanoleafSender(panel_ids=...)` | the second argument |
-| `pixel_count=` of `TwinklySender` and `LifxSender` | the second argument |
+| `LifxSender(destination=..., pixel_count=...)` | `LifxSender(host, pixel_count)` |
+| `source=` a number chosen at random | leave it out |
+| `source_pixels=tuple(range(...))`, `tile_size=None` | leave them out |
+
+| `led_protocols.nanoleaf` in 0.12 | 0.13 |
+| --- | --- |
+| `NanoleafSender(destination=..., panel_ids=...)` | `NanoleafSender(host, panel_ids)` |
+| `send` gave nothing | it gives `True` |
+
+| `led_protocols.twinkly` in 0.12 | 0.13 |
+| --- | --- |
+| `TwinklySender(destination=..., pixel_count=...)` | `TwinklySender(host, pixel_count)` |
 | `channel_order=(0, 1, 2)` | `led_profile="RGB"`, the default |
 | `channel_order=(3, 0, 1, 2)` | `led_profile="RGBW"`. Other orders are gone: no light is known to have one. |
 | `source_pixels=tuple(range(...))` | leave it out |
-| `tile_size=None` | leave it out |
-| `source=` a number chosen at random | leave it out |
-| `send` of `NanoleafSender` and `TwinklySender` gave nothing | it gives `True` |
+| `send` gave nothing | it gives `True` |
 
-`service()` is new for LIFX and Twinkly. Call it once a second
+`service()` is new for LIFX and Twinkly. Call it every `service_interval` seconds
 [if your program has no new frame](senders.md#a-picture-that-stands-still).
 
 LIFX gets hue and saturation rounded to the nearest number, where they were rounded down. The hue
@@ -219,10 +263,9 @@ area.send(bytes([255, 0, 0, 0, 128, 255]))
 area.close()
 ```
 
-| 0.12 | 0.13 |
+| `led_protocols.hue` in 0.12 | 0.13 |
 | --- | --- |
-| `destination=` | `host`, the first argument |
-| `channel_ids=` | also the second argument |
+| `HueSender(destination=..., channel_ids=...)` | `HueSender(host, channel_ids)` |
 | `connect_timeout=5.0` | `connect(timeout=5.0)` |
 | after an error the sender was of no use | call `connect()` again |
 | `send` before `connect()` raised `ConnectionError` | `RuntimeError` |
@@ -254,14 +297,24 @@ encode_govee(frame, stretch=False)
 encode_hue(frame, (7,), entertainment_id="12345678-1234-1234-1234-123456789abc")
 ```
 
-| 0.12 | 0.13 |
+| `led_protocols.encoders` in 0.12 | 0.13 |
 | --- | --- |
 | `encode_adalight(frame, "RGB")` | `encode_adalight(frame)`, or `color_order=` |
 | `encode_govee(frame, stretch)` | `encode_govee(frame)`, or `stretch=False`. The default is `True`. |
 | `encode_hue(frame, entertainment_id, channel_ids, sequence)` | `encode_hue(frame, channel_ids, entertainment_id=...)`. `sequence` is 0 by default. More than 20 channels raise `ValueError`. |
 | `encode_nanoleaf_anim_data(frame, version, panel_ids)` | `encode_nanoleaf_anim_data(frame, panel_ids)`, or `version=1`. The default is 2. |
+| `Policy` | none: there is [one rule](frames.md#what-becomes-of-a-level) |
 
 `RGBGather` can also put the colors of each LED in another order, with `color_order`.
+
+## Modules that are gone
+
+| 0.12 | 0.13 |
+| --- | --- |
+| `led_protocols.packet_senders` | `led_protocols`, which has all senders |
+| `led_protocols.e131_buffer`: `ChannelLayout`, `normalize_frame` | as in the table for `led_protocols.e131` |
+| `led_protocols.e131_buffer`: `PacketBanks` | none |
+| `led_protocols.original` | none |
 
 ## License
 

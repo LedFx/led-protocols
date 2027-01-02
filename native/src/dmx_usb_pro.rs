@@ -91,9 +91,9 @@ pub struct DmxUsbProEnginePart {
     each: usize,
 }
 impl DmxUsbProEnginePart {
-    fn fill_input(&self, py: Python<'_>, input: Input) -> PyResult<()> {
+    fn fill_input(&self, py: Python<'_>, mut input: Input) -> PyResult<()> {
         let result = {
-            let mut levels = lock(py, &self.levels)?;
+            let mut levels = input.lock(py, &self.levels)?;
             let kind = levels.snapshot(py, &input)?;
             pace::part_work(
                 py,
@@ -130,6 +130,9 @@ impl DmxUsbProEnginePart {
     /// Put a frame into the next picture.
     fn fill(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<()> {
         self.fill_input(py, Input::new(frame)?)
+    }
+    fn _test_hold_lock(&self, py: Python<'_>, gate: &TestLockGate) -> PyResult<()> {
+        gate.hold_lock(py, &self.levels)
     }
     /// Take the part out. The next picture has its channels dark.
     fn remove(&self, py: Python<'_>) -> PyResult<()> {
@@ -170,8 +173,7 @@ impl DmxUsbProEngine {
         if !(1..=CHANNELS * 4).contains(&count) || !(1..=CHANNELS).contains(&start_channel) {
             return Err(PyValueError::new_err("invalid layout"));
         }
-        let color =
-            Color::new(color_order, white_mode.unwrap_or("None")).map_err(PyValueError::new_err)?;
+        let color = Color::new(color_order, white_mode).map_err(PyValueError::new_err)?;
         let levels = Levels::new(count, color).map_err(PyValueError::new_err)?;
         let placement = Placement::new(
             count,

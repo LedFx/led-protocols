@@ -9,8 +9,7 @@ DMXking's manuals, and not yet on a real one. If you have such a box, please tel
 [in an issue](https://github.com/LedFx/led-protocols/issues) which one and whether it works.
 
 ```python
-from led_protocols import DmxUsbProEncoder
-from led_protocols.dmx_usb_pro import DmxUsbProLayout
+from led_protocols import DmxUsbProEncoder, DmxUsbProLayout
 
 encoder = DmxUsbProEncoder()
 # A bar of 8 LEDs from channel 1, and a PAR from channel 30 whose first channel dims.

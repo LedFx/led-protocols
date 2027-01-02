@@ -20,6 +20,9 @@ impl DatagramTransport for Lamp {
         Ok(packets.len())
     }
     fn receive(&mut self, each: &mut dyn FnMut(&[u8])) -> io::Result<()> {
+        if self.is_gone {
+            return Err(io::ErrorKind::ConnectionRefused.into());
+        }
         self.answers.drain(..).for_each(|answer| each(&answer));
         Ok(())
     }
@@ -121,11 +124,12 @@ fn a_lamp_that_is_back_gets_its_first_frame_at_once_and_whole() {
     assert!(show(&mut state, [9, 9, 9], 0.0));
     state.output.transport.is_gone = true;
     state.channels.test_bytes(vec![9, 9, 8]);
-    assert!(state.send(0.2).is_err());
-    assert!(state.send(0.2).is_err());
+    // So soon that it would be too early for a lamp that was there all the time.
+    assert!(state.send(0.01).is_err());
+    assert!(state.send(0.01).is_err());
     state.output.transport.is_gone = false;
     state.output.transport.sent.clear();
-    assert!(state.send(0.2).unwrap());
+    assert!(state.send(0.01).unwrap());
     let has = |name: &str| state.output.transport.sent.iter().any(|m| m.contains(name));
     assert!(has("bg_set_power") && has("bg_set_bright") && has("bg_set_rgb"));
     assert_eq!(state.output.transport.sent.len(), 3);

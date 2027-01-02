@@ -17,7 +17,7 @@ Every sender works like this: [`ArtNetSender`](protocols/artnet.md),
 
 The light's address comes first, a host name, an IPv4 address or an `IPv4Address`, and then the
 number of LEDs. All other settings have names and defaults. `led_protocols.Sender` is the type of
-them all.
+all senders for one light. The shared senders have their own.
 
 Some lights need more, or something else:
 
@@ -57,8 +57,10 @@ with DDPSender("192.0.2.10", 100) as light:
         light.service()
 ```
 
-It sends the newest frame that you gave to `send`, and only if none went out for four fifths of
-`service_interval`: so a call that comes a little early is not in vain. If that frame could not go
+If you do that, one lost packet does no harm with any light that is known to let go after some
+seconds, also if your calls come up to 5% late. It sends the newest frame that you gave to
+`send`, and only if none went out for four fifths of
+`service_interval`, or 0.8 seconds in sACN: so a call that comes a little early is not in vain. If that frame could not go
 out, `service` tries again at once: because `send` raised an `OSError`, or because it gave `False`
 for a frame that came too soon, as LIFX, WiZ and Yeelight lights don't take every one. A frame that
 `send` refused with a `ValueError` doesn't count. Before the first frame and after `close()`
@@ -71,7 +73,8 @@ have not had yet. And sACN needs the calls also while frames go out, to
 ## Lights with a session
 
 Hue and Yeelight first have to open a session. There `connect()` waits for the light's answer, for
-`timeout` seconds at most, and then raises `TimeoutError`. `send` doesn't connect by itself: before
+`timeout` seconds at most, and then raises `TimeoutError`. With `timeout=0` it doesn't wait, so it
+raises that at once unless there is a session. `send` doesn't connect by itself: before
 `connect()` it raises `RuntimeError`.
 
 A session can end, for example when the light loses power. `connected` is `False` then. Call
@@ -80,6 +83,35 @@ A session can end, for example when the light loses power. `connected` is `False
 ## Dark at the end
 
 `close(blackout=True)` first sends one frame with all LEDs off. If the light is gone it gives up
-without an error. UDP has no answer, so the frame can get lost.
+without an error. UDP has no answer, so the frame can get lost. In Art-Net and sACN, whose nodes may
+show the last levels for good, it goes out three times.
 
 After `close`, `send` and `connect` raise `RuntimeError`. A second `close` does nothing.
+
+## Types
+
+The package has type hints, and `led_protocols` has the types that you need to write your own:
+
+```python
+from led_protocols import ColorOrder, DDPSender, Host, Sender
+
+
+def open_light(host: Host, color_order: ColorOrder, port: int = 4048) -> Sender:
+    return DDPSender(host, 100, port=port, color_order=color_order)
+
+
+with open_light("192.0.2.10", "GRB") as light:
+    light.send(bytes(300))
+```
+
+| Type | |
+| --- | --- |
+| `Sender` | Any sender for one light. |
+| `Host` | The address of a light. |
+| `Frame` | [A frame](frames.md). |
+| `ColorOrder`, `WhiteMode` | [The order of the colors, and the white LEDs](colors.md). No white is `None`. |
+| `PacketType` | The `packet_type` of [`UDPRealtimeSender`](protocols/udp_realtime.md). |
+| `OSCArguments` | The `arguments` of [`OSCSender`](protocols/osc.md). |
+| `LedProfile` | The `led_profile` of [`TwinklySender`](protocols/twinkly.md). |
+| `YeelightMethod` | The `method` of [`YeelightSender`](protocols/yeelight.md). |
+| `ArtNetLayout`, `E131Layout`, `DmxUsbProLayout`, `Part` | For [lights that share universes](shared_universes.md). |

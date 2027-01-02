@@ -1,5 +1,6 @@
 """Yeelight's messages as a lamp shows them, the pace, the session and UDP ownership."""
 
+import contextlib
 import json
 import socket
 import time
@@ -46,6 +47,12 @@ def lamp_sender(
     return captured(lambda: YeelightSender("127.0.0.1", method=method), wire)
 
 
+def ask(sender: YeelightSender) -> None:
+    """Ask for a session, and don't wait for the answer."""
+    with contextlib.suppress(TimeoutError):
+        sender.connect(0)
+
+
 class Setup:
     """A sender, the lamp it sends to, and the time of both."""
 
@@ -71,7 +78,7 @@ class Setup:
         self.now += 1
 
     def connect(self) -> None:
-        self.sender.connect(0)
+        ask(self.sender)
         self.deliver()
         assert self.sender.connected
 
@@ -240,7 +247,7 @@ def test_the_messages_are_those_of_the_makers_client(name: str) -> None:
     setup.sender.send(bytes(3))
     alive, *_, off = setup.new_packets()
     other = lamp_sender()
-    other.connect(0)
+    ask(other)
     (opening,) = sent(other)
     for ours in (opening, color, alive, off):
         assert content(ours) in theirs
@@ -248,7 +255,7 @@ def test_the_messages_are_those_of_the_makers_client(name: str) -> None:
 
 def test_the_exact_messages() -> None:
     sender = lamp_sender("bg_set_scene")
-    sender.connect(0)
+    ask(sender)
     sender._engine._test_answer(
         b'{"id":1,"method":"udp_sess_token","params":{"token":"%s"}}' % TOKEN.encode()
     )
@@ -274,7 +281,7 @@ def test_connect_comes_first_and_no_frame_goes_out_before_the_answer() -> None:
         with pytest.raises(RuntimeError, match=r"^call connect\(\) first$"):
             sender.send(frame)
     assert sent(sender) == []
-    sender.connect(0)
+    ask(sender)
     assert not sender.connected
     assert not sender.send(bytes([1, 2, 3]))
     sender.service()
@@ -314,7 +321,7 @@ def test_a_lamp_is_asked_at_most_once_a_second() -> None:
     sender = lamp_sender(now=lambda: now)
     for tick in range(500):  # 5 seconds
         now = tick / 100
-        sender.connect(0)
+        ask(sender)
         assert not sender.connected
     assert methods(sent(sender)) == ["udp_sess_new"] * 5
 
@@ -469,7 +476,7 @@ def test_a_blackout_switches_the_light_off_at_any_pace(method: YeelightMethod) -
         assert setup.lamp.is_on[method != "set_scene"] is not blackout
         assert setup.lamp.refused == []
     without_a_session = lamp_sender(method)
-    without_a_session.connect(0)
+    ask(without_a_session)
     without_a_session.close(blackout=True)
     assert methods(sent(without_a_session)) == ["udp_sess_new"]
 
@@ -502,7 +509,7 @@ def test_the_session_goes_on_until_the_new_one_is_here() -> None:
         setup.now += 10.5
     setup.new_packets()
     assert not setup.sender.connected
-    setup.sender.connect(0)
+    ask(setup.sender)
     question = setup.new_packets()
     assert setup.send((200, 0, 0))
     assert is_close(setup.shown, (200, 0, 0))
@@ -679,7 +686,7 @@ def test_connected_never_raises_and_the_next_call_has_the_error(
     for call in calls:
         # It asks a closed port, and the answer to that is an error.
         sender = YeelightSender("127.0.0.1", method="set_scene", port=port)
-        sender.connect(0)
+        ask(sender)
         time.sleep(0.05)
         assert not sender.connected
         assert not sender.connected
@@ -697,10 +704,10 @@ def test_connected_never_raises_and_the_next_call_has_the_error(
 )
 def test_contended_calls_release_the_gil(operation: str) -> None:
     sender = lamp_sender()
-    sender.connect(0)
+    ask(sender)
     calls: dict[str, Callable[[], object]] = {
         "send": lambda: sender.send(bytes(3)),
-        "connect": lambda: sender.connect(0),
+        "connect": lambda: ask(sender),
         "connected": lambda: sender.connected,
         "service": sender.service,
         "close": lambda: sender.close(blackout=True),

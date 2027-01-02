@@ -12,7 +12,7 @@ use crate::{
     transport::os_error,
     yeelight,
 };
-use pyo3::{exceptions::PyValueError, prelude::*, sync::MutexExt, types::PyBytes};
+use pyo3::{exceptions::PyValueError, prelude::*, types::PyBytes};
 use std::{io, sync::Mutex};
 
 #[derive(Default)]
@@ -92,7 +92,7 @@ impl RGBGather {
             }
             seen[index] = true;
         }
-        let color = Color::new(color_order, "None").map_err(PyValueError::new_err)?;
+        let color = Color::new(color_order, None).map_err(PyValueError::new_err)?;
         Ok(Self {
             indices,
             order: color.order,
@@ -100,12 +100,9 @@ impl RGBGather {
         })
     }
     fn encode(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<Py<PyBytes>> {
-        let input = Input::new(frame)?;
+        let mut input = Input::new(frame)?;
         let result = {
-            let mut state = self
-                .inner
-                .lock_py_attached(py)
-                .map_err(|_| PyValueError::new_err("encoder lock poisoned"))?;
+            let mut state = input.lock(py, &self.inner)?;
             state.snapshot(py, &input, kind, self.indices.len() * 3)?;
             let state = &mut *state;
             pace::encoding(py, self.indices.len() * 3, || {
@@ -173,7 +170,7 @@ pub fn encode_adalight(
     if !(1..=65536).contains(&count) {
         return Err(PyValueError::new_err("invalid Adalight count"));
     }
-    let color = Color::new(order, "None").map_err(PyValueError::new_err)?;
+    let color = Color::new(order, None).map_err(PyValueError::new_err)?;
     encode(py, frame, kind, count * 3, |rgb| {
         pack_serial(b"Ada", rgb, color, 0)
     })
@@ -458,7 +455,7 @@ mod tests {
             assert_eq!(&frame[..6], &header);
             assert_eq!(&frame[6..], rgb);
 
-            let color = Color::new("BRG", "Brighter").unwrap();
+            let color = Color::new("BRG", Some("brighter")).unwrap();
             let frame = pack_serial(b"Ada", &rgb, color, 7);
             assert_eq!(&frame[..6], &header);
             assert!(frame.capacity() >= frame.len() + 7);
@@ -496,7 +493,7 @@ mod tests {
             let input: Vec<u8> = (0..pixels * 3).map(|i| i as u8).collect();
             let floats: Vec<f64> = input.iter().map(|&x| x as f64 + 0.25).collect();
             let mut converted = vec![0; input.len()];
-            let color = Color::new("BRG", "None").unwrap();
+            let color = Color::new("BRG", None).unwrap();
             let repeats = if pixels < 1024 { 10000 } else { 1000 };
             for trial in 0..7 {
                 for operation in if trial % 2 == 0 {

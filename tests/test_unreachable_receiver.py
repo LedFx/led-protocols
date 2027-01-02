@@ -96,7 +96,8 @@ def _yeelight(port: int) -> Opened:
 
     def send(value: int) -> None:
         if not sender.connected:
-            sender.connect(0)
+            with pytest.raises(TimeoutError):
+                sender.connect(0)  # the answer comes below
             sender._engine._test_answer(json.dumps(answer).encode())
         sender.send(_frame(value))
 

@@ -13,6 +13,11 @@ The announcements of E1.31 name the sync universe now, which 0.9.1 left out. Her
 taken out of them again, so that all other bytes can be compared.
 
 "ddp 1444 channels" has nothing to compare any more: DDPSender sends whole LEDs.
+
+Those senders get every setting, so that a default which changes goes unseen. tests/fixtures/
+released/0.12.0.json is for the defaults: it has the calls of 0.12.0 with as few settings as
+it took, and what came to a socket at HOST for each of the FRAMES. defaults() makes the same
+senders with as few settings as they take now.
 """
 
 import hashlib
@@ -24,14 +29,20 @@ from typing import get_args
 from uuid import UUID
 
 import numpy as np
-from colors import WHITE_MODES, Clock, captured, send_at, service_at
+from colors import WHITE_MODES, Clock, captured, send_at, sent, service_at
 from numpy.typing import NDArray
 
 from led_protocols import (
     ArtNetSender,
     DDPSender,
     E131Sender,
+    LifxSender,
+    NanoleafSender,
+    OPCSender,
+    OSCSender,
+    Sender,
     SharedE131Sender,
+    TwinklySender,
     UDPRealtimeSender,
 )
 from led_protocols._sender import ColorOrder, Wire, _on_wire
@@ -63,6 +74,19 @@ def digest(packets: list[tuple[bytes, str]], *, numbered: bool = True) -> str:
             packet = packet[:ART_NET_SEQUENCE] + b"\0" + packet[ART_NET_SEQUENCE + 1 :]
         result.update(f"{destination} {len(packet)} ".encode() + packet)
     return result.hexdigest()
+
+
+def dark_once(packets: list[tuple[bytes, str]], start: int) -> list[tuple[bytes, str]]:
+    """The dark picture goes out three times since 0.13.0. Leave out the second and the
+    third of those from `start` on, also in the numbers of what follows."""
+    closing = packets[start:]
+    ends = [(p, d) for p, d in closing if len(p) == 638 and p[112] & 0x40]
+    size, rest = divmod(len(closing) - len(ends), 3)
+    assert size and not rest
+    return [
+        *packets[: start + size],
+        *((p[:111] + bytes([(p[111] - 2) % 256]) + p[112:], d) for p, d in ends),
+    ]
 
 
 def art_net() -> Iterator[tuple[str, str]]:
@@ -107,10 +131,12 @@ def art_net() -> Iterator[tuple[str, str]]:
         )
         for frame in frames(pixels, dtype):
             sender.send(frame)
+        start = len(sender._engine.captures())
         sender.close(blackout=True)
+        packets = dark_once(sender._engine.captures(), start)
         yield (
             f"art-net layout {number} {order} {white} {dtype}",
-            digest(sender._engine.captures(), numbered=False),
+            digest(packets, numbered=False),
         )
 
 
@@ -143,6 +169,7 @@ def udp_realtime() -> Iterator[tuple[str, str]]:
                 pixels,
                 packet_type=packet_type,
                 skip_unchanged=skip_unchanged,
+                keepalive_interval=1.0,
             )
         for number, frame in enumerate([*frames(pixels, dtype), bytes(pixels * 3)]):
             clock.now = number * 0.7
@@ -197,8 +224,10 @@ def e131() -> Iterator[tuple[str, str]]:
             send_at(sender, frame, 0.0)
         service_at(sender, 0.5)
         service_at(sender, 1.5)
+        start = len(sender._engine.captures())
         sender.close(blackout=True)
-        packets = [(announced_as_then(p), d) for p, d in sender._engine.captures()]
+        captures = dark_once(sender._engine.captures(), start)
+        packets = [(announced_as_then(p), d) for p, d in captures]
         yield f"e1.31 {name} {layout} {dtype}", digest(packets)
     # Channels need not be whole LEDs.
     source = captured(
@@ -215,6 +244,46 @@ def e131() -> Iterator[tuple[str, str]]:
     source.send()
     source.close()
     yield "e1.31 514 channels", digest(source._engine.captures())
+
+
+HOST = "127.0.0.1"
+# Colors that LifxSender rounds as 0.12.0 did.
+FIRST = bytes([255, 0, 0, 0, 255, 0, 255, 255, 255])
+LAST = bytes([0, 0, 0, 255, 255, 255, 255, 0, 255])
+# The second of each, and the frame.
+FRAMES = [(0, FIRST), (2, FIRST), (6, FIRST), (7, LAST)]
+
+DEFAULTS: dict[str, Callable[..., Sender]] = {
+    "Art-Net": partial(ArtNetSender, HOST, 3),
+    "DDP": partial(DDPSender, HOST, 3),
+    "E1.31": partial(E131Sender, HOST, 3, source_name="LedFx", cid=UUID(int=1)),
+    "LIFX": partial(LifxSender, HOST, 3, serial=bytes(6), source=2),
+    "Nanoleaf": partial(NanoleafSender, HOST, (1, 2, 3)),
+    "OPC": partial(OPCSender, HOST, 3),
+    "OSC": partial(OSCSender, HOST, 3),
+    "Twinkly": partial(TwinklySender, HOST, 3, token=bytes(8)),
+    "UDP realtime": partial(UDPRealtimeSender, HOST, 3),
+    "HyperHDR": partial(
+        UDPRealtimeSender, HOST, 3, packet_type="RGB (HyperHDR)", timeout=10
+    ),
+}
+
+
+def packets(make: Callable[[], Sender]) -> list[list[str]]:
+    """What goes out for each of the FRAMES, as hexadecimal digits."""
+    clock = Clock()
+    with _on_wire(Wire(mode="capture", clock=clock)):
+        sender = make()
+    done = 0
+    result = []
+    for now, frame in FRAMES:
+        # The light of that socket answered nothing, which LifxSender waits for.
+        clock.now = 0 if isinstance(sender, LifxSender) else now
+        sender.send(frame)
+        captures = sent(sender)
+        result.append([packet.hex() for packet in captures[done:]])
+        done = len(captures)
+    return result
 
 
 def digests() -> dict[str, str]:

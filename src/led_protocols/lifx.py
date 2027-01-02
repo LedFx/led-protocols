@@ -69,6 +69,13 @@ class LifxSender(Sender):
             for pixel in source_pixels:
                 if pixel is not None:
                     _integer(pixel, "source pixel", 0, pixel_count - 1)
+        if tile_size is not None:
+            name, leds = "pixel_count", pixel_count
+            if source_pixels is not None:
+                name, leds = "source_pixels", len(source_pixels)
+            tile = tile_size[0] * tile_size[1]
+            if leds % tile:
+                raise ValueError(f"{name} must fill whole tiles of {tile}")
         self._host = host
         self.pixel_count = pixel_count
         wire = _wire.get()

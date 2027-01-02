@@ -61,7 +61,8 @@ def test_service_keeps_a_still_picture() -> None:
         handed_over += len(packets)
         assert show(light, packets) == expected(frame, "RGB", "None")
         light.wait(0.1)
-    assert handed_over == 9
+    # Every 0.7 seconds, as a call comes ten times a second.
+    assert handed_over == 15
 
 
 @pytest.mark.parametrize("size", [0, 1, 4, 1501, 1503])

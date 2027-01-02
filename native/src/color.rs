@@ -28,7 +28,7 @@ impl Color {
         order: [0, 1, 2],
         white: White::None,
     };
-    pub fn new(order: &str, white: &str) -> Result<Self, &'static str> {
+    pub fn new(order: &str, white: Option<&str>) -> Result<Self, &'static str> {
         let order = match order {
             "RGB" => [0, 1, 2],
             "RBG" => [0, 2, 1],
@@ -36,15 +36,14 @@ impl Color {
             "GBR" => [1, 2, 0],
             "BRG" => [2, 0, 1],
             "BGR" => [2, 1, 0],
-            _ => return Err("invalid RGB order"),
+            _ => return Err("invalid color order"),
         };
         let white = match white {
-            "None" => White::None,
-            // With a capital: how Art-Net, E1.31 and UDP realtime call them.
-            "zero" | "Zero" => White::Zero,
-            "brighter" | "Brighter" => White::Brighter,
-            "accurate" | "Accurate" => White::Accurate,
-            "given" => White::Given,
+            None => White::None,
+            Some("zero") => White::Zero,
+            Some("brighter") => White::Brighter,
+            Some("accurate") => White::Accurate,
+            Some("given") => White::Given,
             _ => return Err("invalid white mode"),
         };
         Ok(Self { order, white })
@@ -563,7 +562,7 @@ mod tests {
     }
     #[test]
     fn apply_refuses_an_output_of_another_size() {
-        let color = Color::new("GRB", "Accurate").unwrap();
+        let color = Color::new("GRB", Some("accurate")).unwrap();
         for (input, output) in [(30, 39), (30, 41), (30, 0), (31, 40), (0, 4)] {
             let apply = || color.apply(&vec![1; input], &mut vec![0; output]);
             assert!(std::panic::catch_unwind(apply).is_err());

@@ -3,7 +3,7 @@
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TypeAlias, cast
+from typing import cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -19,7 +19,7 @@ from led_protocols._sender import (
     _whole_frame,
     _wire,
 )
-from led_protocols._validation import _clamped, _integer
+from led_protocols._validation import _a_layout, _clamped, _integer
 from led_protocols.frames import Frame
 from led_protocols.sharing import (
     Part,
@@ -30,8 +30,6 @@ from led_protocols.sharing import (
 )
 
 DEFAULT_PORT = 6454
-
-_Part: TypeAlias = Part[_native.ArtNetEnginePart]
 
 
 @dataclass(frozen=True)
@@ -97,7 +95,7 @@ class SharedArtNetSender(_SharedSender):
     port, broadcast and sync are those of ArtNetSender.
     """
 
-    service_interval: float | None = 1.0
+    service_interval: float | None = 0.8
     _engine: _native.ArtNetEngine
     _lights: dict[_native.ArtNetEnginePart, UniverseLayout]
 
@@ -127,7 +125,7 @@ class SharedArtNetSender(_SharedSender):
             wire.clock,
         )
 
-    def add(self, layout: ArtNetLayout) -> _Part:
+    def add(self, layout: ArtNetLayout) -> Part:
         """Add a light. It shows nothing before its first frame.
 
         The packets of a universe are as long as the largest universe_size in it needs,
@@ -136,9 +134,11 @@ class SharedArtNetSender(_SharedSender):
 
         Raises ChannelsTaken if another light has some of its channels.
         """
-        return self._add(layout, layout, _normalizer(layout))
+        _a_layout(layout, ArtNetLayout)
+        native = self._add(layout, layout)
+        return Part(layout, native, _normalizer(layout), lambda: self._remove(native))
 
-    def add_universe(self, universe: int, size: int = 512) -> _Part:
+    def add_universe(self, universe: int, size: int = 512) -> Part:
         """Add a whole universe, for lights whose channels the program sets itself.
 
         Its frames have size levels, one for each channel from 1 on, which go out as they
@@ -147,16 +147,17 @@ class SharedArtNetSender(_SharedSender):
         _integer(universe, "universe", 0, 32767)
         _integer(size, "size", 1, 512)
         raw = RawUniverse(universe, size)
-        return self._add(
-            raw, None, lambda frame: _whole_frame(frame, size, 1, rows=False)
+        native = self._add(raw, None)
+        return Part(
+            raw,
+            native,
+            lambda frame: _whole_frame(frame, size, 1, rows=False),
+            lambda: self._remove(native),
         )
 
     def _add(
-        self,
-        place: UniverseLayout,
-        layout: ArtNetLayout | None,
-        normalized: Callable[[Frame], Frame],
-    ) -> _Part:
+        self, place: UniverseLayout, layout: ArtNetLayout | None
+    ) -> _native.ArtNetEnginePart:
         with self._lock:
             for other in self._lights.values():
                 check_can_share(place, other)
@@ -178,7 +179,7 @@ class SharedArtNetSender(_SharedSender):
                     layout.white_mode,
                 )
             self._lights[native] = place
-        return Part(place, native, normalized, self._remove)
+        return native
 
     def _remove(self, native: _native.ArtNetEnginePart) -> None:
         with self._lock:
@@ -207,7 +208,7 @@ class ArtNetSender(Sender):
     For several lights in the same universes there is SharedArtNetSender.
     """
 
-    service_interval: float | None = 1.0
+    service_interval: float | None = 0.8
     layout: ArtNetLayout
     _engine: _native.ArtNetEngine
 
@@ -245,7 +246,7 @@ class ArtNetSender(Sender):
         self._host = host
         self.pixel_count = pixel_count
         self._engine = shared._engine
-        self._part = shared.add(self.layout)._native
+        self._part = shared._add(self.layout, self.layout)
         self._normalized = _normalizer(self.layout)
 
     def send(self, frame: Frame) -> bool:

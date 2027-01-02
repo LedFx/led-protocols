@@ -5,8 +5,7 @@ sender would turn the other's lights dark. `SharedArtNetSender` and `SharedE131S
 one sender for several lights, each with channels of its own:
 
 ```python
-from led_protocols import SharedArtNetSender
-from led_protocols.artnet import ArtNetLayout
+from led_protocols import ArtNetLayout, SharedArtNetSender
 
 with SharedArtNetSender("192.0.2.10", sync=True) as sender:
     spots = sender.add(ArtNetLayout(8, universe_size=512, white_mode="accurate"))
@@ -23,8 +22,7 @@ The layouts have the settings of [`ArtNetSender`](protocols/artnet.md) and
 [`E131Sender`](protocols/e131.md) for the channels. In sACN `add` also takes a `priority`:
 
 ```python
-from led_protocols import SharedE131Sender
-from led_protocols.e131 import E131Layout
+from led_protocols import E131Layout, SharedE131Sender
 
 with SharedE131Sender.multicast(source_name="example") as sender:
     spots = sender.add(E131Layout(8), priority=120)
@@ -35,8 +33,8 @@ with SharedE131Sender.multicast(source_name="example") as sender:
 - `fill` puts a frame into the next picture, and `send` sends that picture. A light without
   a new frame shows its last one, and one that never had a frame shows nothing.
 - `service`, `service_interval`, `connect` and `close` work [as with every sender](senders.md).
-  `service` repeats the picture that `send` sent last. Only if that could not go out, it sends the
-  next one, with what was filled in since.
+  `service` repeats the picture that `send` sent last, without a light that was added or filled since.
+  Only if that picture could not go out, it sends the next one, with what was filled in since.
 - In sACN `send` [leaves out a picture that doesn't change](protocols/e131.md#how-often), and returns
   `False` then.
 - A light writes only into its own channels. `add` raises `ChannelsTaken` if another light
@@ -48,8 +46,12 @@ with SharedE131Sender.multicast(source_name="example") as sender:
   universe goes.
 - In sACN they need the same priority. Otherwise `add` raises `UniverseSettingsDiffer`.
 - `remove` turns only that light dark, at once. The others show their last picture once
-  more. In sACN, a universe without another light ends its stream. If this can't go out, it
-  is logged, and the next `send` or `service` does it.
+  more. If this can't go out, it is logged, and the next `send` or `service` does it.
+- A universe without another light goes dark three times, as a packet can get lost and some nodes
+  show the last levels for good. In sACN that is at once, and then its stream ends. In Art-Net it is
+  at once, and with the next two pictures. After an error these three start again. So go on with
+  `send`, or call `service` every `service_interval` for two more seconds, also if no light is left. `close`
+  sends the rest.
 - Lights come and go while the sender stays: sequence numbers go on, and so does the sACN
   CID.
 
@@ -59,8 +61,7 @@ A moving head or a smoke machine has channels for more than colors. `add_univers
 universe of raw channels to either sender, beside the lights:
 
 ```python
-from led_protocols import SharedArtNetSender
-from led_protocols.artnet import ArtNetLayout
+from led_protocols import ArtNetLayout, SharedArtNetSender
 
 with SharedArtNetSender("192.0.2.10") as sender:
     strip = sender.add(ArtNetLayout(300))  # universes 0 and 1
@@ -79,5 +80,6 @@ Without a number of channels it has all 512. No light can have one of them: that
 Lights share the ports of a [DMX USB Pro](protocols/dmx-usb-pro.md) in the same way.
 
 `led_protocols.sharing` can tell the same without a sender. `check_can_share(layout, other)`
-raises `ChannelsTaken`, and `channels_in(layout, universe)` gives the channels that a light
-has in a universe.
+raises `ChannelsTaken`, `channels_in(layout, universe)` gives the channels that a light
+has in a universe, and `shared_universes(layout, other)` the universes that both have. They take any
+layout, also `RawUniverse(universe, size)` for a whole universe. Their type is `UniverseLayout`.

@@ -19,7 +19,7 @@ It is used [like every sender](../senders.md).
 | `packet_type` | `"DNRGB"` | See below. |
 | `timeout` | 2 | 1 to 255 seconds. WLED goes back to its own effect when it gets no packet for that long. With 255 it never does. |
 | `skip_unchanged` | `True` | Whether to leave out a frame that is equal to the last one. |
-| `keepalive_interval` | half of `timeout` | After how many seconds an equal frame is sent again. For `RGB (HyperHDR)` the default is at most 1.5, as HyperHDR goes back to its own picture after 3 seconds without a packet. |
+| `keepalive_interval` | a third of `timeout` | After how many seconds an equal frame is sent again, [see below](#frames-that-dont-change). For `RGB (HyperHDR)` the default is at most 0.83, as HyperHDR goes back to its own picture after 3 seconds without a packet, and WLED after 2.5. |
 | `color_order`, `white_mode` | `"RGB"`, `None` | See [color order and white](../colors.md). |
 
 | `packet_type` | Most LEDs | What a packet has |
@@ -66,6 +66,11 @@ when the frame was left out as unchanged.
 If your program has no new frame, call [`service()`](../senders.md#a-picture-that-stands-still)
 every `service_interval` seconds, which is `keepalive_interval`. It sends what an equal frame would
 send, and does so after four fifths of that time already, as a call can come a little early.
+
+With the default one repeat may get lost: if `service()` comes up to 5% late, the next one arrives
+before the `timeout` is over. Of `timeout=1` only 0.03 seconds are left then, and a Wi-Fi network
+can take longer than that. So give 2 seconds or more, or a `keepalive_interval` of 0.25. If you
+give a longer `keepalive_interval` than the default, a single lost packet can let the light go.
 
 The first frame is always sent. After a `send` that failed, every frame counts as new.
 Frames are compared by their original values, before they become bytes, and `WARLS` finds

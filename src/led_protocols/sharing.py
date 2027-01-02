@@ -3,10 +3,11 @@
 import threading
 from collections.abc import Callable, Sized
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Generic, Protocol, TypeVar
+from typing import TYPE_CHECKING, Protocol
 
 from led_protocols import _native
 from led_protocols._sender import _Output, override
+from led_protocols._validation import _named_by_call
 from led_protocols.frames import Frame
 
 
@@ -54,10 +55,7 @@ class _NativePart(Protocol):
     def fill(self, frame: object) -> None: ...
 
 
-_N = TypeVar("_N", bound=_NativePart)
-
-
-class Part(Generic[_N]):
+class Part:
     """One light of a shared sender or of a DmxUsbProEncoder. Their add() makes one.
 
     layout is what it was added with, or a RawUniverse.
@@ -68,9 +66,9 @@ class Part(Generic[_N]):
     def __init__(
         self,
         layout: UniverseLayout,
-        native: _N,
+        native: _NativePart,
         normalized: Callable[[Frame], Frame],
-        remove: Callable[[_N], None],
+        remove: Callable[[], None],
     ) -> None:
         self.layout = layout
         self._native = native
@@ -90,16 +88,20 @@ class Part(Generic[_N]):
         """Take the light out, which clears its channels.
 
         A shared sender turns them dark at once, and the other lights in their universes
-        show their last picture once more. In sACN a universe without another light ends
-        its stream. If this can't go out, it is logged, and the next send() does it.
+        show their last picture once more. If this can't go out, it is logged, and the
+        next send() or service() does it. A universe without another light goes dark three
+        times, as a packet can get lost. In sACN that is at once, and then its stream
+        ends. In Art-Net the second and third time are the next two pictures of send()
+        or service(), or close().
 
         With a DmxUsbProEncoder the next encode() has them dark.
 
         A second call does nothing.
         """
-        self._remove(self._native)
+        self._remove()
 
 
+@_named_by_call
 class _SharedSender(_Output):
     """What SharedArtNetSender and SharedE131Sender have in common."""
 

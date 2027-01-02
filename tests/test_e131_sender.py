@@ -158,11 +158,11 @@ def test_close_blackout_and_termination_and_unused() -> None:
     start = len(sender._engine.captures())
     sender.close(blackout=True)
     packets = sender._engine.captures()[start:]
-    assert len(packets) == 13
+    assert len(packets) == 21
     assert all(p[126:] == bytes(512) for p, _ in packets if len(p) == 638)
-    assert [p[112] for p, _ in packets if len(p) == 638] == [0] * 3 + [64] * 9
+    assert [p[112] for p, _ in packets if len(p) == 638] == [0] * 9 + [64] * 9
     sender.close()
-    assert len(sender._engine.captures()) == start + 13
+    assert len(sender._engine.captures()) == start + 21
 
 
 @pytest.mark.parametrize("backend", ["portable", "batched"])
@@ -537,8 +537,9 @@ def test_without_a_sync_universe_there_is_no_sync(
     assert "sync" not in [f["kind"] for f in frames]
     data = [p for p, _ in sender._engine.captures() if len(p) == 638]
     assert {p[109:111] for p in data} == {bytes(2)}
-    # Force_Synchronization, and the three times three packets that end the streams.
-    assert [p[112] for p in data] == [0x20] * 9 + [0x40] * 9
+    # Force_Synchronization in the two pictures and the three dark ones, and then the three
+    # times three packets that end the streams.
+    assert [p[112] for p in data] == [0x20] * 15 + [0x40] * 9
 
 
 @pytest.mark.parametrize(

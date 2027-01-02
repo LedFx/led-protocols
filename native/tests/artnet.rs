@@ -60,7 +60,7 @@ fn probe() -> Probe {
     }
 }
 fn accurate() -> Color {
-    Color::new("RGB", "Accurate").unwrap()
+    Color::new("RGB", Some("accurate")).unwrap()
 }
 /// One part of `pixels` LEDs with white, and its frame.
 fn state<T: DatagramTransport>(pixels: usize, transport: T) -> (State<T>, Frame) {
@@ -182,7 +182,9 @@ fn what_a_failed_removal_leaves_lit_goes_dark_with_the_next_packets() {
             s.output.transport.prefix = prefix;
             assert!(s.remove(0).is_some());
             s.output.transport.prefix = 1024;
-            for expected in [4, 0] {
+            // Three times, all at once if nothing comes after it.
+            let expected: &[usize] = if closing { &[12, 0] } else { &[4, 4, 4, 0] };
+            for &expected in expected {
                 let start = s.output.transport.packets.len();
                 if closing {
                     assert_eq!(s.close(true), None);
@@ -197,6 +199,130 @@ fn what_a_failed_removal_leaves_lit_goes_dark_with_the_next_packets() {
         }
     }
 }
+thread_local! {
+    static NOW: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+/// For two lights, by a clock that `serviced` sets.
+fn timed() -> State<Probe> {
+    NOW.set(0.0);
+    State::new(
+        Output::new(probe(), "127.0.0.1:6454".parse().unwrap()),
+        false,
+        Clock::new(Some(Box::new(|| Duration::from_secs_f64(NOW.get())))),
+    )
+}
+/// Add a light of one LED, whose universe has so many channels.
+fn light(s: &mut State<Probe>, universe: usize, channel: usize, size: usize) -> usize {
+    let place = Placement::new(3, Color::RGB, 0, channel, size, &[], &[]).unwrap();
+    s.add(universe, size, true, place).unwrap()
+}
+/// Each universe that a call sends, with its levels.
+fn sent(
+    s: &mut State<Probe>,
+    call: impl FnOnce(&mut State<Probe>) -> io::Result<bool>,
+) -> Vec<(u8, Vec<u8>)> {
+    let start = s.output.transport.packets.len();
+    let _ = call(s);
+    let packets = &s.output.transport.packets[start..];
+    let levels = packets.iter().map(|p| {
+        assert_eq!(
+            usize::from(u16::from_be_bytes([p[16], p[17]])),
+            p.len() - 18
+        );
+        (p[14], p[18..].to_vec())
+    });
+    levels.collect()
+}
+fn service_in_a_second(s: &mut State<Probe>) -> io::Result<bool> {
+    NOW.set(NOW.get() + 1.0);
+    s.service()
+}
+#[test]
+fn a_light_that_is_gone_goes_dark_three_times_and_again_after_an_error() {
+    let (mut s, dark) = (timed(), (1, vec![0; 4]));
+    let gone = light(&mut s, 1, 0, 3);
+    let stays = light(&mut s, 2, 0, 3);
+    s.universes.fill(gone, &[7; 3]);
+    s.universes.fill(stays, &[9; 3]);
+    s.send().unwrap();
+    let lit = (2, vec![9, 9, 9, 0]);
+    let both = vec![dark.clone(), lit.clone()];
+    assert_eq!(sent(&mut s, |s| Ok(s.remove(gone).is_none())), [dark]);
+    assert_eq!(sent(&mut s, service_in_a_second), both);
+    // The system says now that what it took before never arrived.
+    s.output.transport.fail = true;
+    assert_eq!(sent(&mut s, State::send), []);
+    s.output.transport.fail = false;
+    for call in [State::send, service_in_a_second, State::send] {
+        assert_eq!(sent(&mut s, call), both);
+    }
+    assert_eq!(sent(&mut s, service_in_a_second), [lit]);
+    // No light is left: nothing but the dark packets goes out.
+    s.remove(stays);
+    for count in [1, 1, 0, 0] {
+        assert_eq!(sent(&mut s, service_in_a_second).len(), count);
+    }
+    // Without a later call they go out at the end.
+    let again = light(&mut s, 1, 0, 3);
+    s.universes.fill(again, &[7; 3]);
+    s.send().unwrap();
+    s.remove(again);
+    s.send().unwrap();
+    assert_eq!(sent(&mut s, |s| Ok(s.close(false).is_none())).len(), 3);
+}
+#[test]
+fn a_universe_is_repeated_as_it_went_out_while_a_new_light_waits() {
+    let mut s = timed();
+    let first = light(&mut s, 1, 0, 4);
+    s.universes.fill(first, &[7; 3]);
+    s.send().unwrap();
+    let as_it_was = [(1, vec![7, 7, 7, 0])];
+    // Its channels are beyond the end of the packets so far.
+    let second = light(&mut s, 1, 5, 9);
+    assert_eq!(sent(&mut s, service_in_a_second), as_it_was);
+    s.universes.fill(second, &[9; 3]);
+    for _ in 0..3 {
+        assert_eq!(sent(&mut s, service_in_a_second), as_it_was);
+    }
+    let both = [(1, vec![7, 7, 7, 0, 0, 9, 9, 9, 0, 0])];
+    for call in [State::send, service_in_a_second, State::send] {
+        assert_eq!(sent(&mut s, call), both);
+    }
+    let dark = [(1, vec![7, 7, 7, 0, 0, 0, 0, 0, 0, 0])];
+    assert_eq!(sent(&mut s, |s| Ok(s.remove(second).is_none())), dark);
+}
+#[test]
+fn a_picture_that_failed_leaves_nothing_lit_beyond_the_end_of_the_last_one() {
+    let mut s = timed();
+    let first = light(&mut s, 1, 0, 4);
+    let far = light(&mut s, 2, 0, 4);
+    s.universes.fill(first, &[7; 3]);
+    s.universes.fill(far, &[7; 3]);
+    s.send().unwrap();
+    let second = light(&mut s, 1, 5, 9);
+    s.universes.fill(second, &[9; 3]);
+    // Universe 1 goes out with the new light, universe 2 doesn't.
+    s.output.transport.prefix = 1;
+    assert!(s.send().is_err());
+    s.output.transport.prefix = 1024;
+    let dark = [(1, vec![7, 7, 7, 0, 0, 0, 0, 0, 0, 0])];
+    assert_eq!(sent(&mut s, |s| Ok(s.remove(second).is_none())), dark);
+}
+#[test]
+fn a_light_takes_over_a_universe_that_is_still_going_dark() {
+    let mut s = timed();
+    let long = light(&mut s, 1, 5, 9);
+    s.universes.fill(long, &[7; 3]);
+    s.send().unwrap();
+    s.output.transport.fail = true;
+    assert!(s.remove(long).is_some());
+    s.output.transport.fail = false;
+    // Its own packets would be too short to turn the other dark.
+    let short = light(&mut s, 1, 0, 4);
+    s.universes.fill(short, &[9; 3]);
+    let both = [(1, vec![9, 9, 9, 0, 0, 0, 0, 0, 0, 0])];
+    assert_eq!(sent(&mut s, State::send), both);
+}
 #[test]
 fn frame_and_cleanup_each_use_one_total_budget() {
     let (mut s, mut frame) = state(140_000, probe());
@@ -207,14 +333,13 @@ fn frame_and_cleanup_each_use_one_total_budget() {
         s.output.transport.deadlines[1]
     );
     s.close(true);
-    assert_eq!(s.output.transport.deadlines.len(), 4);
-    assert_eq!(
-        s.output.transport.deadlines[2],
-        s.output.transport.deadlines[3]
-    );
-    assert!(s.output.transport.deadlines[2] > s.output.transport.deadlines[0]);
+    // The dark picture goes out three times.
+    let (sending, closing) = s.output.transport.deadlines.split_at(2);
+    assert_eq!(closing.len(), 6);
+    assert!(closing.iter().all(|deadline| *deadline == closing[0]));
+    assert!(closing[0] > sending[0]);
     assert!(
-        s.output.transport.packets[s.output.transport.packets.len() / 2..]
+        s.output.transport.packets[s.output.transport.packets.len() / 4..]
             .iter()
             .all(|p| p[18..].iter().all(|b| *b == 0))
     );
@@ -246,7 +371,7 @@ fn benchmark_artnet_stages() {
                 let (mut s, mut frame) = state(pixels, discard());
                 if grouped {
                     s.universes.remove(0);
-                    let color = Color::new("BRG", "Accurate").unwrap();
+                    let color = Color::new("BRG", Some("accurate")).unwrap();
                     let (before, after) = (&[255, 128], &[64]);
                     let place = Placement::new(pixels * 3, color, 7, 8, 512, before, after);
                     s.add(0, 512, true, place.unwrap()).unwrap();
@@ -287,7 +412,7 @@ fn benchmark_artnet_stages() {
 
 /// Spans of whole groups, and packets with room for them.
 fn grouped(pixels: usize, start: usize, size: usize, group: usize) -> (Placement, Vec<Vec<u8>>) {
-    let color = Color::new("BRG", "Accurate").unwrap();
+    let color = Color::new("BRG", Some("accurate")).unwrap();
     let (before, after) = (&[255, 128], &[64]);
     let place = Placement::new(pixels * 3, color, group, start, size, before, after).unwrap();
     let packets = (0..place.universes)

@@ -103,9 +103,9 @@ pub struct NanoleafEngine {
     channels: usize,
 }
 impl NanoleafEngine {
-    fn send_input(&self, py: Python<'_>, input: Input) -> PyResult<()> {
+    fn send_input(&self, py: Python<'_>, mut input: Input) -> PyResult<()> {
         let result = {
-            let mut state = lock(py, &self.inner)?;
+            let mut state = input.lock(py, &self.inner)?;
             state.output.check_open()?;
             let kind = state.banks.snapshot_input(py, &input)?;
             let state = &mut *state;

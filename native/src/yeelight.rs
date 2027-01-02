@@ -444,9 +444,9 @@ impl Engine {
     }
 }
 impl YeelightEngine {
-    fn send_input(&self, py: Python<'_>, input: Input, kind: u8) -> PyResult<bool> {
+    fn send_input(&self, py: Python<'_>, mut input: Input, kind: u8) -> PyResult<bool> {
         let result = {
-            let engine = &mut *lock(py, &self.inner)?;
+            let engine = &mut *input.lock(py, &self.inner)?;
             engine.state.output.check_open()?;
             if engine.state.token.is_none() && !engine.state.asked_for_token {
                 return Err(PyRuntimeError::new_err("call connect() first"));

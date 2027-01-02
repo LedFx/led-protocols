@@ -1,20 +1,11 @@
 """What senders and encoders check and convert alike."""
 
 import re
-from typing import Literal, cast, get_args
+from types import FunctionType
+from typing import Literal, TypeVar, cast, get_args
 
 import numpy as np
 from numpy.typing import NDArray
-
-RGB_ORDERS = ("RGB", "RBG", "GRB", "GBR", "BRG", "BGR")
-WHITE_MODES = ("None", "Zero", "Brighter", "Accurate")
-
-
-def _color(rgb_order: str, white_mode: str) -> None:
-    if rgb_order not in RGB_ORDERS:
-        raise ValueError("invalid RGB order")
-    if white_mode not in WHITE_MODES:
-        raise ValueError("invalid white mode")
 
 
 def _choice(value: str, name: str, choices: object) -> None:
@@ -45,9 +36,28 @@ def _seconds(value: float, name: str) -> float:
     """A time to wait, which can be 0."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise TypeError(f"{name} must be a number of seconds")
-    if not 0 <= value < float("inf"):
-        raise ValueError(f"{name} must be 0 or more, and finite")
+    # More is a mistake, and the system can't count much further.
+    if not 0 <= value <= 1_000_000_000:
+        raise ValueError(f"{name} must be between 0 and 1000000000 seconds")
     return value
+
+
+C = TypeVar("C")
+
+
+def _named_by_call(cls: type[C]) -> type[C]:
+    """For a private class: Python's errors about a wrong call name only the method."""
+    for member in vars(cls).values():
+        if isinstance(member, FunctionType):
+            member.__qualname__ = member.__name__
+    return cls
+
+
+def _a_layout(layout: object, wanted: type) -> None:
+    if not isinstance(layout, wanted):
+        raise TypeError(
+            f"layout must be {wanted.__name__}, not {type(layout).__name__}"
+        )
 
 
 def _hue_layout(

@@ -28,8 +28,8 @@ An array can have any shape with the right number of values.
 ## Keeping the light awake
 
 DDP's description names no time after which a light lets go. WLED's code goes back to its own
-effect 2.5 seconds after the last frame. `service_interval` is 1 second:
-call `service()` that often, and [a picture stays](../senders.md#a-picture-that-stands-still).
+effect 2.5 seconds after the last frame. `service_interval` is 0.8 seconds: call `service()` that often, and
+[a picture stays](../senders.md#a-picture-that-stands-still), also if one of its repeats gets lost.
 
 ## White LEDs
 

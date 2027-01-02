@@ -3,6 +3,7 @@
 from ipaddress import IPv4Address, IPv6Address, ip_address
 
 from led_protocols import _native
+from led_protocols._destination import a_light
 from led_protocols._sender import Sender, _whole_frame, _wire, override
 from led_protocols._validation import _hue_layout, _integer, _seconds
 from led_protocols.frames import Frame
@@ -44,7 +45,7 @@ class HueSender(Sender):
         send_timeout: float = 0.2,
         close_timeout: float = 0.2,
     ) -> None:
-        address = ip_address(host) if isinstance(host, str) else host
+        address = a_light(ip_address(host) if isinstance(host, str) else host)
         _integer(port, "port", 1, 65535)
         for secret in (psk_identity, client_key):
             if not isinstance(secret, bytes):
@@ -77,7 +78,7 @@ class HueSender(Sender):
     def connect(self, timeout: float = 5.0) -> None:
         """Open the session, for timeout seconds at most. See Sender.connect().
 
-        Does nothing while there is one. Raises TimeoutError if the bridge doesn't answer in
+        Does nothing while there is one. 0 seconds are never enough for a new one. Raises TimeoutError if the bridge doesn't answer in
         time, as it does for an area that isn't started, and ConnectionError if it refuses.
         Both may be tried again. close() in another thread ends the wait.
         """

@@ -21,7 +21,7 @@ pub fn encode_awa(
     if !(1..=MOST_LEDS).contains(&count) {
         return Err(PyValueError::new_err("invalid AWA count"));
     }
-    let color = Color::new(order, white.unwrap_or("None")).map_err(PyValueError::new_err)?;
+    let color = Color::new(order, white).map_err(PyValueError::new_err)?;
     if calibration.is_some() && color.white != White::None {
         return Err(PyValueError::new_err(
             "a calibration is for the white that the receiver makes",
