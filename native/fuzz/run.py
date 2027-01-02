@@ -11,6 +11,7 @@ the input and the trace could show a fault to everybody before it is mended.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import shlex
@@ -105,12 +106,16 @@ def run(command: list[str], *, quiet: bool, name: str, repeat: str, cwd: Path) -
     return ended.returncode == 0
 
 
-def corpus(target: str) -> list[str]:
-    """Where new inputs go, and the seeds of the repository."""
+def corpus(target: str) -> str:
+    """Where new inputs go. What the repository has is put in: a line of hex digits for each."""
     grown = FUZZ / "corpus" / target
     grown.mkdir(parents=True, exist_ok=True)
-    seeds = FUZZ / "seeds" / target
-    return [str(grown), *([str(seeds)] if seeds.is_dir() else [])]
+    for line in (FUZZ / "seeds" / f"{target}.txt").read_text().split():
+        seed = bytes.fromhex(line)
+        (grown / hashlib.sha1(seed, usedforsecurity=False).hexdigest()).write_bytes(
+            seed
+        )
+    return str(grown)
 
 
 def fuzz(chosen: list[str], seconds: int, checked: bool, quiet: bool) -> bool:
@@ -120,7 +125,7 @@ def fuzz(chosen: list[str], seconds: int, checked: bool, quiet: bool) -> bool:
         # As users have it. With the checks of a debug build, an overflow or a broken rule of
         # the standard library ends the program, before it can do what it does in a release.
         command += [target] if checked else ["--release", target]
-        command += [*corpus(target), "--", f"-max_total_time={seconds}", "-timeout=60"]
+        command += [corpus(target), "--", f"-max_total_time={seconds}", "-timeout=60"]
         # Long inputs from the start, not only once the short ones give nothing new.
         longest = 4096 if target.startswith("kernels") else 512
         command += ["-len_control=0", f"-max_len={longest}", "-print_final_stats=1"]
@@ -178,7 +183,7 @@ def coverage(chosen: list[str], output: Path, quiet: bool) -> bool:
     for target in targets(chosen):
         command = [*CARGO, "fuzz", "coverage", "--fuzz-dir", str(FUZZ)]
         command += ["--target-dir", str(TARGET / "coverage"), target]
-        command += corpus(target)
+        command.append(corpus(target))
         repeat = f"python native/fuzz/run.py coverage {target} --output DIRECTORY"
         if not run(command, quiet=quiet, name=target, repeat=repeat, cwd=NATIVE):
             good = False

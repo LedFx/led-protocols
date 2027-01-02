@@ -308,8 +308,9 @@ Leave `-O` out for what `--checked` found.
 If somebody else's frame, packet or call could do harm with it, tell the maintainers in private, and
 open no issue and no pull request before they answer. Then make a test of it that fails without the
 repair, where the other tests of that code are: `native/tests/` for a kernel, a parser or the
-transport, and `tests/` for a call from Python. Put the small input into
-`native/fuzz/seeds/TARGET/` too. All runs start from there.
+transport, and `tests/` for a call from Python. Add the small input to
+`native/fuzz/seeds/TARGET.txt` too, as a line of hex digits (`xxd -p -c 0 FILE`). All runs start
+from these.
 
 ### In CI
 
