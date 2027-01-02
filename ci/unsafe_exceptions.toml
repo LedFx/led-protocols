@@ -6,6 +6,11 @@ reason = "A measurement for docs/speed-ideas.md, started by hand on Windows. Not
 
 [[exception]]
 file = "native/src/transport.rs"
+item = "the file"
+reason = "Sizes that the compiler compares while it builds. None of it is in the program."
+
+[[exception]]
+file = "native/src/transport.rs"
 item = "Send for BatchStorage"
 reason = "A promise to the compiler, without code to run. The threads of python/calls.py use it."
 

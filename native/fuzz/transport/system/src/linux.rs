@@ -45,10 +45,9 @@ unsafe fn read(message: &msghdr) -> (Option<SocketAddrV4>, Vec<Vec<u8>>) {
     assert!(!system().old, "this Linux would send all as one datagram");
     // SAFETY: the macros stay within the length of the control message, which is the caller's.
     let size = unsafe {
-        // The padding after the last one may be missing: with musl our struct has less of it.
-        let needed = CMSG_LEN(size_of::<u16>() as _) as usize;
+        // With the padding after it, also where the C library's header has less of that.
         let padded = CMSG_SPACE(size_of::<u16>() as _) as usize;
-        assert!((needed..=padded).contains(&(message.msg_controllen as usize)));
+        assert_eq!(message.msg_controllen as usize, padded);
         let header = CMSG_FIRSTHDR(message);
         assert!(header.is_aligned());
         assert_eq!(
