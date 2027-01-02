@@ -13,6 +13,7 @@ from uuid import UUID
 
 import numpy as np
 import pytest
+from colors import ORDERS, WHITE_MODES
 
 from led_protocols import (
     ArtNetSender,
@@ -22,9 +23,17 @@ from led_protocols import (
     SharedE131Sender,
     UniverseSettingsDiffer,
 )
-from led_protocols.artnet import ArtNetLayout, ArtNetPart
-from led_protocols.e131 import ChannelLayout, E131Destinations, E131Part
-from led_protocols.sharing import UniverseLayout, channels_in, check_can_share
+from led_protocols._native import ArtNetEnginePart, EnginePart
+from led_protocols._sender import ColorOrder, WhiteMode
+from led_protocols.artnet import ArtNetLayout
+from led_protocols.e131 import E131Destinations, E131Layout
+from led_protocols.sharing import (
+    Part,
+    RawUniverse,
+    UniverseLayout,
+    channels_in,
+    check_can_share,
+)
 
 CID = UUID(int=7)
 ART_SYNC = b"Art-Net\0\x00\x52\x00\x0e\0\0"
@@ -47,31 +56,31 @@ class Output:
         *,
         pre_amble: bytes = b"",
         post_amble: bytes = b"",
-        rgb_order: str = "RGB",
-        white_mode: str = "None",
-    ) -> ArtNetPart | E131Part:
+        color_order: ColorOrder = "RGB",
+        white_mode: WhiteMode | None = None,
+    ) -> Part[ArtNetEnginePart] | Part[EnginePart]:
         if isinstance(self.sender, SharedArtNetSender):
             return self.sender.add(
                 ArtNetLayout(
                     pixel_count=leds,
                     universe=universe,
-                    packet_size=size,
-                    dmx_start_address=channel,
+                    universe_size=size,
+                    start_channel=channel,
                     pre_amble=pre_amble,
                     post_amble=post_amble,
-                    rgb_order=rgb_order,
+                    color_order=color_order,
                     white_mode=white_mode,
                 )
             )
         return self.sender.add(
-            ChannelLayout(
-                leds * 3,
-                universe,
-                size,
-                channel - 1,
+            E131Layout(
+                leds,
+                universe=universe,
+                universe_size=size,
+                start_channel=channel,
                 pre_amble=pre_amble,
                 post_amble=post_amble,
-                rgb_order=rgb_order,
+                color_order=color_order,
                 white_mode=white_mode,
             )
         )
@@ -137,7 +146,7 @@ def channels(*runs: tuple[int, bytes], size: int = 512) -> bytes:
 def test_all_lights_go_out_in_one_picture(make: Callable[[], Output]) -> None:
     output = make()
     spots = output.add(2, channel=1, pre_amble=b"\xff")
-    strip = output.add(200, channel=11, rgb_order="GRB")
+    strip = output.add(200, channel=11, color_order="GRB")
     spots.fill(bytes([1, 2, 3, 4, 5, 6]))
     strip.fill(bytes([7, 8, 9] * 200))
     assert output.levels() == []
@@ -429,9 +438,9 @@ def test_art_net_packets_are_as_long_as_the_longest_light_needs(
             size, even = sizes[i]
             layout = ArtNetLayout(
                 pixel_count=1,
-                packet_size=size,
+                universe_size=size,
                 even_packet_size=even,
-                dmx_start_address=1 + 3 * i,
+                start_channel=1 + 3 * i,
             )
             sender.add(layout).fill(b"abc")
         sender.send()
@@ -463,11 +472,11 @@ def test_an_art_net_packet_stays_long_until_its_last_light_goes() -> None:
 def test_lights_of_a_universe_agree_on_its_priority() -> None:
     source = sacn().sender
     assert isinstance(source, SharedE131Sender)
-    strip = source.add(ChannelLayout(3), priority=100)
+    strip = source.add(E131Layout(1), priority=100)
     with pytest.raises(UniverseSettingsDiffer) as refused:
-        source.add(ChannelLayout(3, channel_offset=3), priority=101)
+        source.add(E131Layout(1, start_channel=4), priority=101)
     assert (refused.value.layout, refused.value.universe) == (strip.layout, 1)
-    source.add(ChannelLayout(3, universe=2), priority=101).fill(b"abc")
+    source.add(E131Layout(1, universe=2), priority=101).fill(b"abc")
     source.send()
     packets = [p for p, _ in source._engine.captures()]
     assert [p[108] for p in packets if len(p) == 638] == [101]
@@ -486,7 +495,7 @@ def test_an_art_sync_follows_the_whole_picture() -> None:
     assert [p == ART_SYNC for p in output.packets] == [False, False, False, True]
 
 
-def layouts(seed: int) -> tuple[ArtNetLayout, ChannelLayout]:
+def layouts(seed: int) -> tuple[ArtNetLayout, E131Layout]:
     """The same light for both protocols."""
     pick = random.Random(seed)
     size = pick.choice([1, 7, 510, 511, 512])
@@ -494,29 +503,30 @@ def layouts(seed: int) -> tuple[ArtNetLayout, ChannelLayout]:
     offset = pick.randrange(512)
     each = pick.choice([0, 0, 1, 2, 3, 50, 1000])
     pre, post = pick.randbytes(pick.randrange(4)), pick.randbytes(pick.randrange(3))
-    order = pick.choice(["RGB", "GRB", "BGR"])
-    white = pick.choice(["None", "Zero", "Brighter", "Accurate"])
+    orders: list[ColorOrder] = ["RGB", "GRB", "BGR"]
+    whites: list[WhiteMode | None] = [None, "zero", "brighter", "accurate", "given"]
+    order, white = pick.choice(orders), pick.choice(whites)
     return (
         ArtNetLayout(
             pixel_count=leds,
             universe=1,
-            packet_size=size,
+            universe_size=size,
             even_packet_size=False,
-            dmx_start_address=offset + 1,
+            start_channel=offset + 1,
             pixels_per_device=each,
             pre_amble=pre,
             post_amble=post,
-            rgb_order=order,
+            color_order=order,
             white_mode=white,
         ),
-        ChannelLayout(
-            leds * 3,
+        E131Layout(
+            leds,
             universe_size=size,
-            channel_offset=offset,
+            start_channel=offset + 1,
             pixels_per_device=each,
             pre_amble=pre,
             post_amble=post,
-            rgb_order=order,
+            color_order=order,
             white_mode=white,
         ),
     )
@@ -525,10 +535,11 @@ def layouts(seed: int) -> tuple[ArtNetLayout, ChannelLayout]:
 @pytest.mark.parametrize("seed", range(80))
 def test_sacn_places_a_light_where_art_net_does(seed: int) -> None:
     ours, theirs = layouts(seed)
-    size = ours.packet_size
+    size = ours.universe_size
     assert ours.universes == theirs.universes
     assert ours.channel_positions == theirs.channel_positions
-    frame = np.random.default_rng(seed).integers(0, 256, (ours.pixel_count, 3), "uint8")
+    shape = (ours.pixel_count, 4 if ours.white_mode == "given" else 3)
+    frame = np.random.default_rng(seed).integers(0, 256, shape, "uint8")
     art = SharedArtNetSender._test_sender(destination="127.0.0.1", mode="capture")
     art.add(ours).fill(frame)
     art.send()
@@ -545,19 +556,19 @@ def test_sacn_places_a_light_where_art_net_does(seed: int) -> None:
 @pytest.mark.parametrize("seed", range(80))
 def test_a_layout_knows_its_channels(seed: int) -> None:
     layout = layouts(seed)[1]
-    lit = ChannelLayout(
-        layout.channel_count,
+    lit = E131Layout(
+        layout.pixel_count,
         universe_size=layout.universe_size,
-        channel_offset=layout.channel_offset,
+        start_channel=layout.start_channel,
         pixels_per_device=layout.pixels_per_device,
         pre_amble=b"\xff" * len(layout.pre_amble),
         post_amble=b"\xff" * len(layout.post_amble),
-        white_mode="None" if layout.white_mode == "None" else "Brighter",
+        white_mode=None if layout.white_mode is None else "brighter",
     )
     sender = E131Sender._test_sender(
         lit, E131Destinations.multicast(), source_name="test", mode="capture"
     )
-    sender.send(b"\xff" * layout.channel_count)
+    sender.send(b"\xff" * layout.pixel_count * 3)
     packets = [p[126:] for p, _ in sender._engine.captures() if len(p) == 638]
     assert len(packets) == len(layout.universes)
     for universe, levels in zip(layout.universes, packets, strict=True):
@@ -569,8 +580,8 @@ def test_a_layout_knows_its_channels(seed: int) -> None:
 def test_layouts_can_be_checked_without_a_sender() -> None:
     def spots(first: int) -> list[UniverseLayout]:
         return [
-            ArtNetLayout(pixel_count=2, universe=1, dmx_start_address=first),
-            ChannelLayout(6, channel_offset=first - 1),
+            ArtNetLayout(pixel_count=2, universe=1, start_channel=first),
+            E131Layout(2, start_channel=first),
         ]
 
     for one, next_to_it, over_it in zip(spots(1), spots(7), spots(6), strict=True):
@@ -584,16 +595,16 @@ def channels_one_by_one(layout: ArtNetLayout) -> set[tuple[int, int]]:
     group = layout.pixels_per_device
     if not 0 < group <= layout.pixel_count:
         group = layout.pixel_count
-    leds = group * (3 if layout.white_mode == "None" else 4)
+    leds = group * (3 if layout.white_mode is None else 4)
     placed = len(layout.pre_amble) + leds + len(layout.post_amble)
-    universe, channel = layout.universe, layout.dmx_start_address
+    universe, channel = layout.universe, layout.start_channel
     found = set()
-    while channel > layout.packet_size:
-        universe, channel = universe + 1, channel - layout.packet_size
+    while channel > layout.universe_size:
+        universe, channel = universe + 1, channel - layout.universe_size
     for _ in range(layout.pixel_count // group * placed):
         found.add((universe, channel))
         channel += 1
-        if channel > layout.packet_size:
+        if channel > layout.universe_size:
             universe, channel = universe + 1, 1
     return found
 
@@ -605,12 +616,12 @@ def test_random_lights_share_exactly_when_no_channel_is_in_both() -> None:
         return ArtNetLayout(
             pixel_count=pick.randint(1, 9),
             universe=pick.randint(0, 5),
-            packet_size=pick.choice([20, 19]),
-            dmx_start_address=pick.randint(1, 50),
+            universe_size=pick.choice([20, 19]),
+            start_channel=pick.randint(1, 50),
             pixels_per_device=pick.randint(0, 4),
             pre_amble=bytes(pick.randint(0, 3)),
             post_amble=bytes(pick.randint(0, 2)),
-            white_mode=pick.choice(["None", "Zero"]),
+            white_mode=pick.choice([None, "zero"]),
         )
 
     seen: Counter[tuple[str, bool]] = Counter()
@@ -632,28 +643,101 @@ def test_random_lights_share_exactly_when_no_channel_is_in_both() -> None:
                 min(taken),
                 max(taken),
             )
-            seen["taken", one.packet_size == other.packet_size] += 1
+            seen["taken", one.universe_size == other.universe_size] += 1
         else:
             check_can_share(one, other)
             seen[
                 "side by side" if meet else "apart",
-                one.packet_size == other.packet_size,
+                one.universe_size == other.universe_size,
             ] += 1
     assert len(seen) == 6
     assert min(seen.values()) > 100
 
 
-def test_sacn_counts_in_leds_only_when_it_has_to() -> None:
-    assert ChannelLayout(4).universes == (1,)
-    assert ChannelLayout(4, pre_amble=b"a").channel_positions == range(510, 515)
-    with pytest.raises(ValueError, match="three channels"):
-        ChannelLayout(4, rgb_order="GRB")
-    with pytest.raises(ValueError, match="three channels"):
-        ChannelLayout(4, white_mode="Zero")
-    with pytest.raises(ValueError, match="three channels"):
-        ChannelLayout(4, pixels_per_device=1)
-    with pytest.raises(ValueError, match="universe range"):
-        ChannelLayout(510, universe=63999, white_mode="Zero")
+def test_a_light_ends_within_the_universes_of_its_protocol() -> None:
+    assert ArtNetLayout(170, universe=32767).universes == (32767,)
+    assert E131Layout(170, universe=63999).universes == (63999,)
+    with pytest.raises(ValueError, match="goes on beyond universe 32767"):
+        ArtNetLayout(171, universe=32767)
+    with pytest.raises(ValueError, match="goes on beyond universe 63999"):
+        E131Layout(170, universe=63999, white_mode="zero")
+    with pytest.raises(ValueError, match="universe must be between 1 and 63999"):
+        E131Layout(1, universe=0)
+    with pytest.raises(ValueError, match="start_channel must be between 1 and 512"):
+        ArtNetLayout(1, start_channel=513)
+    # An sACN light can start behind its first universes, which it still sends.
+    assert E131Layout(1, start_channel=513).universes == (1, 2)
+
+
+def add_universe(
+    output: Output, universe: int, size: int = 512
+) -> Part[ArtNetEnginePart] | Part[EnginePart]:
+    return output.sender.add_universe(universe, size)
+
+
+@PROTOCOLS
+def test_a_raw_universe_goes_out_as_it_is(make: Callable[[], Output]) -> None:
+    output = make()
+    light = output.add(200)  # to channel 88 of universe 2
+    moving_head = add_universe(output, 7, 5)
+    light.fill(b"x" * 600)
+    output.sender.send()
+    moving_head.fill(bytes([0, 255, 3, 127, 200]))
+    output.sender.send()
+    sent = [(number, levels.ljust(512, b"\0")) for number, levels in output.levels()]
+    assert sent[2:] == [
+        (1, b"x" * 512),
+        (2, channels((1, b"x" * 88))),
+        (7, channels((1, bytes([0, 255, 3, 127, 200])))),
+    ]
+    moving_head.fill(np.array([-3, 300, 3.9, 127.5, 200]))
+    output.sender.send()
+    assert output.levels()[2][1][:6] == bytes([0, 255, 3, 127, 200, 0])
+    for wrong in (bytes(4), bytes(6), np.zeros(6)):
+        with pytest.raises(ValueError, match="5 channels need 5 values, not"):
+            moving_head.fill(wrong)
+    moving_head.remove()
+    ((universe, dark),) = output.levels()
+    assert universe == 7 and not any(dark)
+
+
+@PROTOCOLS
+def test_a_raw_universe_shares_no_channel(make: Callable[[], Output]) -> None:
+    output = make()
+    light = output.add(200)
+    for universe, last in ((1, 512), (2, 88)):
+        with pytest.raises(ChannelsTaken) as refused:
+            add_universe(output, universe)
+        error = refused.value
+        assert error.layout is light.layout
+        assert (error.universe, error.first, error.last) == (universe, 1, last)
+    raw = add_universe(output, 3, 10)
+    with pytest.raises(ChannelsTaken, match="channels 1 to 10 of universe 3") as taken:
+        output.add(1, channel=10, universe=3)
+    assert taken.value.layout == raw.layout == RawUniverse(3, 10)
+    output.add(1, channel=11, universe=3)
+    add_universe(output, 4, 512)
+    for universe, size in ((5, 0), (5, 513), (64000, 1)):
+        with pytest.raises(ValueError, match="must be between"):
+            add_universe(output, universe, size)
+
+
+@PROTOCOLS
+def test_a_light_with_a_white_of_its_own(make: Callable[[], Output]) -> None:
+    for dtype in ("uint8", "float32", "float64", "int16", "float16"):
+        output = make()
+        light = output.add(2, color_order="GRB", white_mode="given", pre_amble=b"!")
+        levels = np.array([[1, 2, 3, 4], [5, 6, 7, 255]]).astype(dtype)
+        light.fill(levels)
+        output.sender.send()
+        sent = bytes([2, 1, 3, 4, 6, 5, 7, 255])
+        assert output.levels() == [(1, channels((1, b"!" + sent)))]
+        with pytest.raises(ValueError, match="2 LEDs need 8 values, not 6"):
+            light.fill(levels[:, :3])
+        if dtype.startswith("float"):
+            levels[1, 3] = np.nan
+            with pytest.raises(ValueError, match="a level is NaN"):
+                light.fill(levels)
 
 
 @PROTOCOLS
@@ -668,7 +752,7 @@ def test_every_picture_has_whole_frames_when_threads_fill_it(
     ]
     failures: list[BaseException] = []
 
-    def fill(light: ArtNetPart | E131Part, leds: int) -> None:
+    def fill(light: Part[ArtNetEnginePart] | Part[EnginePart], leds: int) -> None:
         try:
             for level in range(1, 201):
                 light.fill(bytes([level]) * leds * 3)
@@ -770,7 +854,7 @@ def test_a_universe_can_come_back_with_another_priority() -> None:
     assert isinstance(source, SharedE131Sender)
     numbers: list[int] = []
     for priority in (100, 150, 100):
-        light = source.add(ChannelLayout(3), priority=priority)
+        light = source.add(E131Layout(1), priority=priority)
         light.fill(b"abc")
         source.send()
         light.remove()
@@ -798,7 +882,11 @@ only_linux_reports_at_once = pytest.mark.skipif(
 
 def lose_the_receiver(
     protocol: str,
-) -> tuple[SharedArtNetSender | SharedE131Sender, list[ArtNetPart | E131Part], int]:
+) -> tuple[
+    SharedArtNetSender | SharedE131Sender,
+    list[Part[ArtNetEnginePart] | Part[EnginePart]],
+    int,
+]:
     """A sender whose two lights are lit, and whose next packet fails."""
     sender: SharedArtNetSender | SharedE131Sender
     with listen() as receiver:
@@ -884,14 +972,14 @@ def test_shared_senders_over_a_socket() -> None:
         port = receiver.getsockname()[1]
         art = SharedArtNetSender(destination="127.0.0.1", port=port, sync=True)
         art_lights = [
-            art.add(ArtNetLayout(pixel_count=1, dmx_start_address=c)) for c in (1, 4)
+            art.add(ArtNetLayout(pixel_count=1, start_channel=c)) for c in (1, 4)
         ]
         source = SharedE131Sender(
             E131Destinations.unicast("127.0.0.1", port),
             source_name="test",
             sync_universe=63999,
         )
-        source_lights = [source.add(ChannelLayout(3, channel_offset=c)) for c in (0, 3)]
+        source_lights = [source.add(E131Layout(1, start_channel=c)) for c in (1, 4)]
         for shared, lights, start in (
             (art, art_lights, 18),
             (source, source_lights, 126),
@@ -908,8 +996,8 @@ def test_shared_senders_over_a_socket() -> None:
 
 
 def test_one_light_alone_is_an_ordinary_sender() -> None:
-    for order, white in product(("RGB", "BGR"), ("None", "Accurate")):
-        layout = ArtNetLayout(pixel_count=400, rgb_order=order, white_mode=white)
+    for order, white in product(ORDERS, WHITE_MODES.values()):
+        layout = ArtNetLayout(pixel_count=400, color_order=order, white_mode=white)
         frame = np.random.default_rng(3).random((400, 3)) * 255
         shared = SharedArtNetSender._test_sender(
             destination="127.0.0.1", mode="capture"
@@ -920,14 +1008,14 @@ def test_one_light_alone_is_an_ordinary_sender() -> None:
             destination="127.0.0.1",
             port=6454,
             universe=0,
-            packet_size=510,
+            universe_size=510,
             even_packet_size=True,
-            dmx_start_address=1,
+            start_channel=1,
             pixel_count=400,
             pixels_per_device=0,
             pre_amble=b"",
             post_amble=b"",
-            rgb_order=order,
+            color_order=order,
             white_mode=white,
             broadcast=False,
             mode="capture",

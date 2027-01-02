@@ -48,13 +48,6 @@ def open_engine(
         ["239.255.0.1:5568"],
         list(discovery),
         3,
-        "RGB",
-        "None",
-        0,
-        0,
-        510,
-        b"",
-        b"",
     )
     return engine, part
 

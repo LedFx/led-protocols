@@ -10,15 +10,15 @@ sender = ArtNetSender(
     destination="192.0.2.10",
     port=6454,
     universe=0,
-    packet_size=510,
+    universe_size=510,
     even_packet_size=True,
-    dmx_start_address=1,
+    start_channel=1,
     pixel_count=100,
     pixels_per_device=0,
     pre_amble=b"",
     post_amble=b"",
-    rgb_order="RGB",
-    white_mode="None",
+    color_order="RGB",
+    white_mode=None,
     broadcast=False,
 )
 sender.send(bytes(300))  # red, green and blue for each of the 100 LEDs
@@ -34,12 +34,12 @@ All arguments are keywords, and only `sync` has a default. `SharedArtNetSender` 
 | `destination` | The receiver: a host name, an IPv4 address or an `IPv4Address`. |
 | `port` | Art-Net uses 6454. |
 | `universe` | The first universe, 0 to 32767: all 15 bits of the port address. |
-| `packet_size` | Channels used in a universe, 1 to 512. 510 are 170 whole RGB LEDs. |
+| `universe_size` | Channels used in a universe, 1 to 512. 510 are 170 whole RGB LEDs. |
 | `even_packet_size` | Whether to add a channel to packets of an odd length. |
-| `dmx_start_address` | The light's first channel in the first universe, 1 to 512. |
+| `start_channel` | The light's first channel in the first universe, 1 to 512. |
 | `pixel_count` | LEDs in a frame. |
 | `pixels_per_device`, `pre_amble`, `post_amble` | [Groups](../colors.md#groups). |
-| `rgb_order`, `white_mode` | [Color order and white](../colors.md). |
+| `color_order`, `white_mode` | [Color order and white](../colors.md). |
 | `broadcast` | Whether `destination` is a broadcast address. |
 | `sync` | Whether an ArtSync follows every frame. Off by default. |
 
@@ -48,12 +48,12 @@ channels in each universe, or 5,592,405 with 512.
 
 ## Packets
 
-Universes are always `packet_size` channels apart. What is sent has at least two channels,
+Universes are always `universe_size` channels apart. What is sent has at least two channels,
 and with `even_packet_size` an even number of them. Added channels are 0 and never belong to
 the next universe. Art-Net asks for an even length. `even_packet_size=False` with an odd
-`packet_size` is there for receivers that want it, and is not strictly Art-Net.
+`universe_size` is there for receivers that want it, and is not strictly Art-Net.
 
-`dmx_start_address` moves the whole light, with what stands before and after its groups.
+`start_channel` moves the whole light, with what stands before and after its groups.
 
 The packets of a universe are numbered from 1 to 255, then from 1 again: 0 would say that a
 packet has no number. Each universe has numbers of its own, because a receiver looks for
@@ -77,8 +77,7 @@ on, until none has come for four seconds.
 White comes out of the levels as you give them, with the precision of their type. Only then
 they become bytes, and what is outside 0 to 255
 [is clamped](../frames.md#what-becomes-of-a-level). So red 300, green 200 and blue 100 with
-`Accurate` are red 200, green 100, blue 0 and white 100. `Accurate` can't subtract booleans and
-raises `TypeError` for them.
+`"accurate"` are red 200, green 100, blue 0 and white 100.
 
 ## Time and closing
 

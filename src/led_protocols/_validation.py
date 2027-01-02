@@ -31,19 +31,6 @@ def _placement(pixels_per_device: int, pre_amble: bytes, post_amble: bytes) -> N
         raise TypeError("ambles must be bytes")
 
 
-def _placed_channels(
-    pixel_count: int,
-    pixels_per_device: int,
-    pre_amble: bytes,
-    post_amble: bytes,
-    white_mode: str,
-) -> int:
-    """All channels of a light. An incomplete last group of LEDs is left out."""
-    group = pixels_per_device if 0 < pixels_per_device <= pixel_count else pixel_count
-    leds = group * (3 if white_mode == "None" else 4)
-    return (pixel_count // group) * (len(pre_amble) + leds + len(post_amble))
-
-
 def _integer(value: int, name: str, low: int, high: int) -> None:
     if type(value) is not int:
         raise TypeError(f"{name} must be an integer")

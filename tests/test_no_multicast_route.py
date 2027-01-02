@@ -12,7 +12,7 @@ from network_namespace import run_in_network_namespace
 
 _IMPORTS = """
 from led_protocols import E131Sender
-from led_protocols.e131 import ChannelLayout
+from led_protocols.e131 import E131Layout
 """
 
 
@@ -42,7 +42,7 @@ receiver.bind(("127.0.0.1", 0))
 receiver.settimeout(2)
 port = receiver.getsockname()[1]
 sender = E131Sender.unicast(
-    ChannelLayout(3, universe_size=1), "127.0.0.1", source_name="test", port=port,
+    E131Layout(1, universe_size=1), "127.0.0.1", source_name="test", port=port,
     sync_universe=63999,
 )
 sizes = []
@@ -64,7 +64,7 @@ print(json.dumps({"sizes": sizes, "cleanup": sender._engine.cleanup_error()}))
 def test_multicast_data_that_cannot_go_out_raises() -> None:
     result = _without_multicast_route(
         """
-sender = E131Sender.multicast(ChannelLayout(3), source_name="test")
+sender = E131Sender.multicast(E131Layout(1), source_name="test")
 try:
     sender.send(bytes(3))
     print(json.dumps({"errno": None}))

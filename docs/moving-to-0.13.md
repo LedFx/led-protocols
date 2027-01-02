@@ -83,3 +83,31 @@ lights.close()
 
 `OSCSender` sends three arguments and the path `/led/{address}` unless you say something else. It now
 sends an equal frame again after 1 second. `keepalive_interval=None` is as before: never.
+
+## Layouts for Art-Net and sACN
+
+```python
+from led_protocols.artnet import ArtNetLayout
+from led_protocols.e131 import E131Layout
+
+# 0.12: ArtNetLayout(pixel_count=100, packet_size=512, dmx_start_address=10, white_mode="Zero")
+art_net = ArtNetLayout(100, universe_size=512, start_channel=10, white_mode="zero")
+# 0.12: ChannelLayout(300, 1, 512, channel_offset=9)
+sacn = E131Layout(100, universe_size=512, start_channel=10)
+assert sacn.channel_positions == range(521, 821)
+```
+
+| 0.12 | 0.13 |
+| --- | --- |
+| `ArtNetLayout(pixel_count=...)` | `ArtNetLayout(pixel_count)`: the count needs no name |
+| `packet_size` | `universe_size` |
+| `dmx_start_address` | `start_channel` |
+| `ChannelLayout(channel_count, universe, universe_size, channel_offset)` | `E131Layout(pixel_count)`: LEDs, no longer channels. The others have names |
+| `channel_offset=9` | `start_channel=10`: it counts from 1 |
+| `rgb_order`, `white_mode` | `color_order`, `white_mode` as in the table for DDP |
+| `ArtNetPart`, `E131Part` | `led_protocols.sharing.Part` |
+| `led_protocols.e131_buffer` | none |
+
+For channels that are not whole LEDs there is
+[`add_universe`](shared_universes.md#channels-that-the-program-sets-itself). Art-Net with
+`"accurate"` now takes booleans too.

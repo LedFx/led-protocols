@@ -64,7 +64,7 @@ fn state<T: DatagramTransport>(pixels: usize, transport: T) -> (State<T>, Frame)
     );
     let placement = Placement::new(pixels * 3, accurate(), 0, 0, 510, &[], &[]).unwrap();
     s.add(0, 510, true, placement).unwrap();
-    let mut frame = Frame::new(pixels, accurate());
+    let mut frame = Frame::new(pixels * 3, accurate()).unwrap();
     frame.input.bytes = vec![31; pixels * 3];
     (s, frame)
 }
@@ -244,7 +244,7 @@ fn benchmark_artnet_stages() {
                     let (before, after) = (&[255, 128], &[64]);
                     let place = Placement::new(pixels * 3, color, 7, 8, 512, before, after);
                     s.add(0, 512, true, place.unwrap()).unwrap();
-                    frame = Frame::new(pixels, color);
+                    frame = Frame::new(pixels * 3, color).unwrap();
                 }
                 let part = usize::from(grouped);
                 frame.input.kind = kind;

@@ -4,12 +4,13 @@ import zlib
 from pathlib import Path
 
 import pytest
-from colors import DTYPES, ORDERS, WHITES, expected, frame_of, sent
+from colors import DTYPES, ORDERS, WHITE_MODES, WHITES, expected, frame_of, sent
 from reference.dmx_node.simulator import ArtNetNode, SacnNode
 
 from led_protocols import ArtNetSender, E131Sender, SharedArtNetSender, SharedE131Sender
+from led_protocols._sender import ColorOrder
 from led_protocols.artnet import ArtNetLayout
-from led_protocols.e131 import ChannelLayout, E131Destinations
+from led_protocols.e131 import E131Destinations, E131Layout
 
 RECORDED = Path(__file__).parent / "reference" / "dmx_node"
 
@@ -55,21 +56,21 @@ def levels_of(node: ArtNetNode | SacnNode) -> bytes:
 
 
 def art_net(
-    pixels: int, order: str = "RGB", white: str = "None", sync: bool = True
+    pixels: int, order: ColorOrder = "RGB", white: str = "None", sync: bool = True
 ) -> ArtNetSender:
     return ArtNetSender._test_sender(
         destination="127.0.0.1",
         port=6454,
         universe=1,
-        packet_size=510 if white == "None" else 512,
+        universe_size=510 if white == "None" else 512,
         even_packet_size=True,
-        dmx_start_address=1,
+        start_channel=1,
         pixel_count=pixels,
         pixels_per_device=0,
         pre_amble=b"",
         post_amble=b"",
-        rgb_order=order,
-        white_mode=white,
+        color_order=order,
+        white_mode=WHITE_MODES[white],
         broadcast=False,
         sync=sync,
         mode="capture",
@@ -78,16 +79,16 @@ def art_net(
 
 def sacn(
     pixels: int,
-    order: str = "RGB",
+    order: ColorOrder = "RGB",
     white: str = "None",
     sync_universe: int | None = 63999,
 ) -> E131Sender:
     return E131Sender._test_sender(
-        ChannelLayout(
-            pixels * 3,
+        E131Layout(
+            pixels,
             universe_size=510 if white == "None" else 512,
-            rgb_order=order,
-            white_mode=white,
+            color_order=order,
+            white_mode=WHITE_MODES[white],
         ),
         E131Destinations.unicast("127.0.0.1"),
         source_name="test",
@@ -252,7 +253,7 @@ def test_lights_that_share_universes_of_art_net() -> None:
         destination="127.0.0.1", sync=True, mode="capture"
     )
     left = sender.add(ArtNetLayout(pixel_count=100, universe=1))
-    right = sender.add(ArtNetLayout(pixel_count=300, universe=1, dmx_start_address=301))
+    right = sender.add(ArtNetLayout(pixel_count=300, universe=1, start_channel=301))
     picture = frame_of(400, "uint8")
     left.fill(picture[:100])
     right.fill(picture[100:])
@@ -272,8 +273,8 @@ def test_lights_that_share_universes_of_e131() -> None:
     sender = SharedE131Sender._test_sender(
         E131Destinations.unicast("127.0.0.1"), source_name="test", mode="capture"
     )
-    left = sender.add(ChannelLayout(300))
-    right = sender.add(ChannelLayout(900, channel_offset=300))
+    left = sender.add(E131Layout(100))
+    right = sender.add(E131Layout(300, start_channel=301))
     picture = frame_of(400, "uint8")
     left.fill(picture[:100])
     right.fill(picture[100:])

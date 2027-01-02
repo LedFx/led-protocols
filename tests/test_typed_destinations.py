@@ -21,7 +21,7 @@ from led_protocols import (
     YeelightSender,
     _native,
 )
-from led_protocols.e131 import ChannelLayout, E131Destinations
+from led_protocols.e131 import E131Destinations, E131Layout
 
 UUID = "12345678-1234-1234-1234-123456789abc"
 
@@ -32,7 +32,7 @@ UDP_SENDERS: dict[str, Constructor] = {
     "ddp": lambda destination: DDPSender(destination, 1),  # type: ignore[arg-type]
     "opc": lambda destination: OPCSender(destination, 1),  # type: ignore[arg-type]
     "e131": lambda destination: E131Sender.unicast(
-        ChannelLayout(3),
+        E131Layout(1),
         destination,  # type: ignore[arg-type]
         source_name="typed",
     ),
@@ -40,15 +40,15 @@ UDP_SENDERS: dict[str, Constructor] = {
         destination=destination,  # type: ignore[arg-type]
         port=6454,
         universe=0,
-        packet_size=510,
+        universe_size=510,
         even_packet_size=True,
-        dmx_start_address=1,
+        start_channel=1,
         pixel_count=1,
         pixels_per_device=0,
         pre_amble=b"",
         post_amble=b"",
-        rgb_order="RGB",
-        white_mode="None",
+        color_order="RGB",
+        white_mode=None,
         broadcast=False,
     ),
     "osc": lambda destination: OSCSender(destination, 1),  # type: ignore[arg-type]
@@ -238,7 +238,7 @@ def test_native_typed_override_must_still_be_loopback() -> None:
 
 def test_e131_unicast_to_a_typed_address() -> None:
     sender = E131Sender._test_sender(
-        ChannelLayout(3),
+        E131Layout(1),
         E131Destinations.unicast(IPv4Address("127.0.0.1")),
         source_name="typed",
         sync_universe=63999,
@@ -259,7 +259,7 @@ def test_e131_typed_override_sends_over_loopback(backend: str) -> None:
         receiver.bind(("127.0.0.1", 0))
         receiver.settimeout(2)
         sender = E131Sender._test_sender(
-            ChannelLayout(3),
+            E131Layout(1),
             E131Destinations.unicast(IPv4Address("192.0.2.1")),
             source_name="typed",
             sync_universe=63999,

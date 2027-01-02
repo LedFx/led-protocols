@@ -1,5 +1,6 @@
 """What senders have in common: their class, and how the stateful ones work."""
 
+import sys
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
@@ -14,6 +15,15 @@ from led_protocols import _native
 from led_protocols._destination import SocketDestination, socket_destination
 from led_protocols._validation import _choice, _integer, _levels
 from led_protocols.frames import Frame
+
+if sys.version_info >= (3, 12):
+    from typing import override
+else:
+
+    def override(method: Callable[..., None]) -> Callable[..., None]:
+        """Python 3.11 has none."""
+        return method
+
 
 Host: TypeAlias = str | IPv4Address
 ColorOrder = Literal["RGB", "RBG", "GRB", "GBR", "BRG", "BGR"]
@@ -158,7 +168,10 @@ class Sender(ABC):
 
 
 def _whole_frame(frame: Frame, leds: int, channels: int, *, rows: bool) -> Frame:
-    """A frame as the engines take it. With rows, an array has one for each LED."""
+    """A frame as the engines take it. With rows, an array has one for each LED.
+
+    With one channel for each, they are no LEDs but the channels of a raw universe.
+    """
     if isinstance(frame, (bytes, bytearray, memoryview)):
         view = memoryview(frame)
         if not view.c_contiguous or view.format != "B":
@@ -169,7 +182,8 @@ def _whole_frame(frame: Frame, leds: int, channels: int, *, rows: bool) -> Frame
     else:
         raise TypeError("frame must be an ndarray or byte buffer")
     if size != leds * channels:
-        raise ValueError(f"{leds} LEDs need {leds * channels} values, not {size}")
+        what = "channels" if channels == 1 else "LEDs"
+        raise ValueError(f"{leds} {what} need {leds * channels} values, not {size}")
     if not isinstance(frame, np.ndarray):
         return frame
     if rows and frame.shape != (leds, channels):

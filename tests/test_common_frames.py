@@ -24,8 +24,9 @@ from led_protocols import (
     _native,
     encoders,
 )
+from led_protocols._sender import WhiteMode
 from led_protocols.dmx_usb_pro import DmxUsbProLayout
-from led_protocols.e131 import ChannelLayout, E131Destinations, E131Sender
+from led_protocols.e131 import E131Destinations, E131Layout, E131Sender
 from led_protocols.frames import Frame
 from led_protocols.udp_realtime import PacketType
 
@@ -91,19 +92,19 @@ class ThroughPython:
         return getattr(self._native, name)
 
 
-def artnet(white_mode: str = "None") -> ArtNetSender:
+def artnet(white_mode: WhiteMode | None = None) -> ArtNetSender:
     return ArtNetSender._test_sender(
         destination="127.0.0.1",
         port=6454,
         universe=0,
-        packet_size=510,
+        universe_size=510,
         even_packet_size=True,
-        dmx_start_address=1,
+        start_channel=1,
         pixel_count=LEDS,
         pixels_per_device=0,
         pre_amble=b"",
         post_amble=b"",
-        rgb_order="RGB",
+        color_order="RGB",
         white_mode=white_mode,
         broadcast=False,
         mode="capture",
@@ -130,14 +131,14 @@ def twinkly(source_pixels: tuple[int, ...], order: tuple[int, ...]) -> TwinklySe
 
 MAKERS: dict[str, Callable[[], Sender]] = {
     "e131": lambda: E131Sender._test_sender(
-        ChannelLayout(CHANNELS),
+        E131Layout(LEDS),
         E131Destinations.unicast("127.0.0.1"),
         source_name="test",
         cid=UUID(int=1),
         mode="capture",
     ),
     "artnet": artnet,
-    "artnet_white": lambda: artnet("Accurate"),
+    "artnet_white": lambda: artnet("accurate"),
     "ddp": lambda: captured(lambda: DDPSender("127.0.0.1", LEDS)),
     "opc": lambda: captured(lambda: OPCSender("127.0.0.1", LEDS)),
     "osc": lambda: captured(lambda: OSCSender("127.0.0.1", LEDS, arguments="all")),

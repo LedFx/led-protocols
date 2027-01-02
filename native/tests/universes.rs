@@ -49,6 +49,19 @@ fn groups_stand_between_their_channels_across_universes() {
 }
 
 #[test]
+fn groups_count_the_levels_that_a_frame_has_for_an_led() {
+    let color = Color::new("RGB", "given").unwrap();
+    // Three LEDs in groups of two: the last one has no group.
+    let place = Placement::new(12, color, 2, 0, 5, &[91], &[93]).unwrap();
+    let mut all = Universes::new(HEADER);
+    let part = add(&mut all, 7, 5, place).unwrap();
+    assert!(all.fill(part, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]));
+    let expected = [91, 1, 2, 3, 4, 5, 6, 7, 8, 93];
+    assert_eq!(send(&mut all).concat(), expected);
+    assert!(Placement::new(9, color, 1, 0, 512, &[], &[]).is_err());
+}
+
+#[test]
 fn impossible_layouts_are_refused() {
     let place =
         |count, color, each, size| Placement::new(count, color, each, 0, size, &[], &[]).is_err();

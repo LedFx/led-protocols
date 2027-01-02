@@ -6,9 +6,11 @@ from ipaddress import IPv4Address
 import numpy as np
 import pytest
 from busy_engine import SECONDS, assert_waits_without_the_gil
+from colors import ORDERS, WHITE_MODES, WHITES
 from numpy.typing import NDArray
 
 from led_protocols import ArtNetSender
+from led_protocols._sender import ColorOrder
 
 
 def sender(
@@ -16,13 +18,13 @@ def sender(
     *,
     port: int = 6454,
     universe: int = 254,
-    packet_size: int = 510,
+    universe_size: int = 510,
     even_packet_size: bool = True,
-    dmx_start_address: int = 1,
+    start_channel: int = 1,
     pixels_per_device: int = 0,
     pre_amble: bytes = b"",
     post_amble: bytes = b"",
-    rgb_order: str = "RGB",
+    color_order: ColorOrder = "RGB",
     white_mode: str = "None",
     broadcast: bool = False,
     sync: bool = False,
@@ -33,15 +35,15 @@ def sender(
         destination=destination,
         port=port,
         universe=universe,
-        packet_size=packet_size,
+        universe_size=universe_size,
         even_packet_size=even_packet_size,
-        dmx_start_address=dmx_start_address,
+        start_channel=start_channel,
         pixel_count=pixels,
         pixels_per_device=pixels_per_device,
         pre_amble=pre_amble,
         post_amble=post_amble,
-        rgb_order=rgb_order,
-        white_mode=white_mode,
+        color_order=color_order,
+        white_mode=WHITE_MODES[white_mode],
         broadcast=broadcast,
         sync=sync,
         mode=mode,
@@ -72,7 +74,7 @@ def reference(frame: NDArray[np.number], order: str, white: str) -> bytes:
     return bytes(result)
 
 
-@pytest.mark.parametrize("order", ["RGB", "RBG", "GRB", "GBR", "BRG", "BGR"])
+@pytest.mark.parametrize("order", ORDERS)
 @pytest.mark.parametrize("white", ["None", "Zero", "Brighter", "Accurate"])
 @pytest.mark.parametrize(
     "dtype",
@@ -88,12 +90,14 @@ def reference(frame: NDArray[np.number], order: str, white: str) -> bytes:
         np.longdouble,
     ],
 )
-def test_original_numeric_rgbw(order: str, white: str, dtype: type[np.number]) -> None:
+def test_original_numeric_rgbw(
+    order: ColorOrder, white: str, dtype: type[np.number]
+) -> None:
     frame = np.array([[1, 9, 4], [127, 2, 17], [5, 3, 99]], dtype=dtype)
     if frame.dtype.kind == "f":
         frame += np.array(0.75, dtype=dtype)
         frame[0, 1] += np.array(0.5, dtype=dtype)
-    s = sender(rgb_order=order, white_mode=white)
+    s = sender(color_order=order, white_mode=white)
     s.send(frame)
     payload = decode(s._engine.captures()[0][0])[2]
     expected = reference(frame, order, white)
@@ -104,7 +108,7 @@ def test_original_numeric_rgbw(order: str, white: str, dtype: type[np.number]) -
 @pytest.mark.parametrize("even", [False, True])
 def test_logical_stride_separate_from_wire_padding(size: int, even: bool) -> None:
     frame = np.arange(9, dtype=np.uint8).reshape(3, 3)
-    s = sender(packet_size=size, even_packet_size=even)
+    s = sender(universe_size=size, even_packet_size=even)
     s.send(frame)
     packets = [decode(p) for p, _ in s._engine.captures()]
     wire = max(2, size + (size % 2 if even else 0))
@@ -118,8 +122,8 @@ def test_groups_offset_ambles_drop_incomplete_tail() -> None:
     frame = np.arange(15, dtype=np.uint8).reshape(5, 3)
     s = sender(
         5,
-        packet_size=5,
-        dmx_start_address=4,
+        universe_size=5,
+        start_channel=4,
         pixels_per_device=2,
         pre_amble=b"\xff\xfe",
         post_amble=b"\xfd",
@@ -173,7 +177,7 @@ def test_sync_changes_no_other_packet(sync: bool) -> None:
 
 
 def test_every_configured_universe_gets_a_blackout() -> None:
-    s = sender(86, packet_size=1)
+    s = sender(86, universe_size=1)
     s.send(np.ones((86, 3), dtype=np.uint8))
     s.close()
     receipts = [decode(p) for p, _ in s._engine.captures()]
@@ -211,8 +215,9 @@ def test_reentrant_exporter_cleanup(failure: str) -> None:
 import sys
 from array import array
 from led_protocols import ArtNetSender
+from led_protocols._sender import ColorOrder
 failure=sys.argv[1]
-sender=ArtNetSender._test_sender(destination="127.0.0.1",port=6454,universe=0,packet_size=510,even_packet_size=True,dmx_start_address=1,pixel_count=1,pixels_per_device=0,pre_amble=b"",post_amble=b"",rgb_order="RGB",white_mode="None",broadcast=False,mode="capture")
+sender=ArtNetSender._test_sender(destination="127.0.0.1",port=6454,universe=0,universe_size=510,even_packet_size=True,start_channel=1,pixel_count=1,pixels_per_device=0,pre_amble=b"",post_amble=b"",color_order="RGB",white_mode=None,broadcast=False,mode="capture")
 events=[]
 if failure=='closed':sender.close()
 class Exporter:
@@ -223,7 +228,7 @@ class Exporter:
     def __release_buffer__(self, view):
         sender._engine.counters()
         events.append('release')
-try:sender._part.send(Exporter(), 2 if failure=='numeric' else 0)
+try:sender._part.send(Exporter())
 except (ValueError,RuntimeError,BufferError):pass
 else:raise AssertionError('invalid accepted')
 assert events==['export','release'],events
@@ -259,12 +264,10 @@ def test_nan_in_a_dropped_group_is_refused() -> None:
 
 
 def test_bool_modes_and_integer_overflow() -> None:
-    for white in ["None", "Zero", "Brighter"]:
+    for white in WHITES:
         s = sender(1, white_mode=white)
         s.send(np.array([[True, False, True]]))
         assert decode(s._engine.captures()[0][0])[2][:3] == b"\x01\0\x01"
-    with pytest.raises(TypeError, match="boolean"):
-        sender(1, white_mode="Accurate").send(np.ones((1, 3), dtype=bool))
     for dtype in [np.int8, np.int16, np.int32, np.int64, np.uint64]:
         info = np.iinfo(dtype)
         frame = np.array([[info.min, info.max, 0]], dtype=dtype)
@@ -308,7 +311,7 @@ def test_owned_loopback_broadcast_option_and_no_traffic_after_close(
 def test_fractional_rounding_endian_stride_and_snapshot(dtype: str) -> None:
     frame = np.array([[1.875, 2.125, 3.75], [127.9375, 255.9375, -0.0625]], dtype=dtype)
     expected = reference(frame, "BGR", "Accurate")
-    s = sender(2, rgb_order="BGR", white_mode="Accurate")
+    s = sender(2, color_order="BGR", white_mode="Accurate")
     noncontiguous = np.zeros((2, 6), dtype=dtype)
     noncontiguous[:, ::2] = frame
     s.send(noncontiguous[:, ::2])
@@ -326,11 +329,11 @@ def test_default_or_oversized_group_uses_all_pixels(group: int) -> None:
     )
 
 
-def test_direct_engine_checks_buffer_kind_and_size() -> None:
+def test_direct_engine_checks_type_and_size() -> None:
     s = sender(1)
-    for frame, kind in [(bytes(2), 0), (bytes(3), 2), (bytes(3), 4), (bytes(2), 3)]:
+    for frame in (bytes(2), bytes(4), np.zeros(2, "f4"), np.zeros(3, "i2")):
         with pytest.raises((ValueError, BufferError)):
-            s._part.send(frame, kind)
+            s._part.send(frame)
     assert not s._engine.captures()
 
 
@@ -340,7 +343,7 @@ def test_concurrent_send_close_orders_blackout_after_any_accepted_frame() -> Non
 
     from led_protocols import _native
 
-    s = sender(3, packet_size=2, pre_amble=b"x", post_amble=b"y")
+    s = sender(3, universe_size=2, pre_amble=b"x", post_amble=b"y")
     gate = _native._TestLockGate()
     attempted_send, attempted_close = threading.Event(), threading.Event()
 
@@ -389,7 +392,7 @@ def test_small_layouts_have_drained_exact_loopback_receipts(
         s = sender(
             3,
             port=receiver.getsockname()[1],
-            packet_size=size,
+            universe_size=size,
             even_packet_size=even,
             mode="socket",
         )
@@ -412,7 +415,7 @@ def test_small_layouts_have_drained_exact_loopback_receipts(
 def test_every_invalid_lane_including_vector_tail_rejects_atomically(
     dtype: str,
 ) -> None:
-    s = sender(19, white_mode="Accurate", rgb_order="GBR")
+    s = sender(19, white_mode="Accurate", color_order="GBR")
     data = np.ones((19, 3), dtype=dtype)
     s.send(data)
     committed = s._engine.committed_copy()

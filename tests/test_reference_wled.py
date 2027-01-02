@@ -45,7 +45,7 @@ from reference.wled.simulator import (
 
 from led_protocols import ArtNetSender, DDPSender, E131Sender, UDPRealtimeSender
 from led_protocols._sender import ColorOrder
-from led_protocols.e131 import ChannelLayout, E131Destinations
+from led_protocols.e131 import E131Destinations, E131Layout
 from led_protocols.encoders import encode_adalight
 from led_protocols.udp_realtime import PacketType
 
@@ -98,7 +98,7 @@ def realtime(
 
 
 def sacn(
-    layout: ChannelLayout, priority: int = 100, sync_universe: int | None = None
+    layout: E131Layout, priority: int = 100, sync_universe: int | None = None
 ) -> E131Sender:
     return E131Sender._test_sender(
         layout,
@@ -112,7 +112,7 @@ def sacn(
 
 def art_net(
     pixels: int,
-    order: str = "RGB",
+    order: ColorOrder = "RGB",
     white: str = "None",
     size: int = 510,
     start: int = 1,
@@ -123,15 +123,15 @@ def art_net(
         destination="127.0.0.1",
         port=ART_NET_PORT,
         universe=1,
-        packet_size=size,
+        universe_size=size,
         even_packet_size=True,
-        dmx_start_address=start,
+        start_channel=start,
         pixel_count=pixels,
         pixels_per_device=0,
         pre_amble=before,
         post_amble=b"",
-        rgb_order=order,
-        white_mode=white,
+        color_order=order,
+        white_mode=WHITE_MODES[white],
         broadcast=False,
         sync=sync,
         mode="capture",
@@ -390,7 +390,7 @@ def test_e131_lights_every_led(pixels: int, dtype: str) -> None:
     frame = frame_of(pixels, dtype)
     for order in ORDERS:
         light = Wled(pixels, port=SACN_PORT, skip_out_of_sequence=True)
-        sender = sacn(ChannelLayout(pixels * 3, rgb_order=order))
+        sender = sacn(E131Layout(pixels, color_order=order))
         sender.send(frame)
         assert show(light, sent(sender)) == shown(frame, order)
         assert light.mode == MODE_E131
@@ -399,7 +399,7 @@ def test_e131_lights_every_led(pixels: int, dtype: str) -> None:
 
 def test_wled_has_no_use_for_the_sync_packet_of_e131() -> None:
     light = Wled(340, port=SACN_PORT)
-    sender = sacn(ChannelLayout(1020), sync_universe=63999)
+    sender = sacn(E131Layout(340), sync_universe=63999)
     frame = frame_of(340, "uint8")
     sender.send(frame)
     assert show(light, sent(sender)) == shown(frame)
@@ -413,8 +413,11 @@ def test_e131_lights_the_white_leds(pixels: int, dtype: str) -> None:
     for order, white in product(ORDERS, WHITES[1:]):
         light = Wled(pixels, port=SACN_PORT, dmx_mode=MULTIPLE_RGBW)
         sender = sacn(
-            ChannelLayout(
-                pixels * 3, universe_size=512, rgb_order=order, white_mode=white
+            E131Layout(
+                pixels,
+                universe_size=512,
+                color_order=order,
+                white_mode=WHITE_MODES[white],
             )
         )
         sender.send(frame)
@@ -425,14 +428,14 @@ def test_e131_lights_the_white_leds(pixels: int, dtype: str) -> None:
 @pytest.mark.parametrize("universe", [1, 7, 60000])
 def test_e131_starts_where_the_light_does(universe: int, address: int) -> None:
     light = Wled(400, port=SACN_PORT, universe=universe, dmx_address=address)
-    sender = sacn(ChannelLayout(1200, universe=universe, channel_offset=address - 1))
+    sender = sacn(E131Layout(400, universe=universe, start_channel=address))
     sender.send(frame_of(400, "uint8"))
     assert show(light, sent(sender)) == shown(frame_of(400, "uint8"))
 
 
 def test_no_frame_of_e131_is_out_of_sequence() -> None:
     light = Wled(200, port=SACN_PORT, skip_out_of_sequence=True, priority=100)
-    sender = sacn(ChannelLayout(600))
+    sender = sacn(E131Layout(200))
     for number in range(300):
         frame = frame_of(200, "uint8", number)
         before = len(sent(sender))
@@ -443,7 +446,7 @@ def test_no_frame_of_e131_is_out_of_sequence() -> None:
 
 def test_a_closed_e131_sender_leaves_the_light_dark() -> None:
     light = Wled(200, port=SACN_PORT)
-    sender = sacn(ChannelLayout(600))
+    sender = sacn(E131Layout(200))
     sender.send(frame_of(200, "uint8"))
     sender.close()
     assert show(light, sent(sender)) == [DARK] * 200
@@ -451,7 +454,7 @@ def test_a_closed_e131_sender_leaves_the_light_dark() -> None:
 
 def test_wled_takes_the_highest_priority_of_e131() -> None:
     light = Wled(5, port=SACN_PORT, priority=50)
-    high, low, least = (sacn(ChannelLayout(15), priority=p) for p in (120, 110, 49))
+    high, low, least = (sacn(E131Layout(5), priority=p) for p in (120, 110, 49))
     for number, sender in enumerate((high, low, least)):
         sender.send(frame_of(5, "uint8", number))
     assert show(light, sent(high) + sent(low)) == shown(frame_of(5, "uint8"))
@@ -463,7 +466,7 @@ def test_wled_takes_the_highest_priority_of_e131() -> None:
 
 def test_wled_has_twelve_universes_of_e131() -> None:
     light = Wled(2100, port=SACN_PORT)
-    sender = sacn(ChannelLayout(6300))
+    sender = sacn(E131Layout(2100))
     sender.send(frame_of(2100, "uint8"))
     picture = show(light, sent(sender))
     assert picture == shown(frame_of(2040, "uint8")) + [DARK] * 60
@@ -471,7 +474,7 @@ def test_wled_has_twelve_universes_of_e131() -> None:
 
 def test_wled_refuses_e131_without_levels() -> None:
     light = Wled(5, port=SACN_PORT)
-    sender = sacn(ChannelLayout(15))
+    sender = sacn(E131Layout(5))
     sender.send(frame_of(5, "uint8"))
     packet = sent(sender)[0]
     for at, value in ((21, 8), (43, 1), (117, 3), (125, 0xDD), (112, 0x80), (4, 0)):
@@ -557,7 +560,9 @@ def packets_of_all_senders(pixels: int, number: int) -> list[tuple[int, bytes]]:
     for white in ("None", "Accurate"):
         by_ddp = ddp(pixels, white=white)
         by_art_net = art_net(pixels, white=white, size=512, sync=True)
-        by_sacn = sacn(ChannelLayout(pixels * 3, white_mode=white), 90 + number % 20)
+        by_sacn = sacn(
+            E131Layout(pixels, white_mode=WHITE_MODES[white]), 90 + number % 20
+        )
         for _ in range(number % 16 + 1):
             by_ddp.send(frame)
         by_art_net.send(frame)

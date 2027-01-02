@@ -1,7 +1,7 @@
 //! Art-Net: ArtDmx packets of universes that several parts can share, and ArtSync.
 //! Wire padding never changes the logical stride.
 use crate::{
-    color::{self, Color},
+    color::{self, Color, White},
     convert::Level,
     destination::SocketDestination,
     input::Input,
@@ -42,24 +42,33 @@ fn template(universe: u16, size: usize, even: bool) -> Vec<u8> {
 struct Frame {
     color: Color,
     input: Original,
+    /// The levels as bytes, for a light that gets a white of its own.
+    given: Vec<u8>,
     bytes: Vec<u8>,
     floats: Vec<f32>,
     doubles: Vec<f64>,
 }
 impl Frame {
-    fn new(pixels: usize, color: Color) -> Self {
-        let count = pixels * color.channels();
-        Self {
+    /// For frames of `count` levels.
+    fn new(count: usize, color: Color) -> Result<Self, &'static str> {
+        let sent = color.sent_count(count)?;
+        let given = if color.white == White::Given {
+            count
+        } else {
+            0
+        };
+        Ok(Self {
             color,
             input: Original::default(),
-            bytes: vec![0; count],
-            floats: vec![0.0; count],
-            doubles: vec![0.0; count],
-        }
+            given: vec![0; given],
+            bytes: vec![0; sent],
+            floats: vec![0.0; sent],
+            doubles: vec![0.0; sent],
+        })
     }
     /// The bytes to send. `ready` says that the input is in color order, with white.
     fn convert(&mut self, ready: bool) -> Result<&[u8], &'static str> {
-        let as_it_is = self.color == Color::RGB;
+        let as_it_is = self.color.keeps_frame();
         if ready || (self.input.kind == 0 && as_it_is) {
             return Ok(&self.input.bytes);
         }
@@ -78,15 +87,16 @@ impl Frame {
         match self.input.kind {
             _ if as_it_is => self.input.encode(&mut self.bytes)?,
             0 => self.color.apply(&self.input.bytes, &mut self.bytes),
+            _ if white == White::Given => {
+                self.input.encode(&mut self.given)?;
+                self.color.apply(&self.given, &mut self.bytes);
+            }
             1 => floating!(floats, color::f32),
             _ => floating!(doubles, color::f64),
         }
         Ok(&self.bytes)
     }
 }
-/// The kind of a frame that Python has put into color order, with white, as bytes.
-const READY: u8 = 3;
-
 /// Asks the receiver to show the universes it has got since the last one, all at once:
 /// OpSync, protocol version 14, and two bytes without a meaning.
 const ART_SYNC: &[u8; 14] = b"Art-Net\0\x00\x52\x00\x0e\x00\x00";
@@ -268,35 +278,38 @@ pub struct ArtNetEnginePart {
     engine: Arc<Mutex<State<Transport>>>,
     part: usize,
     frame: Mutex<Frame>,
-    /// Channels in a frame of red, green and blue, and in one to send.
+    /// Levels in a frame, and for each LED, unless it is a raw universe.
     count: usize,
+    each: Option<usize>,
+    /// Bytes in a frame to send.
     sent_count: usize,
 }
 #[pymethods]
 impl ArtNetEnginePart {
-    /// Put a frame into the next picture. Sends nothing.
-    fn fill(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<()> {
-        self.put(py, Input::new(frame)?, kind, |_| Ok(()))
+    /// Put a frame into the next picture. Sends nothing. One with the bytes to send, in
+    /// color order and with white, goes in as it is.
+    fn fill(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.put(py, Input::new(frame)?, |_| Ok(()))
     }
     /// Put a frame into the next picture and send that, with no other call in between.
-    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>, kind: u8) -> PyResult<()> {
-        self.put(py, Input::new(frame)?, kind, |state| {
+    fn send(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.put(py, Input::new(frame)?, |state| {
             state.send().map_err(os_error)
         })
     }
     /// Like fill and send, for a frame as `Input::common` takes it. False for another:
     /// nothing was done.
     fn fill_common(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<bool> {
-        let Some((input, kind)) = Input::common(frame, self.count, Some(3)) else {
+        let Some((input, _)) = Input::common(frame, self.count, self.each) else {
             return Ok(false);
         };
-        self.put(py, input, kind, |_| Ok(())).and(Ok(true))
+        self.put(py, input, |_| Ok(())).and(Ok(true))
     }
     fn send_common(&self, py: Python<'_>, frame: &Bound<'_, PyAny>) -> PyResult<bool> {
-        let Some((input, kind)) = Input::common(frame, self.count, Some(3)) else {
+        let Some((input, _)) = Input::common(frame, self.count, self.each) else {
             return Ok(false);
         };
-        self.put(py, input, kind, |state| state.send().map_err(os_error))
+        self.put(py, input, |state| state.send().map_err(os_error))
             .and(Ok(true))
     }
     /// Take the part out: its channels go dark at once. Gives the error if that failed.
@@ -311,17 +324,16 @@ impl ArtNetEnginePart {
         &self,
         py: Python<'_>,
         input: Input,
-        kind: u8,
         then: impl FnOnce(&mut State<Transport>) -> PyResult<()> + Send,
     ) -> PyResult<()> {
-        let ready = kind == READY;
+        let kind = input
+            .kind()
+            .ok_or_else(|| PyValueError::new_err("unsupported channel dtype"))?;
+        // With white, a frame of red, green and blue is shorter than that.
+        let ready = kind == 0 && self.count < self.sent_count && input.len() == self.sent_count;
         let result = {
             let mut frame = lock(py, &self.frame)?;
-            let (kind, count) = if ready {
-                (0, self.sent_count)
-            } else {
-                (kind, self.count)
-            };
+            let count = if ready { self.sent_count } else { self.count };
             frame.input.snapshot(py, &input, kind, count)?;
             pace::part_work(
                 py,
@@ -370,38 +382,43 @@ impl ArtNetEngine {
             inner: Arc::new(Mutex::new(State::new(output, sync))),
         })
     }
-    /// Add a part. The caller has checked that no other part has its channels.
+    /// Add a part with frames of `count` levels, a row of an array for each LED if
+    /// `by_led`. The caller has checked that no other part has its channels.
+    #[pyo3(signature=(count,by_led,universe,universe_size,even_packet_size=true,start_channel=1,pixels_per_device=0,pre_amble=vec![],post_amble=vec![],color_order="RGB",white_mode=None))]
     #[allow(clippy::too_many_arguments)]
     fn add(
         &self,
         py: Python<'_>,
-        pixels: usize,
+        count: usize,
+        by_led: bool,
         universe: usize,
-        packet_size: usize,
+        universe_size: usize,
         even_packet_size: bool,
-        dmx_start_address: usize,
+        start_channel: usize,
         pixels_per_device: usize,
         pre_amble: Vec<u8>,
         post_amble: Vec<u8>,
-        rgb_order: &str,
-        white_mode: &str,
+        color_order: &str,
+        white_mode: Option<&str>,
     ) -> PyResult<ArtNetEnginePart> {
-        if pixels == 0
-            || pixels > 32768 * 512
+        if count == 0
+            || count > 32768 * 512 * 4
             || universe >= 32768
-            || !(1..=512).contains(&dmx_start_address)
+            || !(1..=512).contains(&start_channel)
         {
             return Err(PyValueError::new_err(
                 "invalid Art-Net layout or exceeds universe 32767",
             ));
         }
-        let color = Color::new(rgb_order, white_mode).map_err(PyValueError::new_err)?;
+        let color =
+            Color::new(color_order, white_mode.unwrap_or("None")).map_err(PyValueError::new_err)?;
+        let frame = Frame::new(count, color).map_err(PyValueError::new_err)?;
         let placement = Placement::new(
-            pixels * 3,
+            count,
             color,
             pixels_per_device,
-            dmx_start_address - 1,
-            packet_size,
+            start_channel - 1,
+            universe_size,
             &pre_amble,
             &post_amble,
         )
@@ -409,14 +426,15 @@ impl ArtNetEngine {
         let mut state = lock(py, &self.inner)?;
         state.output.check_open()?;
         let part = state
-            .add(universe, packet_size, even_packet_size, placement)
+            .add(universe, universe_size, even_packet_size, placement)
             .map_err(PyValueError::new_err)?;
         Ok(ArtNetEnginePart {
             engine: Arc::clone(&self.inner),
             part,
-            count: pixels * 3,
-            sent_count: pixels * color.channels(),
-            frame: Mutex::new(Frame::new(pixels, color)),
+            count,
+            each: by_led.then(|| color.given_channels()),
+            sent_count: frame.bytes.len(),
+            frame: Mutex::new(frame),
         })
     }
     /// Send one picture of all parts.

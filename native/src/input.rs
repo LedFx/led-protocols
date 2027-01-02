@@ -50,6 +50,11 @@ impl Input {
         (shaped && input.0.item_count() == channels).then_some((input, kind))
     }
 
+    /// How many levels it has.
+    pub fn len(&self) -> usize {
+        self.0.item_count()
+    }
+
     /// 0 for bytes, 1 for float32, 2 for float64, each aligned and in the computer's order.
     pub fn kind(&self) -> Option<u8> {
         // By the size first: a refusal makes an error with a message.

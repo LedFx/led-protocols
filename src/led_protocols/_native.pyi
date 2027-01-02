@@ -59,13 +59,13 @@ class Engine:
         destinations: Sequence[SocketDestination],
         discovery: Sequence[bytes],
         count: int,
-        rgb_order: str,
-        white_mode: str,
-        pixels_per_device: int,
-        channel_offset: int,
-        universe_size: int,
-        pre_amble: bytes,
-        post_amble: bytes,
+        universe_size: int = 512,
+        start_channel: int = 1,
+        pixels_per_device: int = 0,
+        pre_amble: bytes = b"",
+        post_amble: bytes = b"",
+        color_order: str = "RGB",
+        white_mode: str | None = None,
     ) -> EnginePart: ...
     def _test_broadcast(self) -> bool: ...
     def _test_hold_lock(self, gate: _TestLockGate) -> None: ...
@@ -174,9 +174,12 @@ class StatefulEngine:
     def transport_info(self) -> tuple[str, int, int, int]: ...
 
 class ArtNetEnginePart:
-    def fill(self, frame: object, kind: int) -> None:
-        """Put a frame into the next picture. Sends nothing."""
-    def send(self, frame: object, kind: int) -> None:
+    def fill(self, frame: object) -> None:
+        """Put a frame into the next picture. Sends nothing.
+
+        One with the bytes to send, in color order and with white, goes in as it is.
+        """
+    def send(self, frame: object) -> None:
         """Fill, and send the picture with no other call in between.
 
         Raises ConnectionRefusedError when the receiver's port is closed, and
@@ -201,16 +204,17 @@ class ArtNetEngine:
     ) -> None: ...
     def add(
         self,
-        pixels: int,
+        count: int,
+        by_led: bool,
         universe: int,
-        packet_size: int,
-        even_packet_size: bool,
-        dmx_start_address: int,
-        pixels_per_device: int,
-        pre_amble: bytes,
-        post_amble: bytes,
-        rgb_order: str,
-        white_mode: str,
+        universe_size: int,
+        even_packet_size: bool = True,
+        start_channel: int = 1,
+        pixels_per_device: int = 0,
+        pre_amble: bytes = b"",
+        post_amble: bytes = b"",
+        color_order: str = "RGB",
+        white_mode: str | None = None,
     ) -> ArtNetEnginePart: ...
     def send(self) -> None:
         """Send one picture of all parts.
@@ -398,14 +402,14 @@ class DmxUsbProEngine:
     def __init__(self, dark: Sequence[bytes]) -> None: ...
     def add(
         self,
-        pixels: int,
+        count: int,
         port: int,
-        dmx_start_address: int,
+        start_channel: int,
         pixels_per_device: int,
         pre_amble: bytes,
         post_amble: bytes,
-        rgb_order: str,
-        white_mode: str,
+        color_order: str,
+        white_mode: str | None,
     ) -> DmxUsbProEnginePart: ...
     def encode(self) -> bytes: ...
     def blackout(self) -> bytes: ...

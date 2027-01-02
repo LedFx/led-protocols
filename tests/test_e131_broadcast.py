@@ -4,14 +4,14 @@ import pytest
 from network_namespace import run_in_network_namespace
 
 from led_protocols import E131Sender
-from led_protocols.e131 import ChannelLayout, E131Destinations
+from led_protocols.e131 import E131Destinations, E131Layout
 
 
 def test_every_receiver_on_the_network_gets_the_frame_and_its_sync() -> None:
     result = run_in_network_namespace(
         """
 from led_protocols import E131Sender
-from led_protocols.e131 import ChannelLayout
+from led_protocols.e131 import E131Layout
 
 receivers = []
 for _ in range(2):
@@ -21,7 +21,7 @@ for _ in range(2):
     receiver.settimeout(2)
     receivers.append(receiver)
 sender = E131Sender.broadcast(
-    ChannelLayout(3, universe_size=1), "127.255.255.255", source_name="test",
+    E131Layout(1, universe_size=1), "127.255.255.255", source_name="test",
     sync_universe=63999,
 )
 sender.send(bytes([1, 2, 3]))
@@ -38,7 +38,7 @@ print(json.dumps({"sizes": sizes, "cleanup": sender._engine.cleanup_error()}))
 
 
 def test_only_a_broadcast_sender_may_broadcast() -> None:
-    layout = ChannelLayout(3)
+    layout = E131Layout(1)
     broadcast = E131Sender.broadcast(layout, "127.255.255.255", source_name="test")
     unicast = E131Sender.unicast(layout, "127.0.0.1", source_name="test")
     multicast = E131Sender.multicast(layout, source_name="test")
@@ -49,14 +49,14 @@ def test_only_a_broadcast_sender_may_broadcast() -> None:
 
 def test_data_and_sync_go_to_the_address_and_discovery_to_its_group() -> None:
     sender = E131Sender._test_sender(
-        ChannelLayout(2, universe_size=1),
+        E131Layout(1, universe_size=2),
         E131Destinations.broadcast("192.0.2.255", 6000),
         source_name="test",
         sync_universe=63999,
         mode="capture",
         clock=lambda: 0.0,
     )
-    sender.send(bytes(2))
+    sender.send(bytes(3))
     sender.service()
     assert [destination for _, destination in sender._engine.captures()] == [
         "192.0.2.255:6000",

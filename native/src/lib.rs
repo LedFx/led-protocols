@@ -272,6 +272,7 @@ impl Engine {
     }
     /// Add a part: a packet template and a destination for each of its universes from
     /// `universe` on, and the discovery packets that name them with all others.
+    #[pyo3(signature=(universe,templates,destinations,discovery,count,universe_size=512,start_channel=1,pixels_per_device=0,pre_amble=vec![],post_amble=vec![],color_order="RGB",white_mode=None))]
     // Mirrors setup-only binding arguments; grouping would obscure the public ABI.
     #[allow(clippy::too_many_arguments)]
     fn add(
@@ -282,20 +283,24 @@ impl Engine {
         destinations: Vec<SocketDestination>,
         discovery: Vec<Vec<u8>>,
         count: usize,
-        rgb_order: &str,
-        white_mode: &str,
-        pixels_per_device: usize,
-        channel_offset: usize,
         universe_size: usize,
+        start_channel: usize,
+        pixels_per_device: usize,
         pre_amble: Vec<u8>,
         post_amble: Vec<u8>,
+        color_order: &str,
+        white_mode: Option<&str>,
     ) -> PyResult<EnginePart> {
-        let color = Color::new(rgb_order, white_mode).map_err(PyValueError::new_err)?;
+        let color =
+            Color::new(color_order, white_mode.unwrap_or("None")).map_err(PyValueError::new_err)?;
+        let first_channel = start_channel
+            .checked_sub(1)
+            .ok_or_else(|| PyValueError::new_err("channels count from 1"))?;
         let placement = Placement::new(
             count,
             color,
             pixels_per_device,
-            channel_offset,
+            first_channel,
             universe_size,
             &pre_amble,
             &post_amble,

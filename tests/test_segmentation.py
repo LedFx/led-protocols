@@ -27,7 +27,7 @@ from led_protocols import (
     UDPRealtimeSender,
 )
 from led_protocols._sender import Wire
-from led_protocols.e131 import ChannelLayout, E131Destinations
+from led_protocols.e131 import E131Destinations, E131Layout
 
 Sender = (
     ArtNetSender
@@ -52,7 +52,7 @@ class Way(NamedTuple):
 
 def e131(leds: int, way: Way, sync_universe: int | None = None) -> E131Sender:
     return E131Sender._test_sender(
-        ChannelLayout(leds * 3),
+        E131Layout(leds),
         E131Destinations.unicast(way.host, way.port),
         source_name="test",
         cid=UUID(int=1),
@@ -71,15 +71,15 @@ def art_net(leds: int, way: Way) -> ArtNetSender:
         destination=way.host,
         port=way.port,
         universe=0,
-        packet_size=510,
+        universe_size=510,
         even_packet_size=True,
-        dmx_start_address=1,
+        start_channel=1,
         pixel_count=leds,
         pixels_per_device=0,
         pre_amble=b"",
         post_amble=b"",
-        rgb_order="RGB",
-        white_mode="None",
+        color_order="RGB",
+        white_mode=None,
         broadcast=False,
         sync=True,
         mode=way.mode,
@@ -334,12 +334,12 @@ def test_a_plain_reader_on_this_computer_keeps_up_with_a_large_frame() -> None:
     result = run_in_network_namespace(
         """
 import collections, time
-from led_protocols.e131 import ChannelLayout, E131Sender
+from led_protocols.e131 import E131Layout, E131Sender
 
 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as program:
     program.bind(("127.0.0.1", 0))
     program.settimeout(1)
-    layout = ChannelLayout(150_000)
+    layout = E131Layout(50000)
     port = program.getsockname()[1]
     reader = os.fork()
     if reader == 0:

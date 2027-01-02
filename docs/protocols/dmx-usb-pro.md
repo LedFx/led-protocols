@@ -18,9 +18,9 @@ bar = encoder.add(DmxUsbProLayout(pixel_count=8))
 par = encoder.add(
     DmxUsbProLayout(
         pixel_count=1,
-        dmx_start_address=30,
+        start_channel=30,
         pre_amble=b"\xff",
-        white_mode="Accurate",
+        white_mode="accurate",
     )
 )
 bar.fill(bytes([255, 0, 0] * 8))
@@ -53,9 +53,9 @@ the right times. This protocol does nothing there.
 | --- | --- | --- |
 | `pixel_count` | | LEDs in a frame. |
 | `port` | 1 | Which universe of the box, 1 or 2. 2 needs `DmxUsbProEncoder(ports=2)`. |
-| `dmx_start_address` | 1 | The light's first channel, 1 to 512, as set on the light. |
+| `start_channel` | 1 | The light's first channel, 1 to 512, as set on the light. |
 | `pixels_per_device`, `pre_amble`, `post_amble` | none | [Groups](../colors.md#groups), for a dimmer or a strobe channel. |
-| `rgb_order`, `white_mode` | `RGB`, `None` | [Color order and white](../colors.md). |
+| `color_order`, `white_mode` | `"RGB"`, `None` | [Color order and white](../colors.md). |
 
 A light has to fit in the 512 channels of its port. That is at most 170 LEDs of three
 channels, or 128 with white.

@@ -5,33 +5,59 @@ import socket
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from ipaddress import IPv4Address, IPv6Address, ip_address
-from typing import Self
+from typing import Self, TypeAlias
 from uuid import UUID, uuid4
 
 from led_protocols import _native as _e131
 from led_protocols import e131_packet
 from led_protocols._destination import SocketDestination
+from led_protocols._layout import _Layout
+from led_protocols._sender import _whole_frame
 from led_protocols._validation import _integer
-from led_protocols.e131_buffer import ChannelLayout, normalize_frame
 from led_protocols.e131_packet import DEFAULT_PORT
 from led_protocols.frames import Frame
 from led_protocols.sharing import (
+    Part,
+    RawUniverse,
+    UniverseLayout,
     UniverseSettingsDiffer,
     check_can_share,
     shared_universes,
 )
 
 __all__ = [
-    "ChannelLayout",
     "E131Destinations",
-    "E131Part",
+    "E131Layout",
     "E131Sender",
     "SharedE131Sender",
 ]
 
 _LOGGER = logging.getLogger(__name__)
+
+_Part: TypeAlias = Part[_e131.EnginePart]
+
+
+@dataclass(frozen=True)
+class E131Layout(_Layout):
+    """The channels of one light in sACN universes, 1 to 63999.
+
+    pixel_count is the number of LEDs in a frame, and start_channel counts from 1. It can
+    be beyond the first universe. The other settings are those of ArtNetLayout.
+    """
+
+    _universes = range(1, 64000)
+    _last_start = 2**31
+
+    universe: int = field(default=1, kw_only=True)
+
+
+def _normalizer(layout: E131Layout) -> Callable[[Frame], Frame]:
+    """Makes a frame what the native engine takes."""
+    return lambda frame: _whole_frame(
+        frame, layout.pixel_count, layout._levels_each, rows=False
+    )
 
 
 @dataclass(frozen=True)
@@ -105,39 +131,6 @@ def _log_cleanup_error(error: str | None) -> None:
         _LOGGER.warning("E1.31 cleanup failed: %s", error)
 
 
-class E131Part:
-    """One light of a SharedE131Sender. Its add() makes one."""
-
-    def __init__(
-        self,
-        sender: "SharedE131Sender",
-        layout: ChannelLayout,
-        native: _e131.EnginePart,
-    ) -> None:
-        self.layout = layout
-        self._sender = sender
-        self._native = native
-
-    def fill(self, frame: Frame) -> None:
-        """Put a frame into the light's channels of the next picture. Sends nothing.
-
-        Takes what E131Sender.send() takes. Raises RuntimeError once the light is
-        removed or the sender closed.
-        """
-        if not self._native.fill_common(frame):
-            self._native.fill(normalize_frame(frame, self.layout.channel_count))
-
-    def remove(self) -> None:
-        """Take the light out of the sender, which clears its channels.
-
-        They go dark at once, and the other lights in its universes show their last
-        picture once more. A universe without another light ends its stream. If this
-        can't go out, it is logged, and the next send() does it. A second call does
-        nothing.
-        """
-        self._sender._remove(self._native)
-
-
 class SharedE131Sender:
     """One E1.31 source for several lights, which can share universes.
 
@@ -174,7 +167,7 @@ class SharedE131Sender:
         # For adding and removing. The engine has a lock of its own.
         self._lock = threading.Lock()
         # The layout and the priority of each light.
-        self._lights: dict[_e131.EnginePart, tuple[ChannelLayout, int]] = {}
+        self._lights: dict[_e131.EnginePart, tuple[UniverseLayout, int]] = {}
         sync = (
             b""
             if sync_universe is None
@@ -220,12 +213,37 @@ class SharedE131Sender:
             _open_engine=open_test_engine,
         )
 
-    def add(self, layout: ChannelLayout, *, priority: int = 100) -> E131Part:
+    def add(self, layout: E131Layout, *, priority: int = 100) -> _Part:
         """Add a light. It shows nothing before its first frame.
 
         Raises ChannelsTaken if another light has some of its channels, and
         UniverseSettingsDiffer if one has a universe with another priority.
         """
+        return self._add(layout, layout, priority, _normalizer(layout))
+
+    def add_universe(
+        self, universe: int, size: int = 512, *, priority: int = 100
+    ) -> _Part:
+        """Add a whole universe, for lights whose channels the program sets itself.
+
+        Its frames have size levels, one for each channel from 1 on, which go out as they
+        are. Raises what add() raises.
+        """
+        _integer(universe, "universe", 1, 63999)
+        _integer(size, "size", 1, 512)
+        raw = RawUniverse(universe, size)
+        return self._add(
+            raw, None, priority, lambda frame: _whole_frame(frame, size, 1, rows=False)
+        )
+
+    def _add(
+        self,
+        place: UniverseLayout,
+        layout: E131Layout | None,
+        priority: int,
+        normalized: Callable[[Frame], Frame],
+    ) -> _Part:
+        universes = place.universes
         templates = [
             bytes(
                 e131_packet.data_template(
@@ -236,32 +254,40 @@ class SharedE131Sender:
                     sync_universe=self._sync_universe,
                 )
             )
-            for universe in layout.universes
+            for universe in universes
         ]
         with self._lock:
             for other, its_priority in self._lights.values():
-                check_can_share(layout, other)
-                shared = shared_universes(layout, other)
+                check_can_share(place, other)
+                shared = shared_universes(place, other)
                 if shared and priority != its_priority:
                     raise UniverseSettingsDiffer(other, shared[0])
-            native = self._engine.add(
-                layout.universe,
-                templates,
-                self._destinations.for_universes(layout.universes),
-                self._discovery(layout),
-                layout.channel_count,
-                layout.rgb_order,
-                layout.white_mode,
-                min(layout.pixels_per_device, layout.channel_count),
-                layout.channel_offset,
-                layout.universe_size,
-                layout.pre_amble,
-                layout.post_amble,
-            )
-            self._lights[native] = layout, priority
-        return E131Part(self, layout, native)
+            destinations = self._destinations.for_universes(universes)
+            discovery = self._discovery(place)
+            if layout is None:
+                size = len(place.channel_positions)
+                native = self._engine.add(
+                    universes[0], templates, destinations, discovery, size
+                )
+            else:
+                native = self._engine.add(
+                    universes[0],
+                    templates,
+                    destinations,
+                    discovery,
+                    layout.pixel_count * layout._levels_each,
+                    layout.universe_size,
+                    layout.start_channel,
+                    min(layout.pixels_per_device, layout.pixel_count),
+                    layout.pre_amble,
+                    layout.post_amble,
+                    layout.color_order,
+                    layout.white_mode,
+                )
+            self._lights[native] = place, priority
+        return Part(place, native, normalized, self._remove)
 
-    def _discovery(self, *added: ChannelLayout) -> list[bytes]:
+    def _discovery(self, *added: UniverseLayout) -> list[bytes]:
         """The packets that announce the universes of all lights."""
         layouts = [*(layout for layout, _ in self._lights.values()), *added]
         universes = {u for layout in layouts for u in layout.universes}
@@ -316,7 +342,7 @@ class E131Sender:
 
     def __init__(
         self,
-        layout: ChannelLayout,
+        layout: E131Layout,
         destinations: E131Destinations,
         *,
         source_name: str,
@@ -337,18 +363,17 @@ class E131Sender:
             ),
         )
 
-    def _use(
-        self, layout: ChannelLayout, priority: int, sender: SharedE131Sender
-    ) -> None:
+    def _use(self, layout: E131Layout, priority: int, sender: SharedE131Sender) -> None:
         self.layout = layout
         self._sender = sender
         self._engine = sender._engine
         self._part = sender.add(layout, priority=priority)._native
+        self._normalized = _normalizer(layout)
 
     @classmethod
     def unicast(
         cls,
-        layout: ChannelLayout,
+        layout: E131Layout,
         destination: str | IPv4Address | IPv6Address,
         *,
         source_name: str,
@@ -372,7 +397,7 @@ class E131Sender:
     @classmethod
     def broadcast(
         cls,
-        layout: ChannelLayout,
+        layout: E131Layout,
         destination: str | IPv4Address,
         *,
         source_name: str,
@@ -396,7 +421,7 @@ class E131Sender:
     @classmethod
     def multicast(
         cls,
-        layout: ChannelLayout,
+        layout: E131Layout,
         *,
         source_name: str,
         priority: int = 100,
@@ -418,7 +443,7 @@ class E131Sender:
     @classmethod
     def _test_sender(
         cls,
-        layout: ChannelLayout,
+        layout: E131Layout,
         destinations: E131Destinations,
         *,
         source_name: str,
@@ -467,7 +492,7 @@ class E131Sender:
         """
         now = self._sender._clock()
         if not self._part.send_common(frame, now):
-            self._part.send(normalize_frame(frame, self.layout.channel_count), now)
+            self._part.send(self._normalized(frame), now)
 
     def service(self, now: float | None = None) -> None:
         """Send discovery, and refresh the last frame when it is due.

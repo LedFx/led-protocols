@@ -50,8 +50,9 @@ def worker(package: str) -> None:
     sys.path.insert(0, str(folder))
     import numpy as np
 
-    if not (folder / "led_protocols").is_dir():
-        # The pinned control is from before 0.12.0, when the package had this name.
+    # The pinned control is from before 0.12.0, when the package had another name.
+    control = not (folder / "led_protocols").is_dir()
+    if control:
         for module in ("", "._native", ".encoders"):
             sys.modules[f"led_protocols{module}"] = importlib.import_module(
                 f"ledfx_senders{module}"
@@ -105,19 +106,37 @@ def worker(package: str) -> None:
             def make_sender(
                 mode: str, *, pixels: int = pixels, case: Case = case
             ) -> ArtNetSender:
+                if control:
+                    old = importlib.import_module("ledfx_senders.packet_senders")
+                    return old.ArtNetSender._test_sender(
+                        destination="127.0.0.1",
+                        port=6454,
+                        universe=0,
+                        packet_size=512,
+                        even_packet_size=True,
+                        dmx_start_address=9,
+                        pixel_count=pixels,
+                        pixels_per_device=case["group"],
+                        pre_amble=b"\xff\x80",
+                        post_amble=b"\x40",
+                        rgb_order="BRG",
+                        white_mode=case["white"],
+                        broadcast=False,
+                        mode=mode,
+                    )
                 return ArtNetSender._test_sender(
                     destination="127.0.0.1",
                     port=6454,
                     universe=0,
-                    packet_size=512,
+                    universe_size=512,
                     even_packet_size=True,
-                    dmx_start_address=9,
+                    start_channel=9,
                     pixel_count=pixels,
                     pixels_per_device=case["group"],
                     pre_amble=b"\xff\x80",
                     post_amble=b"\x40",
-                    rgb_order="BRG",
-                    white_mode=case["white"],
+                    color_order="BRG",
+                    white_mode="accurate" if case["white"] == "Accurate" else None,
                     broadcast=False,
                     mode=mode,
                 )
