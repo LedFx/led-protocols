@@ -66,8 +66,7 @@ So the default is wrong for generation I and for older firmware. The light gives
 firmware in its answer to `GET /xled/v1/fw/version`.
 
 The light shows each fragment of version 3 as it arrives, so a frame that fails part of the
-way has changed some LEDs. A frame has 200 ms to go out. After that `send` raises
-[`OSError`](../errors.md).
+way has changed some LEDs.
 
 The sizes and the header of version 3 are also those that owners [recorded][owners], with a real
 tree of 750 LEDs and a string of 250 that has white. Versions 1 and 2 follow xled-docs only.
@@ -77,8 +76,8 @@ tree of 750 LEDs and a string of 250 that has white. Versions 1 and 2 follow xle
 ## Keeping the light awake
 
 A light leaves its real-time mode, and shows its own effect, "after some time without any UDP
-datagrams". xled-docs doesn't say how long that is. `service_interval` is 1 second, which is
-our choice, and the light gets the frame again after 0.8 seconds already. Call `service()` that often, and
+datagrams". xled-docs doesn't say how long that is. So `service_interval`, 1 second,
+is a guess. Call `service()` that often, and
 [a picture stays](../senders.md#a-picture-that-stands-still). After a `send` that failed
 `service()` sends that frame at once.
 

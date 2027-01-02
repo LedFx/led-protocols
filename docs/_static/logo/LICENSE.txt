@@ -1,0 +1,5 @@
+icon.svg and favicon.ico are the LedFx logo, unchanged from https://github.com/LedFx/branding at
+52c3c49fef0ac293cb3c9cbba471a36dcfc50dce (svg/icon.svg and files/web/favicon.ico).
+
+The LedFx logo was designed by Matthew Bowley. It is not under this library's licenses: see
+https://github.com/LedFx/branding#using-the-logo. GPL-3.0.txt is the license file from there.

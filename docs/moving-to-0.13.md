@@ -85,7 +85,7 @@ lights.close()
 | `packet_type` and `timeout` had to be given | `"DNRGB"` and 2 if they are not |
 | `minimise_traffic=`, had to be given | `skip_unchanged=`, `True` if it is not given |
 | `rgb_order=`, `white_mode=` | `color_order=`, `white_mode=` as in the table for DDP |
-| an equal frame went out again after half of `timeout` | after a third, so that one packet may get lost, and for HyperHDR after 0.83 seconds at most, as it waits only 3 and WLED, which takes these packets too, 2.5. `keepalive_interval=` sets another time |
+| an equal frame went out again after half of `timeout` | after a third, so that [one packet may get lost](protocols/udp_realtime.md#frames-that-dont-change), and for HyperHDR after 0.83 seconds at most. `keepalive_interval=` sets another time |
 | `send(frame, now)`, gave nothing | `send(frame)`: the sender has a clock of its own. `False` if it left the frame out |
 | `UDPRealtimeSender.channel_count` | `pixel_count`, LEDs |
 | `SocketDestination` | `led_protocols.Host`, for an address |
@@ -96,7 +96,6 @@ lights.close()
 | `send_type="One_Argument"`, `"Three_Arguments"` | `arguments="one"`, `"three"` |
 | `send_type="Three_Addresses"`, `"All_To_One"` | `arguments="three_addresses"`, `"all"` |
 | `starting_addr=` | `first_address=` |
-| a `path` that is not ASCII went out, and receivers dropped it | `ValueError` |
 | `send(frame, now)`, gave nothing | `send(frame)`, as for UDP realtime |
 | `OSCSender.channel_count` | `pixel_count`, LEDs |
 | `SocketDestination` | `led_protocols.Host`, for an address |
@@ -187,7 +186,8 @@ sync packets the data packets have the Force_Synchronization mark, so their opti
 not 0.
 
 In 0.12 `service()` of sACN repeated the last frame that went out. Now it sends the newest, also if
-that one failed.
+that one failed. Its `now` was a time. In 0.13 `service(now=True)` sends the frame
+[whether it is due or not](senders.md#after-another-program), and a time raises `TypeError`.
 
 sACN follows ANSI E1.31-2025 in two more points:
 

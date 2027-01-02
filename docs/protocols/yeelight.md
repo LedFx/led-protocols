@@ -50,13 +50,13 @@ lists `set_scene` too, but takes no color there.
 
 ## Colors and black
 
-Levels outside 0 to 255 [are clamped](../frames.md#what-becomes-of-a-level). A lamp takes the
-hue from the color and how bright it is from a brightness of 1 to 100 percent. So `(128, 64, 0)` goes out as `(255, 128, 0)` at 50
-percent. The light is right to 2 levels of 255.
+Levels outside 0 to 255 [are clamped](../frames.md#what-becomes-of-a-level). A lamp takes the hue
+from the color and how bright it is from a brightness of 1 to 100 percent. So `(128, 64, 0)` goes
+out as `(255, 128, 0)` at 50 percent. The light is right to 2 levels of 255.
 
 No brightness is black, since the least is 1. Black switches the light off, and the next color
 switches it on. The maker's own client has the same command for it. One model says yes to
-"off" but ignores it for a second after a color, so a light that is on goes to 1 percent
+"off" but ignores it for a second after a color. So a light that is on goes to 1 percent
 first, and "off" is sent again 1.2 seconds later.
 
 `close(blackout=True)` does the same, but can't send "off" again. Such a model may stay at 1
@@ -65,12 +65,13 @@ percent if it got a color less than a second before.
 ## Pace
 
 `send` keeps to 20 messages a second on average. After a pause two may go out at once, so that a
-program that is late once catches up. It returns `False` when no color goes out: there is no session,
-it would be more than 20 a second, or the lamp has this color already. Send the next frame as usual. The lamp answers no frame, so a color that stays is sent again every 1.2 seconds.
+program that is late once catches up. It returns `False` when no color goes out: there is no
+session, it would be more than 20 a second, or the lamp has this color already. Send the next frame
+as usual. The lamp answers no frame, so a color that stays is sent again every 1.2 seconds.
 
-If your program has no new frame, call `service()` every 1.5 seconds, which is `service_interval`, or more often. It
-sends the newest frame, also one that came too soon, and again if that is due. Both `send` and
-`service()` send the keep-alive every 10 seconds and read the answers.
+If your program has no new frame, call `service()` every 1.5 seconds, which is `service_interval`,
+or more often. It sends the newest frame, also one that came too soon, and again if that is due.
+Both `send` and `service()` send the keep-alive every 10 seconds and read the answers.
 
 ## Finding a lamp
 
@@ -97,10 +98,10 @@ Lamps also announce themselves to the same address and port, with `NOTIFY` inste
 ## The session
 
 `connect(timeout=5.0)` asks the lamp for a session and waits for the answer. `connect(0)` asks and
-doesn't wait: it raises `TimeoutError` at once, and `connected` then tells when the answer is here. The question or the answer can get lost, so the
-lamp is asked again after a second, by `connect` itself while it waits and by your next call. It is
-never asked more often, as each question can open another session. So a program with a loop of its
-own needs no more than this:
+doesn't wait: it raises `TimeoutError` at once, and `connected` then tells when the answer is here.
+The question or the answer can get lost, so the lamp is asked again after a second, by `connect`
+itself while it waits and by your next call. It is never asked more often, as each question can open
+another session. So a program with a loop of its own needs no more than this:
 
 ```python
 import contextlib
@@ -137,9 +138,9 @@ These are the messages, to UDP port 55444 and back:
 {"id":3,"result":["ok"],"token":"1420cc0cfd377cf441181585db77611c"}
 ```
 
-**The sender opens its own session**, on purpose. A token works only from the socket that asked
-for it, by what others found, so one that your program got on a socket of its own would be of no
-use here, and no argument takes one. The token stands in no `repr` and
+**The sender opens its own session**, on purpose. By what others found, a token works only from the
+socket that asked for it. One that your program got on a socket of its own would be of no use here, so
+no argument takes one. The token stands in no `repr` and
 no error message.
 
 ## Music mode

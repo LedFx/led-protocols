@@ -14,5 +14,7 @@ fn main() {
         "cargo:rustc-env=LEDFX_BUILD_PROFILE={}",
         std::env::var("PROFILE").expect("Cargo supplies PROFILE")
     );
+    // Set by cargo-fuzz: see fuzz/.
+    println!("cargo:rustc-check-cfg=cfg(fuzzing)");
     println!("cargo:rerun-if-changed=build.rs");
 }

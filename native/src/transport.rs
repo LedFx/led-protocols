@@ -1,5 +1,6 @@
 //! Protocol-independent, deadline-bounded UDP transport.
 pub use crate::deadline::{Deadline, FRAME_TIMEOUT};
+use crate::refused::refused_not_reset;
 use pyo3::{
     PyErr, PyResult,
     exceptions::{PyOSError, PyValueError},
@@ -308,10 +309,17 @@ mod linux_segmentation {
 
     /// The control message that tells the size of the datagrams.
     #[repr(C)]
+    // musl's header has a smaller alignment than the kernel's.
+    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
     pub struct Control {
         header: libc::cmsghdr,
         size: u16,
     }
+    // SAFETY: both only calculate.
+    const _: () = unsafe {
+        assert!(size_of::<Control>() == libc::CMSG_SPACE(size_of::<u16>() as _) as usize);
+        assert!(offset_of!(Control, size) == libc::CMSG_LEN(0) as usize);
+    };
     impl Control {
         pub fn new(size: usize) -> Self {
             // SAFETY: zero is valid for its integers; some C libraries pad the header.
@@ -748,21 +756,6 @@ fn unreachable(error: &io::Error) -> bool {
     )
 }
 
-/// Windows reports a receiver's ICMP port-unreachable on a connected UDP socket
-/// as WSAECONNRESET, where Linux and macOS report ECONNREFUSED. Report both as
-/// refused: on UDP a reset can mean nothing else.
-fn refused_not_reset(error: io::Error) -> io::Error {
-    #[cfg(windows)]
-    {
-        const WSAECONNRESET: i32 = 10054;
-        const WSAECONNREFUSED: i32 = 10061;
-        if error.raw_os_error() == Some(WSAECONNRESET) {
-            return io::Error::from_raw_os_error(WSAECONNREFUSED);
-        }
-    }
-    error
-}
-
 /// A transport error as Python's `OSError`. An error from the OS keeps its
 /// number, so Python raises the matching subclass (`ConnectionRefusedError`
 /// for ECONNREFUSED) with `errno` set. An error of the transport's own, such
@@ -1054,7 +1047,7 @@ impl SocketTransport {
                 route.socket().as_raw_fd(),
                 headers.as_mut_ptr(),
                 sends as _,
-                libc::MSG_DONTWAIT,
+                libc::MSG_DONTWAIT as _, // musl's flags are unsigned
             )
         };
         let error = if result < 0 {

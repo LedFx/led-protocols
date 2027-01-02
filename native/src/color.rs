@@ -148,14 +148,16 @@ pub(crate) fn f64(input: &[f64], output: &mut [f64], order: [usize; 3], white: W
     scalar_f64(input, output, order, white)
 }
 
+/// # Safety
+/// The CPU has the feature, and `output` the channels of exactly the LEDs in `input`.
 #[cfg(all(test, target_arch = "x86_64"))]
 #[target_feature(enable = "sse2")]
 pub(crate) unsafe fn sse_f32(input: &[f32], output: &mut [f32], order: [usize; 3], white: White) {
     use std::arch::x86_64::*;
     let width = if white == White::None { 3 } else { 4 };
     let pixels = input.len() / 3;
-    // The extra loaded lane is never used as RGB. The last pixel uses scalar
-    // code: no read beyond input, and a 3-channel store cannot cross output end.
+    // SAFETY: a load reads one level more than its LED has, and a store of three channels
+    // writes one more. Both are of the next LED, as the last one is left to scalar code.
     unsafe {
         let mask = _mm_castsi128_ps(_mm_set_epi32(0, -1, -1, -1));
         for p in 0..pixels.saturating_sub(1) {
@@ -199,12 +201,15 @@ pub(crate) unsafe fn sse_f32(input: &[f32], output: &mut [f32], order: [usize; 3
         white,
     );
 }
+/// # Safety
+/// The CPU has the feature, and `output` the channels of exactly the LEDs in `input`.
 #[cfg(all(test, target_arch = "x86_64"))]
 #[target_feature(enable = "avx2")]
 pub(crate) unsafe fn avx_f64(input: &[f64], output: &mut [f64], order: [usize; 3], white: White) {
     use std::arch::x86_64::*;
     let width = if white == White::None { 3 } else { 4 };
     let pixels = input.len() / 3;
+    // SAFETY: as in `sse_f32`.
     unsafe {
         for p in 0..pixels.saturating_sub(1) {
             let rgb = _mm256_loadu_pd(input.as_ptr().add(p * 3));
@@ -248,12 +253,15 @@ pub(crate) unsafe fn avx_f64(input: &[f64], output: &mut [f64], order: [usize; 3
     );
 }
 
+/// # Safety
+/// The CPU has the feature, and `output` the channels of exactly the LEDs in `input`.
 #[cfg(all(target_arch = "aarch64", any(test, target_os = "linux")))]
 #[target_feature(enable = "neon")]
 pub(crate) unsafe fn neon_f32(input: &[f32], output: &mut [f32], order: [usize; 3], white: White) {
     use std::arch::aarch64::*;
     let width = if white == White::None { 3 } else { 4 };
     let blocks = input.len() / 12;
+    // SAFETY: each block has four LEDs, all of them within both slices.
     unsafe {
         for block in 0..blocks {
             let rgb = vld3q_f32(input.as_ptr().add(block * 12));
@@ -293,12 +301,15 @@ pub(crate) unsafe fn neon_f32(input: &[f32], output: &mut [f32], order: [usize; 
         white,
     );
 }
+/// # Safety
+/// The CPU has the feature, and `output` the channels of exactly the LEDs in `input`.
 #[cfg(all(target_arch = "aarch64", any(test, target_os = "linux")))]
 #[target_feature(enable = "neon")]
 pub(crate) unsafe fn neon_f64(input: &[f64], output: &mut [f64], order: [usize; 3], white: White) {
     use std::arch::aarch64::*;
     let width = if white == White::None { 3 } else { 4 };
     let blocks = input.len() / 6;
+    // SAFETY: each block has two LEDs, all of them within both slices.
     unsafe {
         for block in 0..blocks {
             let rgb = vld3q_f64(input.as_ptr().add(block * 6));
@@ -402,6 +413,8 @@ const BRIGHTER: u8 = White::Brighter as u8;
 #[cfg(target_arch = "x86_64")]
 const ACCURATE: u8 = White::Accurate as u8;
 
+/// # Safety
+/// The CPU has the feature, and `output` the channels of exactly the LEDs in `input`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "ssse3")]
 pub(crate) unsafe fn ssse3_u8(input: &[u8], output: &mut [u8], order: [usize; 3], white: White) {
@@ -418,6 +431,9 @@ pub(crate) unsafe fn ssse3_u8(input: &[u8], output: &mut [u8], order: [usize; 3]
     }
 }
 /// `WHITE` is `white`, for the compiler.
+///
+/// # Safety
+/// As for `ssse3_u8`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "ssse3")]
 unsafe fn ssse3_blocks<const WHITE: u8>(
@@ -432,6 +448,7 @@ unsafe fn ssse3_blocks<const WHITE: u8>(
     // Each 16-byte load covers 12 consumed bytes and four safe lookahead bytes.
     // RGB-only stores similarly overlap four bytes overwritten by the next block/tail.
     let blocks = pixels.saturating_sub(2) / 4;
+    // SAFETY: after each block at least two LEDs are left, so six bytes of both slices.
     unsafe {
         let mut indices = [-1i8; 16];
         for p in 0..4 {
@@ -470,12 +487,15 @@ unsafe fn ssse3_blocks<const WHITE: u8>(
         white,
     );
 }
+/// # Safety
+/// The CPU has the feature, and `output` the channels of exactly the LEDs in `input`.
 #[cfg(all(target_arch = "aarch64", any(test, target_os = "linux")))]
 #[target_feature(enable = "neon")]
 pub(crate) unsafe fn neon_u8(input: &[u8], output: &mut [u8], order: [usize; 3], white: White) {
     use std::arch::aarch64::*;
     let width = if white == White::None { 3 } else { 4 };
     let blocks = input.len() / 48;
+    // SAFETY: each block has 16 LEDs, all of them within both slices.
     unsafe {
         for block in 0..blocks {
             let rgb = vld3q_u8(input.as_ptr().add(block * 48));

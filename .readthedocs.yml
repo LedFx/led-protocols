@@ -1,0 +1,13 @@
+# https://docs.readthedocs.com/platform/stable/config-file/v2.html
+version: 2
+
+build:
+  os: ubuntu-24.04
+  tools:
+    python: "3.13"
+  commands:
+    # The version of uv that CI has.
+    - asdf plugin add uv
+    - asdf install uv "$(sed -n 's/^uv = "\(.*\)"$/\1/p' mise.toml)"
+    - asdf global uv "$(sed -n 's/^uv = "\(.*\)"$/\1/p' mise.toml)"
+    - uv run --frozen --isolated --only-group docs sphinx-build -W --keep-going docs "$READTHEDOCS_OUTPUT/html"

@@ -3,6 +3,7 @@ pub mod artnet;
 mod awa;
 pub mod buffer;
 mod change_mask;
+mod check_bytes;
 mod clock;
 pub mod color;
 mod convert;
@@ -21,6 +22,7 @@ mod osc;
 pub mod output;
 mod pace;
 mod realtime;
+mod refused;
 pub mod sender;
 mod test_gate;
 pub mod transport;
@@ -48,7 +50,6 @@ fn engine_info(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let info = PyDict::new(py);
     info.set_item("engine", "ledfx-e131")?;
     info.set_item("version", env!("CARGO_PKG_VERSION"))?;
-    info.set_item("binding", "pyo3-0.29.2")?;
     info.set_item("compiler", env!("LEDFX_RUSTC_VERSION"))?;
     info.set_item("profile", env!("LEDFX_BUILD_PROFILE"))?;
     Ok(info)
@@ -334,9 +335,10 @@ impl Engine {
         }
         py.detach(|| sender.transport.connect()).map_err(os_error)
     }
-    fn service(&self, py: Python<'_>) -> PyResult<bool> {
+    #[pyo3(signature = (now=false))]
+    fn service(&self, py: Python<'_>, now: bool) -> PyResult<bool> {
         let sender = &mut *lock(py, &self.inner)?;
-        pace::work(py, sender, 0, |sender| sender.service()).map_err(send_error)
+        pace::work(py, sender, 0, |sender| sender.service(now)).map_err(send_error)
     }
     /// Gives the error if the end of the streams can't go out.
     fn close(&self, py: Python<'_>, blackout: bool) -> PyResult<Option<String>> {
@@ -367,3 +369,7 @@ impl Engine {
         Ok(sender.universes.packets(Bank::Committed).1.to_vec())
     }
 }
+
+#[cfg(fuzzing)]
+#[path = "../fuzz/python/mod.rs"]
+pub mod fuzz;

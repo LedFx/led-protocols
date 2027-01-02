@@ -23,20 +23,17 @@ It is used [like every sender](../senders.md).
 
 Up to 1,431,655,765 LEDs fit the protocol's 32 bit offset, 1,073,741,823 with white.
 
-An array can have any shape with the right number of values.
-
 ## Keeping the light awake
 
-DDP's description names no time after which a light lets go. WLED's code goes back to its own
-effect 2.5 seconds after the last frame. `service_interval` is 0.8 seconds: call `service()` that often, and
-[a picture stays](../senders.md#a-picture-that-stands-still), also if one of its repeats gets lost.
+DDP's description names no time after which a light lets go. WLED's code goes back to its own effect
+2.5 seconds after the last frame. `service_interval` is 0.8 seconds: call `service()` that often,
+and [a picture stays](../senders.md#a-picture-that-stands-still), also if one of its repeats gets
+lost.
 
 ## White LEDs
 
 With a `white_mode` the sender sends four channels for each LED, and the packets say so: their
-data type is 0x1B in place of 0x0B. `"zero"`, `"brighter"` and `"accurate"` are those of the
-[page on colors](../colors.md). With `"given"` a frame has four values for each LED: red, green,
-blue and white.
+data type is 0x1B in place of 0x0B. [The page on colors](../colors.md) says which modes there are.
 
 The specification has the data type as `C R TTT SSS`: type 1 is RGB, type 3 is RGBW, and size 3
 is eight bits. WLED calls the two `DDP_TYPE_RGB24` and `DDP_TYPE_RGBW32`.
@@ -58,8 +55,6 @@ description counts every packet. It starts
 at 2 and goes around from 15 to 1. It goes up by one for each `send` with a valid frame,
 also when the system then fails to send, and for each frame that `service` repeats. A frame that
 is refused doesn't count.
-
-A frame has 200 ms to go out. After that `send` raises [`OSError`](../errors.md).
 
 ## Sources
 

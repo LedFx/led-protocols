@@ -118,7 +118,7 @@ jobs:
              [[ "$(jq -s length <<< "$files")" == "$CHANGED_FILES" ]]; then
             # previous_filename: a rename out of a path still changes that path
             names=$(jq -r '.filename, (.previous_filename // empty)' <<< "$files")
-            cannot='^([^/]+\.md|LICENSE-(MIT|APACHE)|\.gitignore|\.release-please-manifest\.json|release-please-config\.json|renovate\.json|hk\.pkl|docs/.*|validation/.*|mise\.toml|mise\.lock|src/.*\.pyi?|tests/.*|ci/.*|scripts/benchmark/.*|\.github/(actionlint\.yml|zizmor\.yml|scripts/.*|workflows/(ci|pr-title|release-please|runner-retry|simd-benchmark)\.yml))$'
+            cannot='^([^/]+\.md|LICENSE-(MIT|APACHE)|\.gitignore|\.readthedocs\.yml|\.release-please-manifest\.json|release-please-config\.json|renovate\.json|hk\.pkl|docs/.*|validation/.*|mise\.toml|mise\.lock|src/.*\.pyi?|tests/.*|ci/.*|scripts/benchmark/.*|\.github/(actionlint\.yml|zizmor\.yml|scripts/.*|workflows/(ci|memory-safety|pr-title|release-please|runner-retry|simd-benchmark)\.yml))$'
             # The audit of the built wheels has a macOS part: it is packaging.
             if ! grep -qvE "$cannot" <<< "$names" &&
                ! grep -qx 'ci/audit_native_wheels\.py' <<< "$names"; then
@@ -179,6 +179,9 @@ jobs:
       - run: mise run check
         env:
           ZIZMOR_GITHUB_TOKEN: ${{ github.token }} # it may only read
+      # The published pages are built by Read the Docs, as .readthedocs.yml says.
+      - name: Documentation without a warning
+        run: mise run docs
       - name: Release and Python quality guard regressions
         run: uv run --frozen --only-group dev python -m pytest ci -q
 
@@ -227,6 +230,11 @@ jobs:
           cargo test --locked --lib transport::tests::real_socket_backends_preserve_batch_payloads -- --exact --test-threads=1
           cargo build --locked --release --bin ledfx-receiver
           "$PYO3_PYTHON" bench/receiver/test_receiver.py
+      # The targets of the kernels and of the transport, without a fuzzer: seconds here, and
+      # the rest every week in memory-safety.yml.
+      - name: Try the unsafe code with made-up inputs
+        working-directory: native/fuzz
+        run: cargo test --locked --release --no-default-features --workspace --exclude led-protocols-python
 
   native-hue-interop:
     name: Mandatory native Hue and strict OpenSSL oracle
@@ -312,16 +320,23 @@ jobs:
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: arm
-      # Linux builds and auditwheel repair occur inside pinned manylinux images.
+      # Linux builds and auditwheel repair occur inside pinned manylinux and musllinux images.
       # Windows/macOS repair runs with cibuildwheel's platform tools.
       - name: Build portable sender library wheels
         env:
           PLATFORM: ${{ matrix.platform }}
           ARCH: ${{ matrix.arch }}
-        run: >-
-          uv run --frozen --only-group wheel-build python -m cibuildwheel .
-          --config-file pyproject.toml --platform "$PLATFORM" --archs "$ARCH"
-          --output-dir wheelhouse
+        run: |
+          # Compiling on Alpine takes twice as long as on glibc. Only what a release is made of
+          # needs every wheel: a pull request builds the one that is tested on Alpine.
+          # CIBW_SKIP replaces the list in pyproject.toml.
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) export CIBW_SKIP='cp3{11,12,13,15}-musllinux_* cp3{14,15}t-musllinux_* *-musllinux_armv7l' ;;
+            merge_group) export CIBW_SKIP='*-musllinux_*' ;;
+          esac
+          uv run --frozen --only-group wheel-build python -m cibuildwheel . \
+            --config-file pyproject.toml --platform "$PLATFORM" --archs "$ARCH" \
+            --output-dir wheelhouse
       - name: Audit repaired wheel provider linkage and record immutable identity
         env:
           SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -353,8 +368,8 @@ jobs:
     if: needs.plan.outputs.native-wheel-runtime == 'true'
     runs-on: ${{ matrix.runner }}
     # Each Python has 5 minutes of its own (ci/time_limit.py); they take 1 to 2.
-    # Seven that all hang take 35, so that each one still gets to run.
-    timeout-minutes: 45
+    # Seven that all hang, and Alpine's, take 40, so that each one still gets to run.
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.runtime-matrix) }}
@@ -449,6 +464,16 @@ jobs:
             echo "Failed on Python:$failed"
             exit 1
           fi
+      # One Python: cibuildwheel has run the smokes on every musllinux wheel. Docker's own
+      # profiles forbid the tests' network namespaces.
+      - name: Install and test the wheel on Alpine
+        if: matrix.target == 'linux-x86_64' && github.event_name != 'merge_group'
+        run: >-
+          docker run --rm --init -v "$GITHUB_WORKSPACE:/src:ro"
+          --security-opt seccomp=unconfined --security-opt apparmor=unconfined
+          python:3.14-alpine@sha256:9d944bbbe74e157fd2489f44c5217fdf29c5edde90a11f1a99626570ae0ce193
+          python /src/ci/time_limit.py 300 "Python 3.14 on Alpine"
+          sh /src/ci/alpine_wheel_runtime.sh /src
       - name: Install and smoke test the wheel on each Python (PowerShell)
         if: runner.os == 'Windows'
         shell: pwsh

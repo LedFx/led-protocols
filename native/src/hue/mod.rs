@@ -136,7 +136,8 @@ struct Inner {
     clock: Clock,
 }
 impl Inner {
-    /// Dropping the client closes its socket, and dropping the settings overwrites the key.
+    /// Dropping the client closes its socket. This drops both of our copies of the key too,
+    /// which overwrites them. One of rtc-dtls can stay, see docs/protocols/hue.md.
     fn dispose(&mut self) {
         self.client = None;
         self.config = None;
@@ -151,12 +152,10 @@ impl Inner {
         Ok(())
     }
 
-    fn is_due(&self) -> bool {
+    fn is_due(&self, again: bool) -> bool {
         let now = self.clock.at(Instant::now());
-        !self.newest.is_empty()
-            && self
-                .sent_at
-                .is_none_or(|sent_at| now.duration_since(sent_at) >= due_after(SERVICE_INTERVAL))
+        let is_late = |sent_at| now.duration_since(sent_at) >= due_after(SERVICE_INTERVAL);
+        !self.newest.is_empty() && (again || self.sent_at.is_none_or(is_late))
     }
 }
 
@@ -360,9 +359,9 @@ impl HueEngine {
         })
     }
 
-    /// Read what the bridge has sent, and send the newest frame again if that is due.
-    /// While another thread uses the session there is nothing to do.
-    fn service_now(&self) -> Result<bool, HueError> {
+    /// Read what the bridge has sent, and send the newest frame again if that is due, or
+    /// with `again` in any case. While another thread uses the session there is nothing to do.
+    fn service_now(&self, again: bool) -> Result<bool, HueError> {
         self.with_cleanup(|| {
             let inner = &mut *match self.inner.try_lock() {
                 Ok(inner) => inner,
@@ -374,7 +373,7 @@ impl HueEngine {
             let result = (|| {
                 let client = inner.client.as_mut().ok_or(HueError::Lost)?;
                 client.service(Instant::now(), &self.cancel)?;
-                if !inner.is_due() {
+                if !inner.is_due(again) {
                     return Ok(false);
                 }
                 let limit = &mut Deadline::of_waiting(self.send_timeout);
@@ -503,8 +502,9 @@ impl HueEngine {
         self.send_input(py, input, kind)
     }
 
-    fn service(&self, py: Python<'_>) -> PyResult<bool> {
-        py.detach(|| self.service_now()).map_err(error)
+    #[pyo3(signature = (now=false))]
+    fn service(&self, py: Python<'_>, now: bool) -> PyResult<bool> {
+        py.detach(|| self.service_now(now)).map_err(error)
     }
 
     fn close(&self, py: Python<'_>, blackout: bool) -> PyResult<()> {
@@ -558,19 +558,34 @@ impl HueEngine {
 #[cfg(test)]
 mod binding_tests {
     use super::*;
+    use crate::buffer::test_freed_with;
+    use bytes::BytesMut;
+    use rtc_dtls::{
+        cipher_suite::CipherSuiteId,
+        config::ConfigBuilder,
+        endpoint::{Endpoint, EndpointEvent},
+    };
+    use rtc_shared::TransportProtocol;
     use std::sync::{Arc, mpsc};
     use std::thread;
 
     const AREA: &[u8] = b"12345678-1234-1234-1234-123456789abc";
 
+    /// Like none of the bytes that memory has anyway.
+    const KEY: [u8; 16] = *b"\x9a only a secret!";
+
     fn engine(identity: &[u8]) -> HueEngine {
+        engine_to(2100, identity)
+    }
+
+    fn engine_to(port: u16, identity: &[u8]) -> HueEngine {
         let address = "127.0.0.1".parse().unwrap();
         let clock = Clock::new(None);
         HueEngine::build(
             address,
-            2100,
+            port,
             identity,
-            &[42; 16],
+            &KEY,
             AREA,
             &[7],
             0,
@@ -612,13 +627,6 @@ mod binding_tests {
     }
     #[test]
     fn embedded_nul_identity_authenticates_with_rust_only_peer() {
-        use bytes::BytesMut;
-        use rtc_dtls::{
-            cipher_suite::CipherSuiteId,
-            config::ConfigBuilder,
-            endpoint::{Endpoint, EndpointEvent},
-        };
-        use rtc_shared::TransportProtocol;
         let engine = engine(b"id\0opaque");
         let config = engine.inner.lock().unwrap().config.take().unwrap();
         let observed = Arc::new(Mutex::new(Vec::new()));
@@ -628,7 +636,7 @@ mod binding_tests {
             .with_cipher_suites(vec![CipherSuiteId::Tls_Psk_With_Aes_128_Gcm_Sha256])
             .with_psk(Some(Arc::new(move |identity| {
                 *peer_observed.lock().unwrap() = identity.to_vec();
-                Ok(vec![42; 16])
+                Ok(KEY.to_vec())
             })))
             .build(false, None)
             .unwrap();
@@ -794,7 +802,7 @@ mod binding_tests {
             assert!(matches!(result, Err(HueError::Lost)));
             assert_eq!(holds_key(&engine), (true, LOST));
         }
-        assert!(matches!(engine.service_now(), Err(HueError::Lost)));
+        assert!(matches!(engine.service_now(false), Err(HueError::Lost)));
         assert_eq!(engine.inner.lock().unwrap().newest, [[2; 59]]);
     }
 
@@ -826,6 +834,58 @@ mod binding_tests {
         assert_eq!(holds_key(&engine), (false, CLOSED));
     }
 
+    /// A bridge for one session. It answers until its socket hears nothing for a second.
+    fn bridge() -> (u16, thread::JoinHandle<()>) {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let here = socket.local_addr().unwrap();
+        let settings = ConfigBuilder::default()
+            .with_crypto_provider(Arc::new(rtc_crypto::providers::RingProvider::new()))
+            .with_cipher_suites(vec![CipherSuiteId::Tls_Psk_With_Aes_128_Gcm_Sha256])
+            .with_psk(Some(Arc::new(|_| Ok(KEY.to_vec()))))
+            .build(false, None)
+            .unwrap();
+        let answer = move || {
+            let mut endpoint =
+                Endpoint::new(here, TransportProtocol::UDP, Some(Arc::new(settings)));
+            let mut buffer = [0; 2048];
+            while let Ok((size, sender)) = socket.recv_from(&mut buffer) {
+                let packet = BytesMut::from(&buffer[..size]);
+                let _ = endpoint.read(Instant::now(), sender, None, packet);
+                while let Some(packet) = endpoint.poll_transmit() {
+                    let _ = socket.send_to(&packet.message, sender);
+                }
+            }
+        };
+        (here.port(), thread::spawn(answer))
+    }
+
+    /// It looks at the blocks themselves. To search the memory afterwards would find the
+    /// copy of rtc-dtls too, and miss one of ours if the allocator wrote over it.
+    #[test]
+    fn close_overwrites_our_copies_of_the_key() {
+        let close = |engine: &HueEngine| {
+            let in_a_second = Instant::now() + Duration::from_secs(1);
+            test_freed_with(KEY, || engine.close_before(in_a_second, true))
+        };
+        let without_session = engine(b"id");
+        assert_eq!(close(&without_session), 0);
+        assert_eq!(holds_key(&without_session), (false, CLOSED));
+
+        let (port, bridge) = bridge();
+        let with_session = engine_to(port, b"id");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        with_session
+            .connect_before(deadline, &mut || Ok(()))
+            .unwrap();
+        assert_eq!(with_session.state(), CONNECTED);
+        assert_eq!(close(&with_session), 0);
+        assert_eq!(holds_key(&with_session), (false, CLOSED));
+        bridge.join().unwrap();
+    }
+
     #[test]
     fn a_panic_ends_the_sender_and_drops_the_key() {
         let engine = engine(b"id");
@@ -840,3 +900,7 @@ mod binding_tests {
         assert_eq!(holds_key(&engine), (false, CLOSED));
     }
 }
+
+#[cfg(fuzzing)]
+#[path = "../../fuzz/python/hue.rs"]
+pub mod fuzz;

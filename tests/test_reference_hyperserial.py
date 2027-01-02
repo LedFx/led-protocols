@@ -269,8 +269,9 @@ def test_the_bytes_are_those_of_hyperhdr(pixels: int, first: int, white: bytes) 
 @settings(max_examples=400)
 def test_a_broken_byte_shows_nothing(levels: bytes, at: int, change: int) -> None:
     levels = levels[: len(levels) // 3 * 3]
-    assume(b"A" not in levels)  # it may look like a header
     good = encode_awa(levels, color_order="RGB")
+    # It may look like a header, also among the check bytes: BA 51 6E has "Aw" there.
+    assume(b"A" not in good[1:])
     at %= len(good)
     broken = bytearray(good)
     broken[at] ^= change

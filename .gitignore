@@ -5,6 +5,7 @@ __pycache__/
 .hypothesis/
 .ruff_cache/
 native/target/
+build/
 dist/
 wheelhouse/
 wheel-venv/

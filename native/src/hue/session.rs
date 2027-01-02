@@ -40,6 +40,7 @@ impl Session {
         let handshake = ConfigBuilder::default()
             .with_crypto_provider(provider)
             .with_cipher_suites(vec![CipherSuiteId::Tls_Psk_With_Aes_128_Gcm_Sha256])
+            // rtc-dtls overwrites neither this copy nor the secret that it makes of it.
             .with_psk(Some(Arc::new(move |_| Ok(key.as_ref().to_vec()))))
             .with_psk_identity_hint(Some(config.identity.clone()))
             .build(true, Some(config.peer))

@@ -1,0 +1,42 @@
+# The library as one that a program can link, which its own crate, a cdylib, is not. With
+# "--cfg fuzzing" it has the modules of this folder in it. The dependencies are those of
+# ../../Cargo.toml, and ci/test_unsafe_blocks.py fails if they differ.
+[package]
+name = "led-protocols-python"
+version = "0.0.0"
+edition = "2024"
+publish = false
+autobins = false
+
+[lib]
+name = "led_protocols"
+path = "../../src/lib.rs"
+test = false
+doctest = false
+bench = false
+
+# Python with the library in it, for a sanitizer without libFuzzer.
+[[bin]]
+name = "python"
+path = "main.rs"
+test = false
+doc = false
+bench = false
+
+[dependencies]
+arbitrary = { version = "1", features = ["derive"] }
+libc = "0.2"
+socket2 = "0.6"
+# Without "extension-module": the programs have Python in them.
+pyo3 = "=0.30.1"
+rtc-dtls = { version = "=0.21.4", default-features = false, features = ["crypto-ring"] }
+rtc-crypto = { version = "=0.21.4", default-features = false, features = ["crypto-ring"] }
+ring = "=0.17.14"
+bytes = "=1.12.2"
+rtc-shared = { version = "=0.21.4", default-features = false }
+
+[build-dependencies]
+pyo3-build-config = "=0.30.1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
