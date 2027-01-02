@@ -45,7 +45,6 @@ fn engine_info(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let info = PyDict::new(py);
     info.set_item("engine", "ledfx-e131")?;
     info.set_item("version", env!("CARGO_PKG_VERSION"))?;
-    info.set_item("binding", "pyo3-0.29.2")?;
     info.set_item("compiler", env!("LEDFX_RUSTC_VERSION"))?;
     info.set_item("profile", env!("LEDFX_BUILD_PROFILE"))?;
     Ok(info)

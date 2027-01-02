@@ -162,7 +162,7 @@ builds and tests it outside a checkout.
 
 Which wheels are built is set in `[tool.cibuildwheel]` in `pyproject.toml`, and on which runner
 in `[[tool.release-ci.targets]]`. cibuildwheel's version is pinned once, in the `wheel-build`
-group: change it together with `uv.lock`. PyO3 0.29 doesn't support free-threaded 3.13t
+group: change it together with `uv.lock`. PyO3 supports free-threaded 3.13t no more since 0.29
 ([changelog](https://pyo3.rs/v0.29.2/changelog.html), #5865).
 
 The oldest macOS for a wheel comes from both Rust and Python: on Intel 10.12 for CPython 3.11,

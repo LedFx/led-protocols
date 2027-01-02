@@ -3,6 +3,7 @@
 import subprocess
 import sys
 import sysconfig
+from importlib.metadata import version
 from importlib.resources import files
 
 import numpy  # noqa: F401 - verify dependencies do not re-enable a free-threaded GIL
@@ -13,7 +14,15 @@ from led_protocols import _native
 def test_import_does_not_enable_gil() -> None:
     if sysconfig.get_config_var("Py_GIL_DISABLED"):
         assert not getattr(sys, "_is_gil_enabled", lambda: True)()
-    assert _native.engine_info()["profile"] == "release"
+
+
+def test_the_engine_says_what_it_was_built_from() -> None:
+    info = _native.engine_info()
+    # No version that somebody has to keep up to date by hand.
+    assert set(info) == {"engine", "version", "compiler", "profile"}
+    assert info["version"] == version("led-protocols")
+    assert info["compiler"].startswith("rustc ")
+    assert info["profile"] == "release"
 
 
 def test_application_imports_are_not_needed() -> None:
