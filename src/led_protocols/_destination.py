@@ -11,6 +11,8 @@ SocketDestination: TypeAlias = str | tuple[IPv4Address | IPv6Address, int]
 
 def address_of(host: str | IPv4Address | IPv6Address) -> IPv4Address | IPv6Address:
     """Look up a name. An address of a class stays as it is."""
+    if not isinstance(host, (str, IPv4Address, IPv6Address)):
+        raise TypeError(f"host must be a str or IPv4Address, not {type(host).__name__}")
     if host == "":
         raise ValueError("host is empty")
     if isinstance(host, str):

@@ -10,6 +10,7 @@ from contextlib import contextmanager
 
 import numpy as np
 import pytest
+from busy_engine import SECONDS
 from colors import CLOCK, captured, sent
 from network_namespace import run_in_network_namespace
 from test_segmentation import (
@@ -97,6 +98,46 @@ def test_a_small_frame_does_not_wait_for_a_busy_thread(
         waits = _waits(sender.send)
     # The first lets the GIL go, and each after one that was slow.
     assert waits < 15
+
+
+@pytest.mark.parametrize(
+    "make", [e131, art_net, ddp, realtime, osc, twinkly, lifx, nanoleaf]
+)
+@pytest.mark.parametrize("leds", [LEDS, 4096, 4097])
+def test_other_threads_run_while_a_large_frame_is_sent(
+    make: Callable[[int, Way], Sender | NanoleafSender], leds: int
+) -> None:
+    if make is nanoleaf and leds > LEDS:
+        pytest.skip("it takes fewer")
+    sender = make(leds, Way("discard", "127.0.0.1", 9999))
+    frames = [np.full((leds, 3), level, np.float64) for level in range(2)]
+    steps = 0
+    done = threading.Event()
+
+    def count() -> None:
+        nonlocal steps
+        while not done.is_set():
+            time.sleep(0)
+            steps += 1
+
+    thread = threading.Thread(target=count)
+    interval = sys.getswitchinterval()
+    try:
+        thread.start()
+        # From now on it only runs when send lets the GIL go by itself.
+        sys.setswitchinterval(2 * SECONDS)
+        time.sleep(0.01)  # It may have waited since before that.
+        before = steps
+        end = time.monotonic() + (SECONDS if leds > 4096 else 0.05)
+        while steps == before and time.monotonic() < end:
+            for frame in frames:
+                sender.send(frame)
+        ran = steps != before
+    finally:
+        sys.setswitchinterval(interval)
+        done.set()
+        thread.join()
+    assert ran == (leds > 4096)
 
 
 @pytest.mark.parametrize(

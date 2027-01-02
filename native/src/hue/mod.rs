@@ -55,7 +55,7 @@ pub fn error(error: HueError) -> PyErr {
         }),
         HueError::Io(error) => os_error(error),
         HueError::Timeout => PyTimeoutError::new_err("Hue operation timed out"),
-        HueError::Closed => PyRuntimeError::new_err("sender closed"),
+        HueError::Closed | HueError::Interrupted => PyRuntimeError::new_err("sender closed"),
         HueError::Unconnected => PyRuntimeError::new_err("call connect() first"),
         HueError::Lost => {
             PyConnectionError::new_err("the Hue session has ended: call connect() again")
@@ -319,18 +319,30 @@ impl HueEngine {
         result
     }
 
-    fn connect_before(&self, deadline: Instant) -> Result<(), HueError> {
+    /// `look_up` is called during the wait, and an error of it ends that.
+    fn connect_before(
+        &self,
+        deadline: Instant,
+        look_up: &mut dyn FnMut() -> Result<(), HueError>,
+    ) -> Result<(), HueError> {
         self.with_cleanup(|| {
-            let inner = &mut *self.lock(&mut Deadline::at(deadline), false)?;
+            let inner = &mut *loop {
+                let until = deadline.min(Instant::now() + POLL);
+                match self.lock(&mut Deadline::at(until), false) {
+                    Err(HueError::Timeout) if Instant::now() < deadline => look_up()?,
+                    result => break result?,
+                }
+            };
             if self.state() == CONNECTED {
                 return Ok(());
             }
             let config = inner.config.as_ref().ok_or(HueError::Closed)?;
-            let result = Client::connect(config, &self.cancel, deadline).and_then(|client| {
-                inner.client = Some(client);
-                inner.sent_at = None;
-                self.become_unless_closed(CONNECTED)
-            });
+            let result =
+                Client::connect(config, &self.cancel, deadline, look_up).and_then(|client| {
+                    inner.client = Some(client);
+                    inner.sent_at = None;
+                    self.become_unless_closed(CONNECTED)
+                });
             self.finish(inner, result)
         })
     }
@@ -458,8 +470,17 @@ impl HueEngine {
             return Ok(());
         }
         let deadline = duration(timeout).and_then(Self::deadline).map_err(error)?;
-        py.detach(|| self.connect_before(deadline))
+        // Ctrl-C has its effect at once, and not only after the timeout.
+        let mut interrupt = None;
+        let mut look_up = || {
+            Python::attach(|py| py.check_signals()).map_err(|error| {
+                interrupt = Some(error);
+                HueError::Interrupted
+            })
+        };
+        py.detach(|| self.connect_before(deadline, &mut look_up))
             .map_err(|failed| match failed {
+                HueError::Interrupted if interrupt.is_some() => interrupt.take().unwrap(),
                 // A bridge may also leave out the alert for a wrong key.
                 HueError::Timeout => PyTimeoutError::new_err(
                     "no answer from the bridge: is the area started, and the client_key right?",
@@ -717,7 +738,7 @@ mod binding_tests {
         }
         let deadline = Instant::now() + Duration::from_secs(1);
         assert!(matches!(
-            engine.connect_before(deadline),
+            engine.connect_before(deadline, &mut || Ok(())),
             Err(HueError::Closed)
         ));
         assert_eq!(engine.state(), CLOSED);

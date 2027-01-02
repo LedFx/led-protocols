@@ -57,8 +57,10 @@ with DDPSender("192.0.2.10", 100) as light:
         light.service()
 ```
 
-It sends the newest frame that you gave to `send`, and only if none went out for four fifths of
-`service_interval`: so a call that comes a little early is not in vain. If that frame could not go
+If you do that, one lost packet does no harm with any light that is known to let go after some
+seconds, also if your calls come up to 5% late. It sends the newest frame that you gave to
+`send`, and only if none went out for four fifths of
+`service_interval`, or 0.8 seconds in sACN: so a call that comes a little early is not in vain. If that frame could not go
 out, `service` tries again at once: because `send` raised an `OSError`, or because it gave `False`
 for a frame that came too soon, as LIFX, WiZ and Yeelight lights don't take every one. A frame that
 `send` refused with a `ValueError` doesn't count. Before the first frame and after `close()`
@@ -81,7 +83,8 @@ A session can end, for example when the light loses power. `connected` is `False
 ## Dark at the end
 
 `close(blackout=True)` first sends one frame with all LEDs off. If the light is gone it gives up
-without an error. UDP has no answer, so the frame can get lost.
+without an error. UDP has no answer, so the frame can get lost. In Art-Net and sACN, whose nodes may
+show the last levels for good, it goes out three times.
 
 After `close`, `send` and `connect` raise `RuntimeError`. A second `close` does nothing.
 

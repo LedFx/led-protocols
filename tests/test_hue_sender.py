@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from ipaddress import IPv6Address
 from pathlib import Path
 from threading import Thread
@@ -598,8 +598,9 @@ def test_a_close_without_time_ends_the_session_and_drops_the_key(
     assert sender._engine._test_holds() == (True, True)
     gate = _native._TestLockGate()
     with ThreadPoolExecutor(max_workers=1) as pool:
-        holders = [pool.submit(sender._engine._test_hold_lock, gate)] * is_busy
+        holders: list[Future[None]] = []
         if is_busy:
+            holders.append(pool.submit(sender._engine._test_hold_lock, gate))
             gate.wait_entered()
         sender.close(blackout=True)
         assert sender.closed and not sender.connected
@@ -611,7 +612,11 @@ def test_a_close_without_time_ends_the_session_and_drops_the_key(
     if before is not None and connected is not None:
         assert len(connected - before) == 1
         assert socket_handles() == before
-    oracle.expect_no_plaintext(0.03)
+    if is_busy:
+        oracle.expect_no_plaintext(0.03)
+    else:
+        # The dark picture is tried once, whatever the time.
+        assert oracle.receive(59, 10)[52:] == bytes([7, 0, 0, 0, 0, 0, 0])
 
 
 @pytest.mark.hue_oracle
@@ -684,6 +689,8 @@ def test_nothing_follows_the_dark_picture_of_another_thread(
                 return sent
             sent += 1
             sender.service()
+            # The server can't read as fast as this can send, and its buffer isn't large.
+            time.sleep(0.005)
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         running = pool.submit(program)
@@ -691,8 +698,13 @@ def test_nothing_follows_the_dark_picture_of_another_thread(
         sender.close(blackout=True)
         frames = running.result(timeout=30)
     # UDP may lose some, and the one that close interrupted may have gone out.
-    time.sleep(0.1)
+    give_up_at = time.monotonic() + 10
+    while (received := messages(oracle.receive(59, 2)))[-1][53:] != bytes(6):
+        assert time.monotonic() < give_up_at, "no dark picture at the end"
+        time.sleep(0.01)
+    time.sleep(0.05)
     *others, last = messages(oracle.receive(59, 2))
+    assert len(others) == len(received) - 1
     assert 10 <= len(others) <= frames + 1
     assert {message[53::2] for message in others} == {bytes([1, 2, 3])}
     assert last[53:] == bytes(6)

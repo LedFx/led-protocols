@@ -14,6 +14,8 @@ pub enum HueError {
     Timeout,
     /// `close` was called.
     Closed,
+    /// The program wants to stop: Ctrl-C.
+    Interrupted,
     /// There was no session yet.
     Unconnected,
     /// The session has ended.
@@ -29,6 +31,7 @@ impl fmt::Display for HueError {
             Self::Io(_) => "io",
             Self::Timeout => "timeout",
             Self::Closed => "closed",
+            Self::Interrupted => "interrupted",
             Self::Unconnected => "unconnected",
             Self::Lost => "lost",
         })

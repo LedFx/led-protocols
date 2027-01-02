@@ -200,9 +200,9 @@ fn no_deadline_ends_what_goes_into_memory() {
     assert_eq!(s.transport.captures().len(), 4);
     service(&mut s, 1.0).unwrap();
     assert_eq!(s.transport.captures().len(), 9);
-    // Dark with a sync, and the end of each stream three times.
+    // Dark with a sync, and the end of each stream, all three times.
     assert_eq!(s.close(true), None);
-    assert_eq!(s.transport.captures().len(), 22);
+    assert_eq!(s.transport.captures().len(), 30);
     assert_eq!(s.counters.errors, 0);
 }
 #[test]
@@ -397,11 +397,15 @@ fn a_removed_part_goes_dark_and_the_others_keep_the_picture_that_went_out() {
     let start = s.transport.packets.len();
     s.remove(second);
     let packets = &s.transport.packets[start..];
-    assert_eq!(shown(&s, start)[..3], [Some([1, 0]), Some([0, 0]), None]);
-    // Only universe 2 ends its stream.
-    assert_eq!(packets.len(), 6);
-    assert!(packets[3..].iter().all(|p| p[112] == 0x40));
-    let ended = &s.transport.destinations[start + 3..];
+    // Only universe 2 goes dark twice more, and ends its stream.
+    let (dark, sync) = (Some([0, 0]), None);
+    assert_eq!(
+        shown(&s, start)[..7],
+        [Some([1, 0]), dark, sync, dark, sync, dark, sync]
+    );
+    assert_eq!(packets.len(), 10);
+    assert!(packets[7..].iter().all(|p| p[112] == 0x40));
+    let ended = &s.transport.destinations[start + 7..];
     assert_eq!(addresses(ended), vec!["239.255.0.2:5568"; 3]);
     let start = s.transport.packets.len();
     send_all(&mut s, 0.1).unwrap();
@@ -418,13 +422,14 @@ fn a_removed_part_goes_dark_and_the_others_keep_the_picture_that_went_out() {
         .iter()
         .map(|p| p[111])
         .collect();
-    assert_eq!(numbers, vec![4, 5]);
+    assert_eq!(numbers, vec![4, 7]);
 }
 #[test]
 fn what_a_failed_removal_leaves_lit_goes_dark_with_the_next_packets() {
     let failed = || -> io::Result<usize> { Err(io::ErrorKind::HostUnreachable.into()) };
     // The data, the sync or the end of the streams fails.
-    for accepted in [vec![], vec![1], vec![3], vec![3, 1], vec![3, 1, 3]] {
+    let all = [3, 1, 3, 1, 3, 1, 3];
+    for accepted in (0..=all.len()).map(|n| &all[..n]).chain([&[1][..]]) {
         for by_service in [false, true] {
             let mut s = sender();
             send(&mut s, &[1, 2, 3], 0.0).unwrap();
@@ -441,10 +446,10 @@ fn what_a_failed_removal_leaves_lit_goes_dark_with_the_next_packets() {
                 .iter()
                 .filter(|p| p.len() == 638)
                 .collect();
-            assert_eq!(data.len(), 12);
+            assert_eq!(data.len(), 18);
             assert!(data.iter().all(|p| p[126..].iter().all(|b| *b == 0)));
-            assert!(data[..3].iter().all(|p| p[112] == 0));
-            assert!(data[3..].iter().all(|p| p[112] == 0x40));
+            assert!(data[..9].iter().all(|p| p[112] == 0));
+            assert!(data[9..].iter().all(|p| p[112] == 0x40));
             let start = s.transport.packets.len();
             send_all(&mut s, 2.0).unwrap();
             service(&mut s, 20.0).unwrap();
@@ -466,7 +471,7 @@ fn closing_darkens_what_a_failed_removal_left_lit() {
         shown(&s, start)[..4],
         [Some([0, 0]), Some([0, 0]), Some([0, 0]), None]
     );
-    assert_eq!(s.transport.packets.len() - start, 13);
+    assert_eq!(s.transport.packets.len() - start, 21);
 }
 #[test]
 fn a_new_part_is_never_black_after_a_first_picture_that_failed() {
@@ -481,10 +486,10 @@ fn a_new_part_is_never_black_after_a_first_picture_that_failed() {
     service(&mut s, 0.0).unwrap(); // Discovery is out of the way.
     let second = add(&mut s, 1, placement(3, 1, 2), None);
     s.universes.fill(second, &[2, 3, 4]);
-    // The last picture has no second part, so only universe 9 is sent again.
+    // The last picture goes out again as it was, without the second part.
     let start = s.transport.packets.len();
     service(&mut s, 1.0).unwrap();
-    assert_eq!(shown(&s, start), [Some([5, 0]), None]);
+    assert_eq!(shown(&s, start), [Some([1, 0]), Some([5, 0]), None]);
     s.transport.steps = fail_after_one();
     assert!(send_all(&mut s, 1.0).is_err());
     let start = s.transport.packets.len();
@@ -515,6 +520,33 @@ fn a_new_part_is_never_black_after_a_first_picture_that_failed() {
             send_all(&mut s, 2.2).unwrap();
         }
         assert_eq!(shown(&s, start), [Some([8, 0]), Some([5, 0]), None]);
+    }
+}
+#[test]
+fn a_stream_that_could_not_end_is_tried_again_with_every_picture() {
+    let mut s = sender();
+    let gone = add(&mut s, 9, placement(1, 0, 1), Some(RECEIVER));
+    assert!(s.universes.fill(0, &[1, 2, 3]));
+    assert!(s.universes.fill(gone, &[4]));
+    send_all(&mut s, 0.0).unwrap();
+    let failed = || -> io::Result<usize> { Err(io::Error::other("failed")) };
+    // The dark universe and the sync go out, but not the end of the stream.
+    let accepted = (0..6).map(|_| Ok(1));
+    s.transport.steps = accepted.chain([failed(), failed(), failed()]).collect();
+    assert!(s.remove(gone).is_some());
+    for _ in 0..5 {
+        // More often than an unchanged picture goes out otherwise.
+        let dark = || [Ok(1), Ok(1)];
+        let steps = [Ok(4), Ok(1)].into_iter().chain(dark()).chain(dark());
+        s.transport.steps = steps.chain([failed(), failed(), failed()]).collect();
+        assert!(send_all(&mut s, 0.0).unwrap());
+    }
+    let start = s.transport.packets.len();
+    assert!(send_all(&mut s, 0.0).unwrap());
+    let ended = |p: &&Vec<u8>| p.len() == 638 && p[112] == 0x40;
+    assert_eq!(s.transport.packets[start..].iter().filter(ended).count(), 3);
+    for went_out in [true, true, false] {
+        assert_eq!(send_all(&mut s, 0.0).unwrap(), went_out);
     }
 }
 #[test]

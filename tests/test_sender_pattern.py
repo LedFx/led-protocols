@@ -64,6 +64,8 @@ NEEDED: dict[str, dict[str, object]] = {
 }
 # Where a datagram has its number, for those that count.
 SEQUENCE = {"ArtNetSender": 12, "DDPSender": 1, "E131Sender": 111}
+# After how many seconds sACN repeats a picture.
+SACN_DUE = 0.8
 # The lights that keep a picture without being told again.
 KEEPERS = {"LifxSender", "NanoleafSender", "OPCSender"}
 # The lights whose datagrams don't end with the levels as they are.
@@ -203,14 +205,15 @@ def test_service_repeats_the_newest_picture_when_it_is_due(
         assert len(pictures(light)) == 2
         return
     assert interval is not None
-    clock.now += interval * 0.8 - 0.01
+    due = SACN_DUE if name == "E131Sender" else interval * 0.8
+    clock.now += due - 0.01
     light.service()
     assert len(pictures(light)) == 2
     clock.now += interval * 0.2 + 0.02
     for _ in range(3):
         light.service()
     assert pictures(light) == [FRAME[::-1], FRAME, FRAME]
-    clock.now += interval
+    clock.now += max(due, interval) + 0.01
     light.service()
     assert pictures(light)[3:] == [FRAME]
     if name in SEQUENCE:
@@ -243,7 +246,10 @@ def test_a_call_once_in_an_interval_never_comes_too_early(
         # A timer is never exact.
         clock.now += (light.service_interval or 1) * (0.97 if calls % 2 else 1.03)
         light.service()
+        # In sACN every second call, as its standard has a shortest time.
         repeats = 0 if name in KEEPERS else calls
+        if name == "E131Sender":
+            repeats = calls // 2
         assert len(pictures(light)) == 1 + repeats
 
 
@@ -301,9 +307,11 @@ def test_service_sends_the_newest_frame_also_if_it_failed(
 
 
 def test_only_a_blackout_sends_a_dark_picture(name: str) -> None:
+    # DMX nodes keep the last levels for good, so there it goes out three times.
+    times = 3 if name in ("ArtNetSender", "E131Sender") else 1
     nothing: list[bytes] = []
     for frames in (nothing, [FRAME]):
-        for blackout, dark in ((False, nothing), (True, [DARK])):
+        for blackout, dark in ((False, nothing), (True, [DARK] * times)):
             with _on_wire(Wire(mode="capture")):
                 sender = SENDERS[name](HOST)
             for frame in frames:
@@ -371,8 +379,9 @@ def test_nothing_follows_the_dark_picture_of_another_thread(light: Sender) -> No
     light.close(blackout=True)
     thread.join(SECONDS)
     assert [str(error) for error in refused] == ["sender closed"]
-    *frames, last = pictures(light)
-    assert set(frames) == {FRAME} and last == DARK
+    shown = pictures(light)
+    first = shown.index(DARK)
+    assert set(shown[:first]) == {FRAME} and set(shown[first:]) == {DARK}
 
 
 def test_repr_names_the_light(name: str, light: Sender) -> None:
