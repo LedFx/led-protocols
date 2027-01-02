@@ -4,7 +4,8 @@ use crate::color::{Color, White};
 use crate::destination::SocketDestination;
 use crate::input::Input;
 use crate::output::{Output, lock};
-use crate::transport::{DatagramTransport, Transport, TransportInfo, send_error};
+use crate::pace::{self, Sends};
+use crate::transport::{DatagramTransport, LetGo, Transport, TransportInfo, send_error};
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::{io, sync::Mutex};
 
@@ -64,6 +65,12 @@ impl<T: DatagramTransport> State<T> {
     }
 }
 
+impl Sends for State<Transport> {
+    fn keep_gil(&mut self, let_go: Option<LetGo>) {
+        self.output.transport.keep_gil(let_go);
+    }
+}
+
 #[pyclass]
 pub struct PacketEngine {
     inner: Mutex<State<Transport>>,
@@ -78,7 +85,7 @@ impl PacketEngine {
             s.output.check_open()?;
             let kind = s.banks.snapshot_input(py, &input)?;
             let s = &mut *s;
-            py.detach(|| s.send(kind))
+            pace::work(py, s, self.channels, |s| s.send(kind))
         };
         drop(input);
         result.map_err(send_error)

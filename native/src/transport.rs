@@ -25,11 +25,20 @@ pub trait DatagramTransport: Send {
         Ok(())
     }
     fn close(&mut self);
+    /// Say that the thread holds the GIL, and how a send lets it go: for more than
+    /// `QUICK_DATAGRAMS`, and before it waits.
+    fn keep_gil(&mut self, _let_go: Option<LetGo>) {}
     /// Whether a send may have to wait, so that deadlines count.
     fn can_wait(&self) -> bool {
         true
     }
 }
+
+/// Runs something without the GIL.
+pub type LetGo = fn(&mut (dyn FnMut() + Send));
+/// The most datagrams that go out with the GIL. Linux takes all of them at once. Elsewhere
+/// each is a send of its own, which took 7 us on Windows.
+pub const QUICK_DATAGRAMS: usize = if cfg!(target_os = "linux") { 8 } else { 4 };
 
 /// Backend, batch size, submissions to the OS, and waits until it took more.
 pub type TransportInfo = (&'static str, usize, u64, u64);
@@ -129,6 +138,12 @@ impl DatagramTransport for Transport {
         match self {
             Self::Socket(socket) => socket.close(),
             Self::Memory(memory) => memory.close(),
+        }
+    }
+    fn keep_gil(&mut self, let_go: Option<LetGo>) {
+        match self {
+            Self::Socket(socket) => socket.keep_gil(let_go),
+            Self::Memory(memory) => memory.keep_gil(let_go),
         }
     }
     fn can_wait(&self) -> bool {
@@ -758,7 +773,24 @@ fn open_socket() -> io::Result<UdpSocket> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
     socket.set_nonblocking(true)?;
     socket.set_multicast_ttl_v4(1)?;
+    #[cfg(target_os = "linux")]
+    hold_what_waits_for_arp(&socket);
     Ok(socket)
+}
+
+/// Give the send buffer at least the size that Linux has by default.
+///
+/// While Linux looks for a light that is off, it keeps up to 208 KiB of its packets and drops
+/// the oldest for a new one (`unres_qlen_bytes`). They fill the send buffer as well. Where
+/// that is set to less, it is full first, and every send waits for room until its deadline.
+#[cfg(target_os = "linux")]
+fn hold_what_waits_for_arp(socket: &UdpSocket) {
+    const BYTES: usize = 212_992;
+    let socket = socket2::SockRef::from(socket);
+    if socket.send_buffer_size().is_ok_and(|bytes| bytes < BYTES) {
+        // Linux doubles what it is asked for. The system may allow less, which is no error.
+        let _ = socket.set_send_buffer_size(BYTES / 2);
+    }
 }
 
 /// What one batch tells the kernel: an iovec for each datagram, and the rest for each
@@ -783,6 +815,8 @@ pub struct SocketTransport {
     pub batch_size: usize,
     pub syscalls: std::cell::Cell<u64>,
     pub readiness_waits: std::cell::Cell<u64>,
+    /// Some while the thread that sends holds the GIL.
+    let_go: Option<LetGo>,
     #[cfg(target_os = "linux")]
     storage: std::cell::RefCell<BatchStorage>,
 }
@@ -840,6 +874,7 @@ impl SocketTransport {
             batch_size,
             syscalls: std::cell::Cell::new(0),
             readiness_waits: std::cell::Cell::new(0),
+            let_go: None,
             #[cfg(target_os = "linux")]
             storage: std::cell::RefCell::new(BatchStorage {
                 // SAFETY: all-zero sockaddr/iovec/msghdr have valid scalar and
@@ -1024,6 +1059,82 @@ fn send_one(route: Route<'_>, packet: &Datagram<'_>) -> io::Result<usize> {
     .map_err(refused_not_reset)?;
     complete_datagram(written, packet.bytes.len())
 }
+
+impl SocketTransport {
+    /// Give the OS some of these datagrams, those from `offset` on and before `end`. Never
+    /// waits.
+    fn submit(&self, packets: &[Datagram<'_>], offset: usize, end: usize) -> io::Result<usize> {
+        self.syscalls.set(self.syscalls.get() + 1);
+        // One submission goes out one socket: stop the run where the
+        // datagrams switch between the receiver and the groups.
+        let to_receiver = self.to_receiver(packets[offset].destination);
+        let route = self.route(packets[offset].destination)?;
+        let run = packets[offset..end]
+            .iter()
+            .take_while(|p| self.to_receiver(p.destination) == to_receiver)
+            .count();
+        let run = &packets[offset..offset + run];
+        #[cfg(target_os = "linux")]
+        {
+            // For a single datagram sendmmsg costs more than a plain send.
+            let (result, submitted) = if self.batched && run.len() > 1 {
+                (self.linux_batch(route, run), run)
+            } else {
+                (send_one(route, &run[0]), &run[..1])
+            };
+            match (route, &self.receiver) {
+                (Route::Receiver(_), Some(receiver)) => {
+                    receiver.settle(result, submitted, offset > 0)
+                }
+                _ => result,
+            }
+        }
+        #[cfg(windows)]
+        match route {
+            Route::Receiver(receiver) if self.batched => receiver.send(run),
+            _ => send_one(route, &run[0]),
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        send_one(route, &run[0])
+    }
+
+    /// Send the datagrams after the `accepted` first ones, and wait for the OS if it takes
+    /// no more. `tried` is what it said to the next ones, if they were submitted already.
+    fn send_rest(
+        &mut self,
+        packets: &[Datagram<'_>],
+        deadline: Instant,
+        accepted: usize,
+        mut tried: Option<io::Result<usize>>,
+    ) -> io::Result<usize> {
+        // Where the last submission began, for the wait after it would block.
+        let last = Cell::new(accepted);
+        drive_batch_from(
+            accepted,
+            packets.len(),
+            self.batch_size,
+            deadline,
+            Instant::now,
+            |offset, end| {
+                last.set(offset);
+                tried
+                    .take()
+                    .unwrap_or_else(|| self.submit(packets, offset, end))
+            },
+            |deadline| {
+                let route = self.route(packets[last.get()].destination)?;
+                self.wait(route.socket(), deadline)
+            },
+        )
+    }
+
+    /// Whether a send has no more to do than to give the OS its datagrams.
+    fn is_ready(&self) -> bool {
+        self.receiver
+            .as_ref()
+            .is_none_or(|receiver| receiver.connected.get())
+    }
+}
 impl DatagramTransport for SocketTransport {
     fn send_batch(&mut self, packets: &[Datagram<'_>], deadline: Instant) -> io::Result<usize> {
         if self.closed() {
@@ -1037,54 +1148,26 @@ impl DatagramTransport for SocketTransport {
         {
             receiver.take_reported_error()?;
         }
-        // The socket the last submission used, for the readiness wait after it
-        // would block.
-        let last_socket = Cell::new(None::<&UdpSocket>);
-        drive_batch(
-            packets.len(),
-            self.batch_size,
-            deadline,
-            Instant::now,
-            |offset, end| {
-                self.syscalls.set(self.syscalls.get() + 1);
-                // One submission goes out one socket: stop the run where the
-                // datagrams switch between the receiver and the groups.
-                let to_receiver = self.to_receiver(packets[offset].destination);
-                let route = self.route(packets[offset].destination)?;
-                last_socket.set(Some(route.socket()));
-                let run = packets[offset..end]
-                    .iter()
-                    .take_while(|p| self.to_receiver(p.destination) == to_receiver)
-                    .count();
-                let run = &packets[offset..offset + run];
-                #[cfg(target_os = "linux")]
-                {
-                    // For a single datagram sendmmsg costs more than a plain send.
-                    let (result, submitted) = if self.batched && run.len() > 1 {
-                        (self.linux_batch(route, run), run)
-                    } else {
-                        (send_one(route, &run[0]), &run[..1])
-                    };
-                    match (route, &self.receiver) {
-                        (Route::Receiver(_), Some(receiver)) => {
-                            receiver.settle(result, submitted, offset > 0)
-                        }
-                        _ => result,
-                    }
+        let Some(let_go) = self.let_go else {
+            return self.send_rest(packets, deadline, 0, None);
+        };
+        let mut accepted = 0;
+        let mut refused = None;
+        if packets.len() <= QUICK_DATAGRAMS && self.is_ready() {
+            while accepted < packets.len() && refused.is_none() {
+                let end = (accepted + self.batch_size).min(packets.len());
+                match self.submit(packets, accepted, end) {
+                    Ok(n) if (1..=end - accepted).contains(&n) => accepted += n,
+                    result => refused = Some(result),
                 }
-                #[cfg(windows)]
-                match route {
-                    Route::Receiver(receiver) if self.batched => receiver.send(run),
-                    _ => send_one(route, &run[0]),
-                }
-                #[cfg(not(any(target_os = "linux", windows)))]
-                send_one(route, &run[0])
-            },
-            |deadline| match last_socket.get() {
-                Some(socket) => self.wait(socket, deadline),
-                None => Err(io::Error::new(io::ErrorKind::NotConnected, "closed socket")),
-            },
-        )
+            }
+            if accepted == packets.len() {
+                return Ok(accepted);
+            }
+        }
+        let mut result = Ok(accepted);
+        let_go(&mut || result = self.send_rest(packets, deadline, accepted, refused.take()));
+        result
     }
 
     fn receive(&mut self, each: &mut dyn FnMut(&[u8])) -> io::Result<()> {
@@ -1097,6 +1180,10 @@ impl DatagramTransport for SocketTransport {
     fn close(&mut self) {
         self.receiver.take();
         self.groups.take();
+    }
+
+    fn keep_gil(&mut self, let_go: Option<LetGo>) {
+        self.let_go = let_go;
     }
 }
 
@@ -1132,7 +1219,20 @@ fn short_write() -> io::Error {
     io::Error::new(io::ErrorKind::WriteZero, "short UDP write")
 }
 /// Shared retry policy, with injectable syscall/readiness/monotonic clock for tests.
+#[cfg(test)]
 fn drive_batch(
+    count: usize,
+    batch_size: usize,
+    deadline: Instant,
+    now: impl Fn() -> Instant,
+    submit: impl FnMut(usize, usize) -> io::Result<usize>,
+    wait: impl FnMut(Instant) -> io::Result<()>,
+) -> io::Result<usize> {
+    drive_batch_from(0, count, batch_size, deadline, now, submit, wait)
+}
+/// The same after the `accepted` first datagrams.
+fn drive_batch_from(
+    mut accepted: usize,
     count: usize,
     batch_size: usize,
     deadline: Instant,
@@ -1140,7 +1240,6 @@ fn drive_batch(
     mut submit: impl FnMut(usize, usize) -> io::Result<usize>,
     mut wait: impl FnMut(Instant) -> io::Result<()>,
 ) -> io::Result<usize> {
-    let mut accepted = 0;
     // A submission never waits, so the first needs no look at the clock.
     let mut first = true;
     while accepted < count {

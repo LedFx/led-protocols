@@ -4,7 +4,8 @@ use crate::{
     buffer::Levels,
     color::Color,
     input::Input,
-    output::{lock, poisoned},
+    output::lock,
+    pace::{self, Sends},
     test_gate::TestLockGate,
     universes::{Bank, Placement, Universes},
 };
@@ -71,6 +72,8 @@ impl Ports {
     }
 }
 
+impl Sends for Ports {}
+
 /// The ports of one box, and the lights that share them.
 #[pyclass]
 pub struct DmxUsbProEngine {
@@ -89,16 +92,21 @@ impl DmxUsbProEnginePart {
         let result = {
             let mut levels = lock(py, &self.levels)?;
             let kind = levels.snapshot(py, &input)?;
-            let levels = &mut *levels;
-            py.detach(|| {
-                // Only the part is locked for the conversion, so the others go on.
-                let bytes = levels.convert(kind).map_err(PyValueError::new_err)?;
-                let mut ports = self.engine.lock().map_err(poisoned)?;
-                if !ports.universes.fill(self.part, bytes) {
-                    return Err(PyRuntimeError::new_err("part removed"));
-                }
-                Ok(())
-            })
+            pace::part_work(
+                py,
+                &mut *levels,
+                self.channels,
+                &self.engine,
+                |levels, engine| {
+                    let bytes = levels.convert(kind).map_err(PyValueError::new_err)?;
+                    engine.with(|ports| {
+                        if !ports.universes.fill(self.part, bytes) {
+                            return Err(PyRuntimeError::new_err("part removed"));
+                        }
+                        Ok(())
+                    })
+                },
+            )
         };
         // The caller's buffer is let go of after the locks: that can run its code.
         drop(input);
@@ -202,7 +210,7 @@ impl DmxUsbProEngine {
         let bytes = {
             let mut ports = lock(py, &self.inner)?;
             let ports = &mut *ports;
-            py.detach(|| make(ports))
+            pace::encoding(py, ports.dark.len() * CHANNELS, || make(ports))
         };
         Ok(PyBytes::new(py, &bytes).unbind())
     }

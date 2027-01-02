@@ -5,6 +5,7 @@ use crate::{
     hue::{self, HueLayout},
     input::Input,
     original::Original,
+    pace,
     transport::os_error,
     yeelight,
 };
@@ -101,7 +102,7 @@ impl RGBGather {
                 .map_err(|_| PyValueError::new_err("encoder lock poisoned"))?;
             state.snapshot(py, &input, kind, self.indices.len() * 3)?;
             let state = &mut *state;
-            py.detach(|| {
+            pace::encoding(py, self.indices.len() * 3, || {
                 let rgb = state.convert()?;
                 let mut output = Vec::with_capacity(rgb.len());
                 for &index in &self.indices {
@@ -129,7 +130,7 @@ where
     Ok(PyBytes::new(py, &packet).unbind())
 }
 
-/// Snapshot and convert the frame, then pack its RGB bytes detached.
+/// Snapshot and convert the frame, then pack its RGB bytes.
 fn convert<F, T>(
     py: Python<'_>,
     frame: &Bound<'_, PyAny>,
@@ -144,7 +145,7 @@ where
     let input = Input::new(frame)?;
     let mut channels = Channels::default();
     channels.snapshot(py, &input, kind, count * 3)?;
-    let result = py.detach(|| channels.convert().map(pack));
+    let result = pace::encoding(py, count * 3, || channels.convert().map(pack));
     drop(input);
     result.map_err(PyValueError::new_err)
 }

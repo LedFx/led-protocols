@@ -5,7 +5,8 @@ use crate::{
     encoders::{Channels, SendError},
     input::Input,
     output::{Output, lock},
-    transport::{DatagramTransport, Transport},
+    pace::{self, Sends},
+    transport::{DatagramTransport, LetGo, Transport},
 };
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::{
@@ -345,6 +346,12 @@ fn find_token(answer: &[u8]) -> Option<Token> {
     (rest.starts_with(b"\"") && token.iter().all(u8::is_ascii_hexdigit)).then_some(*token)
 }
 
+impl Sends for State<Transport> {
+    fn keep_gil(&mut self, let_go: Option<LetGo>) {
+        self.output.transport.keep_gil(let_go);
+    }
+}
+
 #[pyclass]
 pub struct YeelightEngine {
     inner: Mutex<State<Transport>>,
@@ -356,7 +363,7 @@ impl YeelightEngine {
             state.output.check_open()?;
             state.channels.snapshot(py, &input, kind, 3)?;
             let state = &mut *state;
-            py.detach(|| state.send(now))
+            pace::work(py, state, 3, |state| state.send(now))
         };
         drop(input);
         Ok(result?)
