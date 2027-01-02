@@ -94,6 +94,12 @@ Nothing runs in the background, and nothing connects again by itself. That a bri
 doesn't prove that it is gone: `connected` stays `True` until the bridge says goodbye or the system
 reports an error.
 
+A datagram that is broken, or that was made without the key, doesn't end a session: it is dropped, as
+[RFC 6347, 4.1.2.7](https://www.rfc-editor.org/rfc/rfc6347#section-4.1.2.7) wants it. A call
+of `service` reads at most 32 datagrams, and so does each message that goes out, so a flood of them
+holds up neither. While `connect` waits, somebody without the key can still end it: a bridge that
+refuses a session says so without encryption, and anybody can say the same.
+
 ## Levels
 
 Levels outside 0 to 255 [are clamped](../frames.md#what-becomes-of-a-level).
@@ -134,6 +140,7 @@ real bridge: which reason a bridge gives for a refusal, and how it takes an area
 - Philips Hue's [description of Hue Entertainment](https://developers.meethue.com/hue-entertainment/hue-entertainment-api/),
   as it was in January 2027, behind a free account: the encryption, the message, 20 channels, the 10
   seconds, 25 a second, the identity and the reasons for a refusal.
+- [RFC 6347](https://www.rfc-editor.org/rfc/rfc6347), DTLS 1.2: which records are dropped.
 - [diyHue](https://github.com/diyhue/diyHue/tree/326ec8df7ec7bb5f2988c3a4596f8b796949b8a0/BridgeEmulator/services),
   which takes the place of a bridge for other programs: the
   [simulated bridge](../../tests/reference/hue/SOURCE.md) of the tests.

@@ -676,6 +676,33 @@ def test_after_a_lost_session_the_same_sender_connects_again() -> None:
 
 
 @pytest.mark.hue_oracle
+def test_broken_datagrams_do_not_end_the_session() -> None:
+    """One byte, and a record that says it is longer than its datagram."""
+    broken = [b"\x16", bytes.fromhex("17fefd000100000000000900c80102")]
+    with (
+        BridgeRelay() as relay,
+        StrictOracle(oracle_executable(), IDENTITY, KEY) as bridge,
+    ):
+        relay.lead_to(bridge.port)
+        relay.noise = broken
+        sender = make_sender(relay.port)
+        sender.connect()
+        for number in range(1, 4):
+            for datagram in broken * 50:
+                relay.say(datagram)
+            sender.send(bytes([number] * 3))
+            assert bridge.receive(59 * number, 2)[-6::2] == bytes([number] * 3)
+            assert sender.connected
+        bridge.command("close")
+        give_up_at = time.monotonic() + 30
+        with pytest.raises(ConnectionError, match="the bridge has ended the session"):
+            while time.monotonic() < give_up_at:
+                sender.service()
+                time.sleep(0.01)
+        sender.close()
+
+
+@pytest.mark.hue_oracle
 def test_nothing_follows_the_dark_picture_of_another_thread(
     oracle: StrictOracle,
 ) -> None:
