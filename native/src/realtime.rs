@@ -299,7 +299,7 @@ impl StatefulEngine {
             let state = &mut *state;
             pace::work(py, state, self.count, |state| state.send(now))
         };
-        drop(input);
+        input.release(py);
         result.map_err(send_error)
     }
 }
