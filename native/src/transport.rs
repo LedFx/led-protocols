@@ -773,7 +773,24 @@ fn open_socket() -> io::Result<UdpSocket> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
     socket.set_nonblocking(true)?;
     socket.set_multicast_ttl_v4(1)?;
+    #[cfg(target_os = "linux")]
+    hold_what_waits_for_arp(&socket);
     Ok(socket)
+}
+
+/// Give the send buffer at least the size that Linux has by default.
+///
+/// While Linux looks for a light that is off, it keeps up to 208 KiB of its packets and drops
+/// the oldest for a new one (`unres_qlen_bytes`). They fill the send buffer as well. Where
+/// that is set to less, it is full first, and every send waits for room until its deadline.
+#[cfg(target_os = "linux")]
+fn hold_what_waits_for_arp(socket: &UdpSocket) {
+    const BYTES: usize = 212_992;
+    let socket = socket2::SockRef::from(socket);
+    if socket.send_buffer_size().is_ok_and(|bytes| bytes < BYTES) {
+        // Linux doubles what it is asked for. The system may allow less, which is no error.
+        let _ = socket.set_send_buffer_size(BYTES / 2);
+    }
 }
 
 /// What one batch tells the kernel: an iovec for each datagram, and the rest for each

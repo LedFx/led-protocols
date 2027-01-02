@@ -25,6 +25,12 @@ like it for programs.
 does, a capture made on the sending computer (Wireshark, tcpdump) shows the piece as one large
 packet. Capture at the light or at a switch to see the real ones.
 
+## Lights that are off
+
+Linux keeps some packets for a light that it looks for in the network, and drops the oldest for
+each new one. `send` doesn't wait meanwhile, and [says so](errors.md) once Linux gives up. For
+that the senders ask for a send buffer of 208 KiB where the system's default is smaller.
+
 ## Lights with little memory
 
 A light can't get packets faster than its own link carries them. At 100 Mbit/s the 59 packets of

@@ -49,10 +49,6 @@ made = subprocess.run(
 if made.returncode:
     print(f"no veth pair: {made.stderr}", file=sys.stderr)
     sys.exit(77)
-# What waits for ARP counts as unsent. Have Linux drop the oldest before it fills the
-# send buffer, also where the default is a small one.
-with open("/proc/sys/net/ipv4/neigh/v0/unres_qlen_bytes", "w") as limit:
-    limit.write("32768")
 """
 
 # A DDP sender with a receiver on loopback, and ICMP errors about its datagrams.
@@ -182,6 +178,32 @@ print(json.dumps({"errors": errors, "received": received}))
     once = {name: [errno.EHOSTUNREACH] for name in names}
     assert result["errors"] == [silent, once, once, once, silent]
     assert result["received"] == "received\n"
+
+
+@pytest.mark.parametrize("leds", [170, 3000, 50000])
+def test_an_absent_host_makes_no_send_wait(leds: int) -> None:
+    """Its packets wait for ARP in the send buffer, which must not become full of them."""
+    result = run_in_network_namespace(
+        _LAN
+        + f"""
+sender = DDPSender({leds} * 3, destination="10.9.0.2")
+errors, longest = [], 0.0
+for _ in range(120):
+    start = time.monotonic()
+    try:
+        sender.send(bytes(sender.channel_count))
+    except OSError as error:
+        errors.append(error.errno)
+    longest = max(longest, time.monotonic() - start)
+    time.sleep(0.01)
+host.kill()
+print(json.dumps({{"errors": errors, "longest": longest}}))
+"""
+    )
+    assert result["errors"] == []
+    # A send that finds no room waits for 200 ms.
+    longest = result["longest"]
+    assert isinstance(longest, float) and longest < 0.19
 
 
 @pytest.mark.parametrize("backend", ["portable", "batched", "segmented"])
