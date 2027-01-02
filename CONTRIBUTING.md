@@ -232,7 +232,8 @@ What all senders have in common is the class `Sender` in `src/led_protocols/_sen
 own `send`, which calls the engine directly: another Python call in between costs a small frame several
 percent. Tests make a sender inside `_on_wire(Wire(...))` to keep its datagrams, to send them to
 127.0.0.1 in place of the light, or to set the clock. `tests/test_sender_pattern.py` has the rules for
-all of them: add a new sender to its table.
+all of them: add a new sender to its table, and to that of `tests/test_wrong_calls.py`, which calls
+them with wrong settings.
 
 A release build is one unit with link time optimization (`[profile.release]` in
 `native/Cargo.toml`), so measure with `--release`.

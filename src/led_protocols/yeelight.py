@@ -55,9 +55,10 @@ class YeelightSender(Sender):
     def connect(self, timeout: float = 5.0) -> None:
         """Ask the lamp for a session, and wait for the answer. See Sender.connect().
 
-        Raises TimeoutError if it doesn't come in time. With timeout 0 this only asks, and
-        connected tells when the answer is here. Nothing happens while there is a session,
-        and the lamp is asked at most once a second: so call it as often as you like.
+        Raises TimeoutError if it isn't here in time. With timeout 0 this asks and doesn't
+        wait: pass over the TimeoutError, and connected tells when the answer is here.
+        Nothing happens while there is a session, and the lamp is asked at most once a
+        second: so call it as often as you like.
 
         Frames go on in the old session until the new one is here. Raises what send raises.
         """
@@ -65,8 +66,6 @@ class YeelightSender(Sender):
         while not self._engine.connect():
             left = until - time.monotonic()
             if left <= 0:
-                if timeout == 0:
-                    return
                 raise TimeoutError('no answer from the lamp: is its "LAN Control" on?')
             time.sleep(min(left, 0.01))
 
@@ -74,8 +73,9 @@ class YeelightSender(Sender):
         """Show one frame, of one pixel. See Sender.send().
 
         Returns whether it went out. It does not before the lamp has answered connect(), if
-        the lamp got a frame less than 50 ms before, or if it has this color already. The
-        lamp answers no frame, so the same color is sent again after 1.2 seconds.
+        that would be more than 20 messages a second on average, or if the lamp has this
+        color already. After a pause two may go out at once. The lamp answers no frame, so
+        the same color is sent again after 1.2 seconds.
 
         Raises RuntimeError if connect() was never called.
         """

@@ -1,15 +1,15 @@
 """E1.31, also called sACN: one light, or several that share universes."""
 
-import socket
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from ipaddress import IPv4Address, IPv6Address, ip_address
+from ipaddress import IPv4Address
 from typing import Self
 from uuid import UUID, uuid4
 
 from led_protocols import _native as _e131
 from led_protocols import e131_packet
+from led_protocols._destination import address_of
 from led_protocols._layout import _Layout
 from led_protocols._sender import (
     ColorOrder,
@@ -19,7 +19,7 @@ from led_protocols._sender import (
     _whole_frame,
     _wire,
 )
-from led_protocols._validation import _integer
+from led_protocols._validation import _a_layout, _integer
 from led_protocols.e131_packet import DEFAULT_PORT
 from led_protocols.frames import Frame
 from led_protocols.sharing import (
@@ -71,11 +71,7 @@ def _receiver(
         raise TypeError("broadcast must be bool")
     if host == "multicast":
         raise ValueError(f'"multicast" is not a host: use {name}.multicast()')
-    address = (
-        host
-        if isinstance(host, (IPv4Address, IPv6Address))
-        else ip_address(socket.gethostbyname(host))
-    )
+    address = address_of(host)
     if address.is_multicast:
         raise ValueError(f"{address} is a multicast group: use {name}.multicast()")
     if not isinstance(address, IPv4Address):
@@ -137,6 +133,8 @@ class SharedE131Sender(_SharedSender):
         cid: UUID | None,
         sync_universe: int | None,
     ) -> None:
+        if cid is not None and not isinstance(cid, UUID):
+            raise TypeError("cid must be a uuid.UUID")
         self._receiver = receiver
         self._source_name = source_name
         self._cid = (cid or uuid4()).bytes
@@ -169,6 +167,7 @@ class SharedE131Sender(_SharedSender):
         Raises ChannelsTaken if another light has some of its channels, and
         UniverseSettingsDiffer if one has a universe with another priority.
         """
+        _a_layout(layout, E131Layout)
         native = self._add(layout, layout, priority)
         return Part(layout, native, _normalizer(layout), lambda: self._remove(native))
 

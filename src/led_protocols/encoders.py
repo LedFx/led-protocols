@@ -128,8 +128,11 @@ def encode_awa(
     says from the next frame on. docs/protocols/awa.md has the details.
     """
     _color(color_order, white_mode)
-    if calibration is not None and white_mode is not None:
-        raise ValueError("a calibration is for the white that the receiver makes")
+    if calibration is not None:
+        if not isinstance(calibration, AwaCalibration):
+            raise TypeError("calibration must be an AwaCalibration")
+        if white_mode is not None:
+            raise ValueError("a calibration is for the white that the receiver makes")
     levels = (
         None
         if calibration is None

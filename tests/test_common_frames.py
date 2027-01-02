@@ -262,7 +262,8 @@ def test_both_ways_give_the_same(
 
 def yeelight() -> YeelightSender:
     sender = captured(lambda: YeelightSender("127.0.0.1", method="set_scene"))
-    sender.connect(0)
+    with pytest.raises(TimeoutError):
+        sender.connect(0)  # the answer comes below
     token = b"0123456789abcdef" * 2
     sender._engine._test_answer(
         b'{"method":"udp_sess_token","params":{"token":"%b"}}' % token

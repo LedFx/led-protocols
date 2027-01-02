@@ -64,9 +64,9 @@ percent if it got a color less than a second before.
 
 ## Pace
 
-`send` keeps to 20 messages a second on average. It returns `False` when no color goes out: there
-is no session, the lamp had a message less than 50 ms before, or it has this color already. Send the next frame as
-usual. The lamp answers no frame, so a color that stays is sent again every 1.2 seconds.
+`send` keeps to 20 messages a second on average. After a pause two may go out at once, so that a
+program that is late once catches up. It returns `False` when no color goes out: there is no session,
+it would be more than 20 a second, or the lamp has this color already. Send the next frame as usual. The lamp answers no frame, so a color that stays is sent again every 1.2 seconds.
 
 If your program has no new frame, call `service()` every 1.5 seconds, which is `service_interval`, or more often. It
 sends the newest frame, also one that came too soon, and again if that is due. Both `send` and
@@ -96,13 +96,14 @@ Lamps also announce themselves to the same address and port, with `NOTIFY` inste
 
 ## The session
 
-`connect(timeout=5.0)` asks the lamp for a session and waits for the answer. `connect(0)` only asks,
-and `connected` then tells when the answer is here. The question or the answer can get lost, so the
+`connect(timeout=5.0)` asks the lamp for a session and waits for the answer. `connect(0)` asks and
+doesn't wait: it raises `TimeoutError` at once, and `connected` then tells when the answer is here. The question or the answer can get lost, so the
 lamp is asked again after a second, by `connect` itself while it waits and by your next call. It is
 never asked more often, as each question can open another session. So a program with a loop of its
 own needs no more than this:
 
 ```python
+import contextlib
 import time
 
 from led_protocols import YeelightSender
@@ -110,7 +111,8 @@ from led_protocols import YeelightSender
 lamp = YeelightSender("192.0.2.10", method="set_scene")
 for frame in (bytes([255, 128, 0]), bytes([0, 128, 255])):
     if not lamp.connected:
-        lamp.connect(0)
+        with contextlib.suppress(TimeoutError):
+            lamp.connect(0)
     lamp.send(frame)  # False as long as there is no session
     time.sleep(0.05)
 lamp.close()

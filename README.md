@@ -103,11 +103,13 @@ gone. Hue and Yeelight do answer: their `connect()` raises `TimeoutError` if non
 
 An address is a `str` or an `ipaddress.IPv4Address`. Strings can be host names, which are
 looked up when the sender is made. Only `HueSender` sends over IPv6, and it takes no host
-names. The others raise `ValueError` for an `IPv6Address`.
+names. The others raise `ValueError` for an `IPv6Address`. So do all for an empty address and for
+`0.0.0.0`, which would be your own computer.
 
 ## Threads and the GIL
 
-Threads can share a sender. Its calls wait for each other, so frames never mix.
+Threads can share a sender. Its calls wait for each other, so frames never mix. With `HueSender`,
+`send` can raise `TimeoutError` if several threads send without a pause.
 
 `send` blocks until the system has taken the whole frame, for 200 ms at most, and before
 that waits for a call of another thread. Other Python threads run while it waits, and while

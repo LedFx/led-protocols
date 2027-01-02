@@ -17,7 +17,7 @@ from typing import TypeAlias
 from led_protocols import _native
 from led_protocols._layout import _Layout
 from led_protocols._sender import _whole_frame, override
-from led_protocols._validation import _integer
+from led_protocols._validation import _a_layout, _integer
 from led_protocols.frames import Frame
 from led_protocols.sharing import Part, check_can_share
 
@@ -245,6 +245,7 @@ class DmxUsbProEncoder:
 
         Raises ChannelsTaken if another light has some of its channels.
         """
+        _a_layout(layout, DmxUsbProLayout)
         if layout.port > self._ports:
             raise ValueError("the box has one port: see ports")
         with self._lock:

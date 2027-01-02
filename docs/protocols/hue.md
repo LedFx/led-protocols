@@ -54,7 +54,7 @@ the next session, and overwrites that in `close`.
 
 Making a sender checks its arguments and opens no socket.
 
-- `connect(timeout=5.0)` blocks until the session stands. Run it in a worker thread if your program
+- `connect(timeout=5.0)` blocks until the session stands. 0 seconds are never enough for that. Run it in a worker thread if your program
   has an event loop. It does nothing if the session stands.
 - `send(frame)` sends one frame, and tries that in any case. `send_timeout` counts from where it has to
   wait: for another thread, or for the system, if that takes no more at the moment. So a computer

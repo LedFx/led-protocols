@@ -19,7 +19,7 @@ from led_protocols._sender import (
     _whole_frame,
     _wire,
 )
-from led_protocols._validation import _clamped, _integer
+from led_protocols._validation import _a_layout, _clamped, _integer
 from led_protocols.frames import Frame
 from led_protocols.sharing import (
     Part,
@@ -134,6 +134,7 @@ class SharedArtNetSender(_SharedSender):
 
         Raises ChannelsTaken if another light has some of its channels.
         """
+        _a_layout(layout, ArtNetLayout)
         native = self._add(layout, layout)
         return Part(layout, native, _normalizer(layout), lambda: self._remove(native))
 

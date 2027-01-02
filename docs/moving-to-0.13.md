@@ -6,6 +6,8 @@ for 0.12 needs these changes. What goes out is the same as before, except where 
 Each table has the names of one module that are gone or changed. The layouts and the
 [types of the settings](senders.md#types) can now be imported from `led_protocols` too.
 
+An empty `host` and `0.0.0.0` raise `ValueError`. In 0.12 the frames went to your own computer.
+
 ## Levels
 
 [One rule](frames.md#what-becomes-of-a-level) for every protocol: a level outside 0 to 255 becomes
@@ -91,6 +93,7 @@ lights.close()
 | `send_type="One_Argument"`, `"Three_Arguments"` | `arguments="one"`, `"three"` |
 | `send_type="Three_Addresses"`, `"All_To_One"` | `arguments="three_addresses"`, `"all"` |
 | `starting_addr=` | `first_address=` |
+| a `path` that is not ASCII went out, and receivers dropped it | `ValueError` |
 | `send(frame, now)`, gave nothing | `send(frame)`, as for UDP realtime |
 | `OSCSender.channel_count` | `pixel_count`, LEDs |
 | `SocketDestination` | `led_protocols.Host`, for an address |

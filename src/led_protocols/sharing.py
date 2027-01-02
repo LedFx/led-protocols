@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from led_protocols import _native
 from led_protocols._sender import _Output, override
+from led_protocols._validation import _named_by_call
 from led_protocols.frames import Frame
 
 
@@ -97,6 +98,7 @@ class Part:
         self._remove()
 
 
+@_named_by_call
 class _SharedSender(_Output):
     """What SharedArtNetSender and SharedE131Sender have in common."""
 

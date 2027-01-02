@@ -127,7 +127,8 @@ def test_a_repeat_does_not_wait_for_a_busy_thread(
 
 def test_a_few_pixels_do_not_wait_for_a_busy_thread() -> None:
     lamp = captured(lambda: YeelightSender("127.0.0.1", method="set_scene"))
-    lamp.connect(0)
+    with pytest.raises(TimeoutError):
+        lamp.connect(0)  # without waiting for the answer
     bar = captured(lambda: WizSender("127.0.0.1", run_widths=(20,) * 12))
     box = DmxUsbProEncoder()
     light = box.add(DmxUsbProLayout(pixel_count=LEDS))

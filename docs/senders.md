@@ -17,7 +17,7 @@ Every sender works like this: [`ArtNetSender`](protocols/artnet.md),
 
 The light's address comes first, a host name, an IPv4 address or an `IPv4Address`, and then the
 number of LEDs. All other settings have names and defaults. `led_protocols.Sender` is the type of
-them all.
+all senders for one light. The shared senders have their own.
 
 Some lights need more, or something else:
 
@@ -71,7 +71,8 @@ have not had yet. And sACN needs the calls also while frames go out, to
 ## Lights with a session
 
 Hue and Yeelight first have to open a session. There `connect()` waits for the light's answer, for
-`timeout` seconds at most, and then raises `TimeoutError`. `send` doesn't connect by itself: before
+`timeout` seconds at most, and then raises `TimeoutError`. With `timeout=0` it doesn't wait, so it
+raises that at once unless there is a session. `send` doesn't connect by itself: before
 `connect()` it raises `RuntimeError`.
 
 A session can end, for example when the light loses power. `connected` is `False` then. Call
