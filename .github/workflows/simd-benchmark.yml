@@ -125,6 +125,6 @@ jobs:
             native/vendor-packing-results.log
             native/short-span-results.log
             native/vendor-gather-results.log
-            native/target/release/deps/_native*.s
+            native/target/release/**/_native*.s
             native/whole-call-results.log
             measurement-artifacts/
