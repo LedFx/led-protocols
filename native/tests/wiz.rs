@@ -1,5 +1,5 @@
 use super::*;
-use crate::transport::Datagram;
+use crate::transport::{Datagram, Deadline};
 use std::{collections::VecDeque, hint::black_box, io};
 
 /// Of pywizlight's tests, with the signature it expects.
@@ -15,7 +15,7 @@ struct Lamp {
     is_gone: bool,
 }
 impl DatagramTransport for Lamp {
-    fn send_batch(&mut self, packets: &[Datagram<'_>], _: Instant) -> io::Result<usize> {
+    fn send_batch(&mut self, packets: &[Datagram<'_>], _: &mut Deadline) -> io::Result<usize> {
         if self.is_gone {
             return Err(io::ErrorKind::ConnectionRefused.into());
         }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::transport::Datagram;
+use crate::transport::{Datagram, Deadline};
 use std::{
     hint::black_box,
     io,
@@ -39,8 +39,10 @@ fn channel_order_names_each_channel_once() {
 /// Accepts the first datagrams of a frame only, as a full socket buffer does.
 struct AcceptsOne;
 impl DatagramTransport for AcceptsOne {
-    fn send_batch(&mut self, _: &[Datagram<'_>], deadline: Instant) -> io::Result<usize> {
-        let left = deadline.saturating_duration_since(Instant::now());
+    fn send_batch(&mut self, _: &[Datagram<'_>], deadline: &mut Deadline) -> io::Result<usize> {
+        let left = deadline
+            .end(Instant::now)
+            .saturating_duration_since(Instant::now());
         assert!(left <= Duration::from_millis(200) && left > Duration::ZERO);
         Ok(1)
     }

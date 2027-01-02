@@ -2,6 +2,7 @@ use super::*;
 use crate::transport::MemoryTransport;
 use crate::universes::{scatter, short_copy};
 use std::hint::black_box;
+use std::time::Instant;
 #[test]
 fn logical_stride_does_not_include_wire_padding() {
     let mut s = State::new(
@@ -29,8 +30,12 @@ struct Probe {
     packets: Vec<Vec<u8>>,
 }
 impl DatagramTransport for Probe {
-    fn send_batch(&mut self, packets: &[Datagram<'_>], deadline: Instant) -> io::Result<usize> {
-        self.deadlines.push(deadline);
+    fn send_batch(
+        &mut self,
+        packets: &[Datagram<'_>],
+        deadline: &mut Deadline,
+    ) -> io::Result<usize> {
+        self.deadlines.push(deadline.end(Instant::now));
         if self.fail || self.fail_sync && packets[0].bytes == ART_SYNC {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "injected"));
         }

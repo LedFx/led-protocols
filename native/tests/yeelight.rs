@@ -1,6 +1,5 @@
 use super::*;
-use crate::transport::Datagram;
-use std::time::Instant;
+use crate::transport::{Datagram, Deadline};
 
 const TOKEN: Token = *b"1420cc0cfd377cf441181585db77611c";
 
@@ -12,7 +11,7 @@ struct Lamp {
     is_gone: bool,
 }
 impl DatagramTransport for Lamp {
-    fn send_batch(&mut self, packets: &[Datagram<'_>], _: Instant) -> io::Result<usize> {
+    fn send_batch(&mut self, packets: &[Datagram<'_>], _: &mut Deadline) -> io::Result<usize> {
         if self.is_gone {
             return Err(io::ErrorKind::ConnectionRefused.into());
         }

@@ -148,12 +148,17 @@ impl NanoleafEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{output::Counters, transport::Datagram};
+    use crate::{
+        output::Counters,
+        transport::{Datagram, Deadline},
+    };
     use std::time::{Duration, Instant};
     struct Refuse;
     impl DatagramTransport for Refuse {
-        fn send_batch(&mut self, _: &[Datagram<'_>], deadline: Instant) -> io::Result<usize> {
-            let left = deadline.saturating_duration_since(Instant::now());
+        fn send_batch(&mut self, _: &[Datagram<'_>], deadline: &mut Deadline) -> io::Result<usize> {
+            let left = deadline
+                .end(Instant::now)
+                .saturating_duration_since(Instant::now());
             assert!(left <= Duration::from_millis(200) && left > Duration::ZERO);
             Ok(0)
         }

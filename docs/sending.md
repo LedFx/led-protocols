@@ -1,7 +1,8 @@
 # How packets go out
 
 A frame of many LEDs is many packets. The senders make all of them first and then give them to
-the system at once. `send` waits until it has taken them, for 200 ms at most.
+the system at once. `send` waits until it has taken them, for 200 ms at most. That time begins
+when the system takes no more.
 
 ## One send for many packets
 

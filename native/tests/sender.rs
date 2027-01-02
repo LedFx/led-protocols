@@ -14,7 +14,7 @@ struct Script {
     no_multicast_route: bool,
 }
 impl DatagramTransport for Script {
-    fn send_batch(&mut self, p: &[Datagram<'_>], _: Instant) -> io::Result<usize> {
+    fn send_batch(&mut self, p: &[Datagram<'_>], _: &mut Deadline) -> io::Result<usize> {
         if let Some(t) = &self.time {
             *t.lock().unwrap() += Duration::from_millis(600);
         }

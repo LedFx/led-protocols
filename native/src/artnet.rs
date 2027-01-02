@@ -9,7 +9,7 @@ use crate::{
     output::{Output, lock, with_descriptors},
     pace::{self, Sends},
     transport::{
-        Datagram, DatagramTransport, Destinations, FRAME_TIMEOUT, LetGo, Transport, TransportInfo,
+        Datagram, DatagramTransport, Deadline, Destinations, LetGo, Transport, TransportInfo,
         os_error,
     },
     universes::{Bank, Placement, Universe, Universes},
@@ -21,7 +21,6 @@ use pyo3::{
 use std::{
     io,
     sync::{Arc, Mutex},
-    time::Instant,
 };
 
 /// Where the levels begin in an ArtDmx packet.
@@ -175,7 +174,7 @@ impl<T: DatagramTransport> State<T> {
         bank: Bank,
         which: impl Fn(&Universe) -> bool,
     ) -> io::Result<()> {
-        let deadline = Instant::now() + FRAME_TIMEOUT;
+        let deadline = &mut Deadline::of_frame();
         let output = &mut self.output;
         let (universes, packets) = self.universes.packets(bank);
         for (universe, p) in universes.iter().zip(packets.iter_mut()) {
