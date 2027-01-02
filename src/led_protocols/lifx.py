@@ -134,7 +134,7 @@ class LifxSender:
         sent = self._engine.send_common(frame)
         if sent is not None:
             return sent
-        normalized, kind, count = _rgb(frame, self._pixel_count, "clip")
+        normalized, kind, count = _rgb(frame, self._pixel_count)
         if count != self._pixel_count:
             raise ValueError("frame must have the configured number of pixels")
         return self._engine.send(normalized, kind)

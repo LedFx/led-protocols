@@ -12,11 +12,11 @@ from numpy.typing import NDArray
 from led_protocols import _native
 from led_protocols._destination import SocketDestination, socket_destination
 from led_protocols._validation import (
+    _clamped,
     _color,
     _integer,
     _placed_channels,
     _placement,
-    _wrapped,
 )
 from led_protocols.frames import Frame
 from led_protocols.sharing import check_can_share
@@ -84,46 +84,45 @@ class ArtNetLayout:
         return self.packet_size
 
 
+# The kind of a frame that is in the light's order already, with white, as bytes.
+_READY = 3
+
+
 def _normalized(frame: Frame, layout: ArtNetLayout) -> tuple[Frame, int]:
     """The frame as the native engine takes it, and which kind that is."""
     from led_protocols.original import original
 
-    if isinstance(frame, np.ndarray):
-        white = layout.white_mode
-        if frame.dtype.kind == "b" and white == "Accurate":
-            raise TypeError("numpy boolean subtract is not supported")
-        if frame.shape != (layout.pixel_count, 3):
-            raise ValueError("frame must have configured RGB shape")
-        if frame.dtype.kind == "f" and (
-            frame.dtype.itemsize == 2 or frame.dtype.char == "g"
-        ):
-            # Rare formats retain original arithmetic rounding. Never demote
-            # longdouble or promote half until white extraction/subtraction ends.
-            if not np.isfinite(frame).all():
-                raise ValueError("nonfinite channel level")
-            order = ["RGB".index(c) for c in layout.rgb_order]
-            rgb = cast(NDArray[np.floating], frame[:, order])
-            if white != "None":
-                w = (
-                    np.zeros((len(rgb), 1), dtype=rgb.dtype)
-                    if white == "Zero"
-                    else np.min(rgb, axis=1, keepdims=True)
-                )
-                with np.errstate(over="ignore", invalid="ignore"):
-                    rgb = np.concatenate(
-                        (rgb - w if white == "Accurate" else rgb, w), axis=1
-                    )
-            if not np.isfinite(rgb).all():
-                raise ValueError("nonfinite channel level after RGBW arithmetic")
-            return np.ascontiguousarray(_wrapped(rgb)), 6
     if (
         isinstance(frame, np.ndarray)
-        and frame.dtype.char in "fd"
-        and not frame.dtype.isnative
+        and frame.dtype.kind in "buif"
+        and not (frame.dtype.isnative and frame.dtype.char in "Bfd")
+        and frame.shape == (layout.pixel_count, 3)
     ):
-        # Endian normalization must not promote f32 before Accurate subtraction.
-        frame = frame.astype(frame.dtype.newbyteorder("="))
+        return _with_white(cast(NDArray[np.number], frame), layout), _READY
     return original(frame, layout.pixel_count * 3)
+
+
+def _with_white(frame: NDArray[np.number], layout: ArtNetLayout) -> NDArray[np.uint8]:
+    """Levels of a rare type as they go out. White comes out of them in that type."""
+    rgb = frame[:, ["RGB".index(color) for color in layout.rgb_order]]
+    if layout.white_mode == "None":
+        return _clamped(rgb)
+    white = rgb.min(axis=1, keepdims=True)
+    if layout.white_mode == "Zero":
+        white = np.zeros_like(white)
+    sent = [_clamped(rgb), _clamped(white)]
+    if layout.white_mode == "Accurate":
+        if frame.dtype.kind == "b":
+            raise TypeError("numpy boolean subtract is not supported")
+        # Without a sign, as the difference of two integers may not fit their type.
+        wide = (rgb, white)
+        if frame.dtype.kind == "i":
+            wide = (rgb.astype(np.uint64), white.astype(np.uint64))
+        with np.errstate(over="ignore", invalid="ignore"):
+            rest = wide[0] - wide[1]
+        # Infinite light is all white, and infinity less infinity would be NaN.
+        sent[0] = _clamped(np.where(rgb == white, 0, rest))
+    return np.concatenate(sent, axis=1)
 
 
 def _log_cleanup_error(error: str | None) -> None:
@@ -292,10 +291,8 @@ class ArtNetSender:
     numbered from 1 to 255.
     With sync, an ArtSync packet follows each frame, to the same address, so that the
     receiver shows all universes at once. Not every receiver knows it.
-    Float conversion follows deterministic wrap AFTER original-dtype arithmetic:
-    finite [-2**31, 2**31) truncates modulo256; other finite values become zero.
-    Nonfinite inputs/results reject atomically. Callers must not mutate input
-    during send. Float16/longdouble arithmetic uses NumPy at original precision.
+    White comes out of the levels as given, in their own type, and only then they are
+    cut off and clamped to 0 to 255. Callers must not mutate input during send.
     For several lights in the same universes there is SharedArtNetSender.
     """
 

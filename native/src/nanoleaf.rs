@@ -1,6 +1,6 @@
 //! Nanoleaf's single-datagram UDP output. REST/HTTP session control stays outside.
 use crate::{
-    buffer::{Banks, NumericPolicy},
+    buffer::Banks,
     destination::SocketDestination,
     input::Input,
     output::{Output, lock},
@@ -46,7 +46,7 @@ fn banks(version: u8, ids: &[u16]) -> Result<Banks, &'static str> {
         }
         spans.push((0, i * 3, rgb, 3));
     }
-    Banks::with_policy(vec![packet], spans, ids.len() * 3, 0, NumericPolicy::Clip)
+    Banks::new(vec![packet], spans, ids.len() * 3, 0)
 }
 
 struct State<T: DatagramTransport> {

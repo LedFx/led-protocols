@@ -1,6 +1,5 @@
 //! Twinkly's real-time frames over UDP. HTTP login, mode and pace stay outside.
 use crate::{
-    buffer::NumericPolicy,
     destination::SocketDestination,
     encoders::{Channels, SendError},
     input::Input,
@@ -159,10 +158,7 @@ impl<T: DatagramTransport> State<T> {
     /// Send the snapshot in `channels`. The packets change only once every
     /// channel is valid.
     fn send(&mut self) -> Result<(), SendError> {
-        let pixels = self
-            .channels
-            .convert(NumericPolicy::Clip)
-            .map_err(SendError::Frame)?;
+        let pixels = self.channels.convert().map_err(SendError::Frame)?;
         self.datagrams.fill(pixels);
         self.output
             .send_frame(&self.datagrams.packets)

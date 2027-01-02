@@ -73,8 +73,8 @@ def test_awa_is_adalight_with_check_bytes(order: str) -> None:
         np.zeros(3),
         np.zeros((2, 3), dtype=complex),
         np.array([[0, np.nan, 0]]),
-        np.array([[0, np.inf, 0]], dtype=np.float32),
-        np.array([[0, np.inf, 0]], dtype=np.float16),
+        np.array([[0, np.nan, 0]], dtype=np.float32),
+        np.array([[0, np.nan, 0]], dtype=np.float16),
         memoryview(b"123456")[::2],
         [[1, 2, 3]],
     ],
@@ -126,24 +126,6 @@ def test_hue_literal_ascii_uuid_and_duplicate_components() -> None:
         + b"12345678-1234-1234-1234-123456789abc"
         + b"\7\0\0\x22\x22\xff\xff"
     )
-
-
-@pytest.mark.parametrize(
-    ("values", "error"),
-    [
-        ([256, 1, 2], ValueError),
-        ([256, float("inf"), 0], OverflowError),
-        ([float("nan"), float("inf"), 0], ValueError),
-        ([float("inf"), float("nan"), 0], OverflowError),
-    ],
-)
-def test_hue_preserves_int_conversion_error_precedence(
-    values: list[float], error: type[Exception]
-) -> None:
-    with pytest.raises(error):
-        vendor.encode_hue(
-            np.array([values]), "12345678-1234-1234-1234-123456789abc", (0,), 0
-        )
 
 
 @pytest.mark.parametrize("stretch", [False, True])
@@ -220,16 +202,6 @@ def test_rejects_non_rgb_and_unsupported_formats(frame: Frame) -> None:
         vendor.encode_adalight(frame, "RGB")
 
 
-def test_wrap_policy_is_explicit_and_integers_keep_low_bits() -> None:
-    values = np.array([[-1.9, 256.9, 257.9], [-(2**31), 2**31, 1e300]])
-    assert vendor.encode_adalight(values, "RGB")[6:] == b"\xff\0\1\0\0\0"
-    values = np.array([[2**64 - 1, 2**63 + 1, 256]], dtype=np.uint64)
-    assert vendor.encode_openrgb(values, 0)[22:] == b"\xff\1\0\0"
-    for bad in (float("nan"), float("inf"), -float("inf")):
-        with pytest.raises(ValueError):
-            vendor.encode_govee(np.array([[1, 2, bad]]), False)
-
-
 def test_openrgb_count_and_lengths_decode_independently() -> None:
     packet = vendor.encode_openrgb(bytes(3 * 257), 23)
     assert struct.unpack_from("<III", packet, 4) == (23, 1050, 1034)
@@ -239,7 +211,7 @@ def test_openrgb_count_and_lengths_decode_independently() -> None:
 @pytest.mark.parametrize(
     "dtype", ["uint8", "float32", "float64", "int64", "longdouble"]
 )
-def test_cached_rgb_gather_preserves_order_and_numeric_policy(dtype: str) -> None:
+def test_cached_rgb_gather_preserves_order(dtype: str) -> None:
     gather = vendor.RGBGather((2, 0, 1))
     frame = np.array([[1, 2, 3], [4, 5, 6], [7, 8, 9]], dtype=dtype)
     output = gather.encode(frame)
@@ -247,8 +219,6 @@ def test_cached_rgb_gather_preserves_order_and_numeric_policy(dtype: str) -> Non
     assert output == b"\7\10\11\1\2\3\4\5\6"
     with pytest.raises(ValueError):
         gather.encode(np.zeros((2, 3)))
-    with pytest.raises(ValueError):
-        gather.encode(np.array([[1, 2, 3], [4, 5, 6], [7, 8, np.inf]]))
 
 
 @pytest.mark.parametrize("permutation", [(), (0, 0), (0, 2), (-1, 0), (True,)])
@@ -257,39 +227,6 @@ def test_rgb_gather_rejects_malformed_permutations(
 ) -> None:
     with pytest.raises((TypeError, ValueError)):
         vendor.RGBGather(permutation)
-
-
-@pytest.mark.parametrize("dtype", [np.float16, np.longdouble])
-def test_rare_float_boundaries_keep_original_precision(
-    dtype: type[np.floating],
-) -> None:
-    below_two = np.nextafter(dtype(2), dtype(0))
-    above_minus_one = np.nextafter(dtype(-1), dtype(0))
-    below_256 = np.nextafter(dtype(256), dtype(0))
-    frame = np.array([[below_two, above_minus_one, below_256]], dtype=dtype)
-    expected = bytes([1, 0, 255])
-    assert vendor.encode_adalight(frame, "RGB")[6:] == expected
-    assert vendor.encode_openrgb(frame, 0)[22:] == expected + b"\0"
-    hue = vendor.encode_hue(frame, "12345678-1234-1234-1234-123456789abc", (0,), 0)
-    assert hue[52:] == b"\0\1\1\0\0\xff\xff"
-    for bad in (dtype(-1), dtype(256)):
-        frame[0, 2] = bad
-        with pytest.raises(ValueError):
-            vendor.encode_hue(frame, "12345678-1234-1234-1234-123456789abc", (0,), 0)
-
-
-def test_longdouble_wrap_cutoff_preserves_low_bits_before_narrowing() -> None:
-    dtype = np.longdouble
-    values = [
-        np.nextafter(dtype(2**31), dtype(0)),
-        np.nextafter(dtype(-(2**31)), dtype(0)),
-        dtype(2**31),
-    ]
-    frame = np.array([values], dtype=dtype)
-    # Native-width extended precision differs by platform; int() operates on
-    # each original scalar and establishes the independent truncation oracle.
-    expected = bytes([int(values[0]) % 256, int(values[1]) % 256, 0])
-    assert vendor.encode_adalight(frame, "RGB")[6:] == expected
 
 
 def panels_of(anim_data: str) -> list[tuple[int, list[tuple[int, ...]]]]:
@@ -413,18 +350,6 @@ def test_nanoleaf_anim_data_huge_levels_clamp_rather_than_zero() -> None:
     )
     unsigned = np.array([[2**64 - 1, 0, 256]], dtype=np.uint64)
     assert vendor.encode_nanoleaf_anim_data(unsigned, 1, (5,)) == "1 5 1 255 0 255 0 0"
-
-
-@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -float("inf")])
-@pytest.mark.parametrize("dtype", [np.float64, np.float32, np.float16, np.longdouble])
-def test_nanoleaf_anim_data_rejects_nonfinite_like_the_udp_sender(
-    bad: float, dtype: type[np.floating]
-) -> None:
-    frame = np.array([[1, 2, 3], [4, 5, bad]], dtype=dtype)
-    with pytest.raises(ValueError):
-        vendor.encode_nanoleaf_anim_data(frame, 2, (1, 2))
-    with pytest.raises(ValueError):
-        nanoleaf_udp_rgb(frame, (1, 2))
 
 
 @pytest.mark.parametrize(

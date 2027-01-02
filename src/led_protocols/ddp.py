@@ -6,7 +6,7 @@ from led_protocols._sender import _PacketSender
 
 
 class DDPSender(_PacketSender):
-    """DDP uint8 wrapping, 1440-byte chunks, final PUSH and sequences 1..15.
+    """DDP in 1440-byte chunks, with a final PUSH and sequences 1..15.
 
     channel_count is the size of a frame: three channels, red, green and blue, for
     each LED. rgb_order and white_mode are those of ArtNetSender. With white LEDs

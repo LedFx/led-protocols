@@ -4,7 +4,7 @@ mod config;
 mod io;
 mod session;
 
-use crate::{buffer::NumericPolicy, destination::IpDestination, encoders, input::Input, test_gate};
+use crate::{destination::IpDestination, encoders, input::Input, test_gate};
 use config::{Cancellation, HueConfig, HueError};
 use io::Client;
 use pyo3::{
@@ -302,14 +302,10 @@ impl HueEngine {
         let input = Input::new(frame)?;
         let mut channels = encoders::Channels::default();
         channels.snapshot(py, &input, kind, self.layout.count * 3)?;
-        let packet = py.detach(|| {
-            channels
-                .convert(NumericPolicy::Strict)
-                .map(|rgb| self.layout.pack(rgb))
-        });
+        let packet = py.detach(|| channels.convert().map(|rgb| self.layout.pack(rgb)));
         // Release exporter while attached, before any engine/session mutex.
         drop(input);
-        packet.map_err(encoders::error)
+        packet.map_err(PyValueError::new_err)
     }
 }
 

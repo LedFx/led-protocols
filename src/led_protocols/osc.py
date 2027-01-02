@@ -9,15 +9,14 @@ from led_protocols._validation import _integer
 
 
 class OSCSender(_StatefulSender):
-    """OSC arrays/floats, signed-i64 truncation and exact original-value suppression.
+    """OSC arrays/floats: each level divided by 255, and no frame twice.
 
     keepalive_interval: seconds after which a frame equal to the last one sent is
     sent again, so that a receiver that is gone is found while nothing changes, and
     one that missed a packet catches up. None, the default, never repeats a frame.
     now uses a monotonic clock.
 
-    All floating inputs must be finite and in [-2**63, 2**63). Equal values across
-    dtypes (including signed zero) suppress; lossy NumPy promotion does not.
+    Frames are compared by their original values, also those of different dtypes.
     Callers must not mutate an input while send is executing.
     """
 

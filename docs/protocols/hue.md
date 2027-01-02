@@ -61,15 +61,13 @@ it is gone.
 
 ## Levels
 
-Levels must be above -1 and below 256. Others raise
-[`ValueError`](../frames.md#what-becomes-of-a-level), and infinity `OverflowError`. If a
-frame has several bad levels, the first NaN or infinity decides.
+Levels outside 0 to 255 [are clamped](../frames.md#what-becomes-of-a-level).
 
 ## Errors
 
 | Error | Meaning |
 | --- | --- |
-| `ValueError`, `TypeError`, `OverflowError` | The sender doesn't take the frame or a setting. |
+| `ValueError`, `TypeError` | The sender doesn't take the frame or a setting. |
 | `ConnectionError` | There is no session: not connected yet, refused by the bridge, failed or closed. |
 | `TimeoutError` | The time was not enough. |
 | `OSError` | The socket failed, for example because nothing listens on the port. It has no `errno`. |

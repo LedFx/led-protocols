@@ -13,7 +13,8 @@ assert packet[:4] == b"ORGB"
 ```
 
 A frame has 1 to 65,535 LEDs, and `device_id` is the server's number of the device, 0 to
-4,294,967,295. Levels outside 0 to 255 [wrap](../frames.md#what-becomes-of-a-level).
+4,294,967,295. Levels outside 0 to 255
+[are clamped](../frames.md#what-becomes-of-a-level).
 
 All numbers in the packet are little-endian. OpenRGB itself copies them from memory as they
 are, so a server on a big-endian computer may read them wrongly.

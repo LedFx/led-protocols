@@ -154,7 +154,7 @@ class WizSender:
         sent = self._engine.send_common(frame)
         if sent is not None:
             return sent
-        normalized, kind, count = _rgb(frame, self._pixel_count, "clip")
+        normalized, kind, count = _rgb(frame, self._pixel_count)
         if count != self._pixel_count:
             raise ValueError("frame must have one pixel, or one for each run")
         return self._engine.send(normalized, kind)

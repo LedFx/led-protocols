@@ -1,12 +1,10 @@
 """Channel layouts of E1.31 and the frames that it takes."""
 
 from dataclasses import dataclass, field
-from typing import cast
 
 import numpy as np
-from numpy.typing import NDArray
 
-from led_protocols._validation import _color, _placed_channels, _placement
+from led_protocols._validation import _color, _levels, _placed_channels, _placement
 from led_protocols.frames import Frame
 
 __all__ = ["ChannelLayout", "Frame", "normalize_frame"]
@@ -70,10 +68,9 @@ class ChannelLayout:
 
 
 def normalize_frame(frame: Frame, channel_count: int) -> Frame:
-    """Validate uncommon formats before narrowing; common buffers pass through.
+    """A frame as the engine takes it.
 
-    Float levels must be finite and strictly between -1 and 256, and truncate
-    toward zero. Callers must not mutate input until the native copy returns.
+    Callers must not mutate input until the native copy returns.
     """
     if isinstance(frame, (bytes, bytearray, memoryview)):
         try:
@@ -89,22 +86,4 @@ def normalize_frame(frame: Frame, channel_count: int) -> Frame:
         raise TypeError("frame must be an ndarray or byte buffer")
     if frame.size != channel_count:
         raise ValueError("wrong channel count")
-    dtype = frame.dtype
-    if dtype.kind not in "buif":
-        raise ValueError("unsupported channel dtype")
-    # Dtype equality is not buffer-format identity: on some platforms
-    # longdouble equals float64 but exports PEP 3118 'g', not native f64 'd'.
-    if dtype.isnative and dtype.char in ("B", "f", "d"):
-        return (
-            frame
-            if frame.flags.c_contiguous and frame.flags.aligned
-            else np.require(frame, requirements=["C", "A"])
-        )
-    numeric = cast(NDArray[np.number | np.bool_], frame)
-    if dtype.kind == "f":
-        valid = np.isfinite(numeric) & (numeric > -1) & (numeric < 256)
-    else:
-        valid = (numeric >= 0) & (numeric <= 255)
-    if not np.all(valid):
-        raise ValueError("channels must be finite and strictly between -1 and 256")
-    return np.ascontiguousarray(frame, dtype=np.uint8)
+    return _levels(frame)[0]

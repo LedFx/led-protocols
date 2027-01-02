@@ -102,7 +102,7 @@ class YeelightSender:
         sent = self._engine.send_common(frame, now)
         if sent is not None:
             return sent
-        normalized, kind, _ = _rgb(frame, 1, "clip")
+        normalized, kind, _ = _rgb(frame, 1)
         return self._engine.send(normalized, kind, now)
 
     @property

@@ -58,8 +58,8 @@ def decode(packet: bytes) -> tuple[int, int, bytes]:
 
 
 def reference(frame: NDArray[np.number], order: str, white: str) -> bytes:
-    # Scalar original-dtype arithmetic; explicitly defined final byte policy.
-    result = []
+    # Scalar arithmetic in the frame's own type, and only then bytes.
+    result: list[int] = []
     for row in frame:
         rgb = [row["RGB".index(c)] for c in order]
         w = min(rgb)
@@ -68,13 +68,7 @@ def reference(frame: NDArray[np.number], order: str, white: str) -> bytes:
                 rgb = [np.subtract(c, w, dtype=frame.dtype.type) for c in rgb]
         if white != "None":
             rgb.append(frame.dtype.type(0) if white == "Zero" else w)
-        for c in rgb:
-            n = int(c)
-            if frame.dtype.kind == "f" and not np.longdouble(
-                -(2**31)
-            ) <= c < np.longdouble(2**31):
-                n = 0
-            result.append(n % 256)
+        result += [min(255, max(0, int(c))) for c in rgb]
     return bytes(result)
 
 
@@ -248,23 +242,18 @@ def test_float_boundaries_and_atomic_invalid(dtype: str, white: str) -> None:
     expected = reference(frame, "RGB", white)
     assert decode(s._engine.captures()[0][0])[2].startswith(expected)
     before = s._engine.committed_copy()
-    for bad in [float("nan"), float("inf"), -float("inf")]:
-        frame[1, 2] = bad
-        with pytest.raises(ValueError, match="nonfinite"):
-            s.send(frame)
-        assert s._engine.committed_copy() == before
-        assert len(s._engine.captures()) == 1
+    frame[1, 2] = float("nan")
+    with pytest.raises(ValueError, match="a level is NaN"):
+        s.send(frame)
+    assert s._engine.committed_copy() == before
+    assert len(s._engine.captures()) == 1
 
 
-def test_reject_nonfinite_in_dropped_group_and_overflow_result() -> None:
+def test_nan_in_a_dropped_group_is_refused() -> None:
     s = sender(3, white_mode="Accurate", pixels_per_device=2)
     frame = np.zeros((3, 3), dtype=np.float32)
     frame[2, 2] = np.nan
-    with pytest.raises(ValueError, match="nonfinite"):
-        s.send(frame)
-    frame[2, 2] = 0
-    frame[0] = [-np.finfo(np.float32).max, np.finfo(np.float32).max, 0]
-    with pytest.raises(ValueError, match="nonfinite"):
+    with pytest.raises(ValueError, match="a level is NaN"):
         s.send(frame)
     assert not s._engine.captures()
 
@@ -281,9 +270,10 @@ def test_bool_modes_and_integer_overflow() -> None:
         frame = np.array([[info.min, info.max, 0]], dtype=dtype)
         s = sender(1, white_mode="Accurate")
         s.send(frame)
-        assert decode(s._engine.captures()[0][0])[2][:4] == reference(
-            frame, "RGB", "Accurate"
-        )
+        # In Python's integers, as the difference may not fit the type.
+        levels = [0, info.max - info.min, -info.min, info.min]
+        sent = bytes(min(255, max(0, level)) for level in levels)
+        assert decode(s._engine.captures()[0][0])[2][:4] == sent
 
 
 @pytest.mark.parametrize("broadcast", [False, True])
@@ -338,7 +328,7 @@ def test_default_or_oversized_group_uses_all_pixels(group: int) -> None:
 
 def test_direct_engine_checks_buffer_kind_and_size() -> None:
     s = sender(1)
-    for frame, kind in [(bytes(2), 0), (bytes(3), 2), (bytes(3), 5), (bytes(2), 6)]:
+    for frame, kind in [(bytes(2), 0), (bytes(3), 2), (bytes(3), 4), (bytes(2), 3)]:
         with pytest.raises((ValueError, BufferError)):
             s._part.send(frame, kind)
     assert not s._engine.captures()
@@ -428,7 +418,7 @@ def test_every_invalid_lane_including_vector_tail_rejects_atomically(
     committed = s._engine.committed_copy()
     for channel in range(data.size):
         data.ravel()[channel] = np.nan
-        with pytest.raises(ValueError, match="nonfinite"):
+        with pytest.raises(ValueError, match="a level is NaN"):
             s.send(data)
         data.ravel()[channel] = 1
         assert s._engine.committed_copy() == committed

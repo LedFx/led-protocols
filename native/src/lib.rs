@@ -16,7 +16,6 @@ mod nanoleaf;
 pub mod opc;
 mod original;
 mod osc;
-mod osc_numeric;
 pub mod output;
 mod pace;
 mod realtime;
@@ -27,7 +26,7 @@ mod twinkly;
 pub mod universes;
 mod wiz;
 mod yeelight;
-use crate::buffer::{Levels, NumericPolicy};
+use crate::buffer::Levels;
 use crate::color::Color;
 use crate::destination::SocketDestination;
 use crate::input::Input;
@@ -308,8 +307,7 @@ impl Engine {
             .iter()
             .map(|d| Ok(self.remap.unwrap_or(d.ipv4("invalid IPv4 destination")?)))
             .collect::<PyResult<Vec<SocketAddrV4>>>()?;
-        let levels =
-            Levels::new(count, NumericPolicy::Strict, color).map_err(PyValueError::new_err)?;
+        let levels = Levels::new(count, color).map_err(PyValueError::new_err)?;
         let mut sender = lock(py, &self.inner)?;
         if sender.closed {
             return Err(PyRuntimeError::new_err("sender closed"));

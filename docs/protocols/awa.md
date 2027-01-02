@@ -25,8 +25,7 @@ assert packet[:3] == b"Awa"
 
 - A frame has 1 to 4,096 LEDs, and more raise `ValueError`. All three boards drop a longer
   frame without a word, so their LEDs would just stay as they are.
-- Levels outside 0 to 255 [wrap](../frames.md#what-becomes-of-a-level), as with
-  [Adalight](adalight.md).
+- Levels outside 0 to 255 [are clamped](../frames.md#what-becomes-of-a-level).
 - Write each frame to its end. After half a frame, the board takes the next one for the
   rest of it, and both are lost.
 

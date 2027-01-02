@@ -14,4 +14,4 @@ assert reverse.encode(frame) == bytes([0, 128, 255, 255, 0, 0])
 
 The order is a tuple that names every pixel of the frame once, 1 to 1,000,000 of them. It is
 checked when you make the `RGBGather`, so make it once and use it for every frame. Levels
-outside 0 to 255 [wrap](../frames.md#what-becomes-of-a-level).
+outside 0 to 255 [are clamped](../frames.md#what-becomes-of-a-level).
