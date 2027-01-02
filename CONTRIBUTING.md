@@ -334,8 +334,9 @@ without AVX2 and AVX-512. Its last job compares all that ran with the list of th
 block that nothing reached fails it, so a new one needs a test or a target. What can't be reached
 stands in `ci/unsafe_exceptions.toml` with the reason.
 
-Everybody can read its log, so a run that finds something only says which one, and how to do it again
-at home.
+Its log shows all that a run finds, with the command to repeat it. The inputs that a fuzzer found are
+also in the run's artifacts, as `found-...`. The last line of a step says whether the run found
+something or did not run, because it could not be built or started.
 
 ## Benchmarks
 
